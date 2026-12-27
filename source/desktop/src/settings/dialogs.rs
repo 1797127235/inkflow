@@ -105,6 +105,7 @@ impl State {
     }
     pub(super) fn file(&mut self, action: FileAction, tx: &mut Tx) {
         let name = match action {
+            PackOut => Some("InkFlow-pack.json"),
             ProfileOut => Some("InkFlow.json"),
             ThemeOut => Some("InkFlow-theme.json"),
             WeightsOut => Some("InkFlow-weights.json"),
@@ -133,6 +134,33 @@ impl State {
     }
     fn handle_file(&mut self, action: FileAction, path: PathBuf) -> Result<()> {
         match action {
+            PackIn | PackUpdate => {
+                let update = action == PackUpdate;
+                let (rows, skipped) = lexicon::import(&path, &[])?;
+                let entries = inkflow_desktop::collections::pairs(&rows);
+                let n = entries.as_array().unwrap().len();
+                ensure!(n > 0, "没有可导入的编码和词条");
+                self.a = TextEdit::new(if update {
+                    &self.pack_name
+                } else {
+                    path.file_stem()
+                        .and_then(|v| v.to_str())
+                        .unwrap_or("")
+                        .trim_end_matches(".dict")
+                });
+                self.pending = json!({"entries":entries,"skipped":skipped+rows.len()-n});
+                self.dialog = Some(PackImport(update));
+            }
+            PackOut => {
+                let entries = self.p["packs"][&self.pack_name]["entries"]
+                    .as_array()
+                    .context("词库不存在")?;
+                let data: Vec<_> = entries
+                    .iter()
+                    .map(|e| json!({"kind":"quick","key":e[0],"value":e[1]}))
+                    .collect();
+                put(&path, dump(&json!(data)))?;
+            }
             ProfileOut => put(&path, dump(&self.db.profile()))?,
             ThemeOut => put(&path, dump(&themes::bundle(self.db.files(&self.active)?)))?,
             WordsOut => put(&path, dump(&json!(self.rows)))?,
@@ -147,7 +175,7 @@ impl State {
                 self.dialog = Some(RestoreWeights);
             }
             ProfileIn => {
-                self.pending = serde_json::from_str(&read(&path, 1_200_000)?)?;
+                self.pending = serde_json::from_str(&read(&path, 4_000_000)?)?;
                 self.dialog = Some(ImportProfile);
             }
             ThemeIn => {
@@ -202,6 +230,37 @@ impl State {
         };
         let old = self.pending.clone();
         match d {
+            Phrase => self.save_phrase()?,
+            PackImport(update) => {
+                let name = self.a.text.trim();
+                let prev = &self.p["packs"][name];
+                ensure!(update == prev.is_object(), "词库重名或已删除");
+                let enabled = prev["enabled"].as_bool().unwrap_or(true);
+                if self
+                    .patch(json!({"packs":{(name):{"enabled":enabled,"entries":old["entries"]}}}))
+                {
+                    self.close();
+                }
+            }
+            DeleteEntry(group) => {
+                let id = old.as_str().context("未选择项目")?;
+                let mut delta = json!({(group):{(id):null}});
+                if group == "packs" {
+                    for (key, scene) in self.p["scenes"].as_object().unwrap() {
+                        if scene["packs"]
+                            .as_array()
+                            .is_some_and(|v| v.iter().any(|x| x == id))
+                        {
+                            let mut row = scene.clone();
+                            row["packs"].as_array_mut().unwrap().retain(|x| x != id);
+                            delta["scenes"][key] = row;
+                        }
+                    }
+                }
+                if self.patch(delta) {
+                    self.close();
+                }
+            }
             Reset => self.reset(),
             ResetWeight => self.edit(json!({"action":"reset-weight","old":old})),
             RestoreWeights => {
@@ -313,6 +372,58 @@ impl State {
         let mut content = col().w_full().gap(12.);
         let mut buttons = bar().w_full();
         let (title, action) = match d {
+            DeleteEntry(group) => {
+                content = content.child(label(self.pending.as_str().unwrap_or(""), 0xeeeeee));
+                match *group {
+                    "packs" => ("删除词库并解除场景绑定？", "删除"),
+                    "scenes" => ("删除场景？", "删除"),
+                    _ => ("删除短语？", "删除"),
+                }
+            }
+            PackImport(update) => {
+                if *update {
+                    content = content.child(label(&self.a.text, 0xeeeeee));
+                } else {
+                    content =
+                        content.child(field("pack-name", &self.a, "词库名称", false, |s| {
+                            &mut s.a
+                        }));
+                }
+                content = content.child(hint(&format!(
+                    "{} 条词条    跳过 {} 条",
+                    self.pending["entries"].as_array().unwrap().len(),
+                    self.pending["skipped"]
+                )));
+                if *update {
+                    ("替换词库内容？", "更新")
+                } else {
+                    ("导入独立词库", "导入")
+                }
+            }
+            Phrase => {
+                content = content
+                    .child(field(
+                        "phrase-key",
+                        &self.a,
+                        "编码，如 weekly",
+                        false,
+                        |s| &mut s.a,
+                    ))
+                    .child(field("phrase-body", &self.b, "短语内容", true, |s| {
+                        &mut s.b
+                    }));
+                let mut actions = bar();
+                for (label, value) in [
+                    ("日期", "{{date}}"),
+                    ("时间", "{{time}}"),
+                    ("星期", "{{weekday}}"),
+                    ("换行", "\n"),
+                ] {
+                    actions = actions.child(btn(label, move |s, _| s.b.insert_user(value)));
+                }
+                content = content.child(actions);
+                ("快捷短语", "保存")
+            }
             Reset => (
                 match self.page {
                     0 => "恢复输入习惯和切换键？",
@@ -437,17 +548,18 @@ impl State {
             }
             Packs => {
                 for (name, file) in lexicon::PACKS {
-                    content = content.child(compact(
-                        name,
-                        btn("导入", move |s, _| {
-                            let path = s.db.root.join(format!("app/dictionaries/{file}.tsv"));
-                            if let Err(e) = s.handle_file(WordsIn, path) {
-                                s.note(e)
+                    let button = if self.p["packs"].get(name).is_some() {
+                        hint("已添加")
+                    } else {
+                        btn("添加", move |s, _| {
+                            if s.patch(json!({"packs":{(name):{"enabled":true,"source":file}}})) {
+                                s.close();
                             }
-                        }),
-                    ));
+                        })
+                    };
+                    content = content.child(compact(name, button));
                 }
-                ("专业词库", "")
+                ("内置词库", "")
             }
             Manage => {
                 let mut list = col()

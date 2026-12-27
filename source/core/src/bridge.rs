@@ -95,6 +95,16 @@ pub unsafe extern "C" fn ink_runtime_free(rt: *mut Rc<Runtime>) {
     }
 }
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_scene(s: *mut Handle, name: *const c_char) {
+    if s.is_null() || name.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+        (*s).session
+            .set_scene(CStr::from_ptr(name).to_str().unwrap_or_default());
+    }));
+}
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn ink_preceding(s: *mut Handle, text: *const c_char) {
     if s.is_null() || text.is_null() {
         return;

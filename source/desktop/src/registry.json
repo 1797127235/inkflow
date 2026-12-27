@@ -209,7 +209,11 @@
       "type": "string",
       "default": "promote",
       "scope": "privacy",
-      "enum": ["promote", "linear", "halve"]
+      "enum": [
+        "promote",
+        "linear",
+        "halve"
+      ]
     },
     "learn_english": {
       "title": "回车学习英文拼写",
@@ -307,6 +311,83 @@
     "shortcuts": "快捷键",
     "applications": "应用偏好",
     "privacy": "隐私与学习设置",
-    "diagnostics": "运行诊断"
+    "diagnostics": "运行诊断",
+    "scenes": "场景与应用绑定",
+    "packs": "独立词库与词条",
+    "phrases": "快捷短语与模板"
+  },
+  "collections": {
+    "scenes": {
+      "example": {
+        "写作": {
+          "apps": [
+            "gedit"
+          ],
+          "language": "zh",
+          "theme": "paper",
+          "settings": {
+            "chinese": true,
+            "correct": true,
+            "learning": false
+          },
+          "packs": [],
+          "manual": false
+        }
+      },
+      "language": [
+        "default",
+        "zh",
+        "en",
+        "remember"
+      ],
+      "settings": [
+        "mixed",
+        "correct",
+        "inline",
+        "paired",
+        "chinese",
+        "learning"
+      ],
+      "rules": "按名称整体替换，null 删除。字段可省略，默认继承。learning 只允许 false。packs 替代全局启用列表。最多一个 manual 为 true，优先于应用匹配。"
+    },
+    "packs": {
+      "example": {
+        "开发": {
+          "enabled": false,
+          "source": "technology"
+        },
+        "项目": {
+          "enabled": true,
+          "entries": [
+            [
+              "inkflow",
+              "InkFlow"
+            ]
+          ]
+        }
+      },
+      "source": [
+        "technology",
+        "office",
+        "gaming",
+        "health"
+      ],
+      "rules": "按名称整体替换，null 删除。source 或 entries 二选一。编码为小写字母，最多 64 位。"
+    },
+    "phrases": {
+      "example": {
+        "weekly": "{{date}} 周报{{nl}}本周进展"
+      },
+      "variables": [
+        "date",
+        "time",
+        "weekday",
+        "year",
+        "month",
+        "day",
+        "nl"
+      ],
+      "rules": "小写字母编码，1–32 位，每条上限 160 字节，最多 500 条。null 删除。"
+    }
   }
 }

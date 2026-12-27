@@ -52,8 +52,9 @@ fn main() {
     let auto = staged || mode == "--auto";
     let cpu = matches!(mode, "--static" | "--auto" | "--prepare-cpu");
     let mut live = Live::new(cpu, staged);
-    let mut watch = watch::Watch::new(root);
-    if !live.check(root, None) && staged {
+    let mut scene = args.get(3).cloned().unwrap_or_default();
+    let mut watch = watch::Watch::new(root, &scene);
+    if !live.check(root, None, &scene) && staged {
         // A failed hot edit cannot replace the working renderer.
         return;
     }
@@ -85,12 +86,16 @@ fn main() {
     loop {
         let now = Instant::now();
         if watch.due.is_some_and(|deadline| now >= deadline) {
-            watch = watch::Watch::new(root);
-            if live.check(root, last.as_ref().map(|x| &x.0)) {
+            watch = watch::Watch::new(root, &scene);
+            if live.check(root, last.as_ref().map(|x| &x.0), &scene) {
                 painter.reset();
                 if auto {
                     want_gpu = live.prefers_gpu();
-                    let _ = sock.send(if want_gpu { b"PREFER gpu" } else { b"PREFER cpu" });
+                    let _ = sock.send(if want_gpu {
+                        b"PREFER gpu"
+                    } else {
+                        b"PREFER cpu"
+                    });
                 }
                 let visible = last.take().is_some();
                 anim_waiting = false;
@@ -173,7 +178,7 @@ fn main() {
             }
             continue;
         }
-        if v[0] != "P" || v.len() < 7 || v.len() > 15 {
+        if v[0] != "P" || v.len() < 8 || v.len() > 16 {
             break;
         }
         let n: usize = v[2].parse().unwrap();
@@ -182,11 +187,26 @@ fn main() {
         }
         let page = Page {
             seq,
-            raw: v[5].into(),
+            raw: v[6].into(),
             selected: v[3].parse().unwrap(),
             page: v[4].parse().unwrap(),
-            words: v[6..].iter().map(|s| s.to_string()).collect(),
+            words: v[7..].iter().map(|s| s.to_string()).collect(),
         };
+        if scene != v[5] {
+            scene = v[5].into();
+            watch = watch::Watch::new(root, &scene);
+            if live.check(root, Some(&page), &scene) {
+                painter.reset();
+                if auto {
+                    want_gpu = live.prefers_gpu();
+                    let _ = sock.send(if want_gpu {
+                        b"PREFER gpu"
+                    } else {
+                        b"PREFER cpu"
+                    });
+                }
+            }
+        }
         let now = Instant::now();
         let seconds = if cpu {
             0.

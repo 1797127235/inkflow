@@ -395,8 +395,10 @@ class Engine final : public InputMethodEngineV3 {
         posix_spawn_file_actions_adddup2(&actions, buf.fd(), 4);
         posix_spawn_file_actions_addclosefrom_np(&actions, 5);
         string exe = base + "/lib/inkflow-panel";
+        auto *ic = active.get();
+        string theme = valid(ic) ? state(ic)->choice.theme : "";
         char *argv[] = {exe.data(), const_cast<char *>("--fcitx-child"),
-                        const_cast<char *>(mode), nullptr};
+                        const_cast<char *>(mode), theme.data(), nullptr};
         int result = posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv, environ);
         posix_spawn_file_actions_destroy(&actions);
         if (result) {
@@ -573,7 +575,7 @@ class Engine final : public InputMethodEngineV3 {
         }
         string cmd = "P\t" + std::to_string(rendering) + "\t" + std::to_string(rendering % 3) +
                      "\t" + std::to_string(s->selected) + "\t" +
-                     std::to_string(s->offset / s->count + 1) + "\t" + s->raw;
+                     std::to_string(s->offset / s->count + 1) + "\t" + s->choice.theme + "\t" + s->raw;
         for (const auto &w : s->rows) {
             if (w.find_first_of("\t\r\n") != string::npos || w.size() > 2000) {
                 rendering = 0;
@@ -794,6 +796,8 @@ class Engine final : public InputMethodEngineV3 {
         // Never let pending text, a suggestion or the previous caret cross it.
         bool shown = !s->raw.empty() || s->prediction || !s->pendingClosers.empty();
         s->choice = std::move(c);
+        if (s->core)
+            ink_scene(s->core, s->choice.scene.c_str());
         s->english = s->choice.english;
         if (shown)
             cancel(ic);
@@ -883,7 +887,7 @@ class Engine final : public InputMethodEngineV3 {
     // A client with preedit but no cursor commits gets a provisional closer.
     // Accept it with Right, Tab or its own key. Never guess the caret position.
     bool pairField(InputContext *ic, State *s) const {
-        return !privateMode && applications.paired() &&
+        return !privateMode && s->choice.paired &&
                s->choice.field == Applications::Field::Text &&
                (ic->capabilityFlags().test(CapabilityFlag::CommitStringWithCursor) ||
                 ic->capabilityFlags().test(CapabilityFlag::Preedit));
@@ -939,8 +943,10 @@ class Engine final : public InputMethodEngineV3 {
     }
     bool dispatch(InputContext *ic, uint32_t key, bool shift = false, uint32_t row = 0) {
         auto *s = state(ic);
-        if (!s->core)
+        if (!s->core) {
             s->core = ink_session_new(runtime.get());
+            ink_scene(s->core, s->choice.scene.c_str());
+        }
         if (!s->core)
             return false;
         if (s->recall.selecting)
@@ -1287,7 +1293,7 @@ class Engine final : public InputMethodEngineV3 {
                 if (op == "syllable_right")
                     return dispatch(ic, INK_SYLLABLE_RIGHT);
             }
-            if (op == "theme" && workerReady)
+            if (op == "theme" && workerReady && s->choice.theme.empty())
                 return writeWorker("N");
             if (op == "edit")
                 return dispatch(ic, INK_EDIT_LEFT);

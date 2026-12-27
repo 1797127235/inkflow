@@ -127,3 +127,48 @@ fn frequency_backup_is_not_a_word_import() -> Result<()> {
     assert!(lexicon::parse_weights(&dump(&lexicon::weights_file(&json!([row, row])))).is_err());
     Ok(())
 }
+
+#[test]
+fn scene_pack_phrase_transaction() -> Result<()> {
+    let (_tmp, db) = fixture();
+    let old = db.profile();
+    let patch = json!({
+        "scenes":{"工作":{"apps":["gedit"],"packs":["开发"],"settings":{"correct":false,"learning":false}}},
+        "packs":{"开发":{"enabled":false,"entries":[["cs","测试"]]}},
+        "phrases":{"weekly":"{{date}} 周报{{nl}}进度"}
+    });
+    for scope in ["enabled", "settings", "applications", "scenes", "packs"] {
+        db.grant(scope, true)?;
+    }
+    assert!(db.change(patch.clone(), true, false).is_err());
+    assert!(db.describe(false)?.get("phrases").is_none());
+    db.grant("phrases", true)?;
+    assert_eq!(db.change(patch.clone(), true, true)?["applied"], false);
+    assert_eq!(old, db.profile());
+    db.change(patch, true, false)?;
+    let saved = db.profile();
+    assert!(read(&db.home.join("applications.conf"), 4096)?.contains("scene.gedit=工作"));
+    assert!(
+        db.change(json!({"packs":{"开发":null}}), true, false)
+            .is_err()
+    );
+    assert!(
+        db.change(json!({"scenes":{"冲突":{"apps":["gedit"]}}}), true, false)
+            .is_err()
+    );
+    assert!(
+        db.change(
+            json!({"scenes":{"越权":{"settings":{"learning":true}}}}),
+            true,
+            false
+        )
+        .is_err()
+    );
+    db.undo(true)?;
+    assert_eq!(old, db.profile());
+    db.import_profile(&saved)?;
+    assert_eq!(saved, db.profile());
+    db.import_profile(&old)?;
+    assert_eq!(old, db.profile());
+    Ok(())
+}

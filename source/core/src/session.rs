@@ -95,6 +95,27 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
     {
         return 0;
     }
+    if opt.scheme == "quanpin"
+        && opt.inline
+        && let Some(target) = opt.vocabulary.get(&s.editing_text)
+        && target.is_ascii()
+        && !target.eq_ignore_ascii_case(&s.editing_text)
+        && let Some(i) = s
+            .candidates
+            .iter()
+            .position(|c| c.source == Source::QuickPhrase && c.word.as_str() == target)
+    {
+        return i;
+    }
+    if !opt.packs.is_empty()
+        && (!opt.inline || !opt.vocabulary.contains_key(&s.editing_text))
+        && let Some(i) = s
+            .candidates
+            .iter()
+            .position(|c| c.source == Source::QuickPhrase && c.pinyin.as_str() == s.editing_text)
+    {
+        return i;
+    }
     if opt.inline
         && opt.scheme == "quanpin"
         && let Some(target) = opt.vocabulary.get(&s.editing_text)
@@ -332,6 +353,8 @@ fn repeated_tail(s: &Snapshot, opt: &Options) -> Option<usize> {
 }
 
 struct Active {
+    // Freeze an expansion for the lifetime of the composition, including clicks.
+    clock: std::cell::OnceCell<msime_engine::LocalDateTime>,
     opt: Options,
     engine: Engine,
     ranker: crate::ranking::Ranker,
@@ -358,6 +381,7 @@ impl Active {
         }
         let engine = Engine::new(native).map_err(|e| e.code().value() as i32)?;
         Ok(Self {
+            clock: Default::default(),
             view: engine.display_snapshot(),
             revision: engine.candidate_revision(),
             engine,
@@ -493,7 +517,7 @@ impl Active {
                 .opt
                 .vocabulary
                 .get(&word.to_ascii_lowercase())
-                .filter(|s| s.is_ascii())
+                .filter(|s| s.is_ascii() && !s.contains("{{"))
             {
                 return v;
             }
@@ -508,8 +532,29 @@ impl Active {
     }
     // Deduplication also inspects off-page rows. Borrow ordinary labels rather
     // than allocating an owned copy for every row on every keystroke.
+    fn expansion(&self, index: usize) -> Option<String> {
+        let row = &self.view.candidates[index];
+        let word = row.word.as_str();
+        if row.source != Source::QuickPhrase
+            || !word.contains("{{")
+            || self
+                .opt
+                .vocabulary
+                .get(row.pinyin.as_str())
+                .is_none_or(|v| v != word)
+        {
+            return None;
+        }
+        let now = self
+            .clock
+            .get_or_init(|| (msime_engine::Clock::default().local)());
+        Some(expand(word, now))
+    }
     fn label(&self, index: usize) -> Cow<'_, str> {
         let row = &self.view.candidates[index];
+        if let Some(text) = self.expansion(index) {
+            return Cow::Owned(text.replace('\n', " ↵ "));
+        }
         if self.view.caret_edit_suffix && index == 0 {
             return Cow::Owned(format!(
                 "{}{}",
@@ -615,7 +660,10 @@ impl Active {
             self.engine.select(index)
         };
         if result.commit.as_deref() == Some(row.word.as_str()) {
-            result.commit = Some(self.label(index).into_owned());
+            result.commit = Some(
+                self.expansion(index)
+                    .unwrap_or_else(|| self.label(index).into_owned()),
+            );
         }
         Ok(result)
     }
@@ -1031,7 +1079,29 @@ fn tail(text: &str) -> String {
     text[start..].to_owned()
 }
 
+fn expand(text: &str, t: &msime_engine::LocalDateTime) -> String {
+    let day = [
+        "星期日",
+        "星期一",
+        "星期二",
+        "星期三",
+        "星期四",
+        "星期五",
+        "星期六",
+    ][t.weekday as usize % 7];
+    text.replace(
+        "{{date}}",
+        &format!("{:04}-{:02}-{:02}", t.year, t.month, t.day),
+    )
+    .replace("{{time}}", &format!("{:02}:{:02}", t.hour, t.minute))
+    .replace("{{weekday}}", day)
+    .replace("{{year}}", &t.year.to_string())
+    .replace("{{month}}", &format!("{:02}", t.month))
+    .replace("{{day}}", &format!("{:02}", t.day))
+    .replace("{{nl}}", "\n")
+}
 pub struct Session {
+    scene: String,
     rt: Rc<Runtime>,
     active: Option<Active>,
     // Preserve the user's in-session punctuation switch across idle eviction,
@@ -1046,6 +1116,7 @@ pub struct Session {
 impl Session {
     pub fn new(rt: Rc<Runtime>) -> Self {
         Self {
+            scene: String::new(),
             rt,
             active: None,
             parked_punctuation: None,
@@ -1053,6 +1124,14 @@ impl Session {
             preceding: None,
             private: false,
             page: Page::default(),
+        }
+    }
+    pub fn set_scene(&mut self, name: &str) {
+        if self.scene != name {
+            self.clear();
+            self.active = None;
+            self.parked_punctuation = None;
+            self.scene = name.into();
         }
     }
     pub fn set_private(&mut self, value: bool) {
@@ -1127,13 +1206,14 @@ impl Session {
         }
         let mut fallback = false;
         if self.page.raw.is_empty() && !pointed {
-            let mut opt = self.rt.options();
+            let mut opt = self.rt.for_scene(&self.scene);
             if self.private {
                 opt.personal = false;
                 opt.learning = false;
                 opt.context = false;
                 opt.predict = false;
                 opt.vocabulary = Options::default().vocabulary;
+                opt.packs.clear();
                 self.preceding = None;
             }
             if self.active.as_ref().is_none_or(|a| a.opt != opt) {
@@ -1163,6 +1243,7 @@ impl Session {
             a.punctuation(mode)?;
         }
         if self.page.raw.is_empty() && !pointed {
+            a.clock.take();
             let before = self.preceding.take();
             a.ranker.context.clear();
             if a.opt.neural && !self.private {

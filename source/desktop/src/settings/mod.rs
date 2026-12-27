@@ -12,19 +12,22 @@ use std::{fs, path::PathBuf, process::Command, time::Duration};
 mod dialogs;
 mod icons;
 mod pages;
+mod scenes;
 mod widgets;
 use icons::glyph;
 use widgets::*;
 
-const NAV: [(&str, &str); 6] = [
-    ("输入习惯", "tune"),
-    ("快捷键", "keyboard"),
-    ("个人词库", "book"),
-    ("外观", "look"),
-    ("隐私与数据", "shield"),
-    ("AI 连接", "connect"),
+const NAV: [(usize, &str, &str); 8] = [
+    (0, "输入习惯", "tune"),
+    (11, "场景配置", "scene"),
+    (1, "快捷键", "keyboard"),
+    (12, "词库管理", "book"),
+    (13, "快捷短语", "phrase"),
+    (3, "外观", "look"),
+    (4, "隐私与数据", "shield"),
+    (5, "AI 连接", "connect"),
 ];
-const PAGES: [&str; 11] = [
+const PAGES: [&str; 15] = [
     "输入习惯",
     "快捷键",
     "个人词库",
@@ -36,6 +39,10 @@ const PAGES: [&str; 11] = [
     "诊断",
     "帮助",
     "已学习词频",
+    "场景配置",
+    "词库管理",
+    "快捷短语",
+    "编辑场景",
 ];
 const STYLE: [(&str, &str); 3] = themes::STYLES;
 const LANG: [(&str, &str); 4] = [
@@ -54,6 +61,9 @@ struct Menu {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FileAction {
+    PackIn,
+    PackOut,
+    PackUpdate,
     ProfileIn,
     ProfileOut,
     ThemeIn,
@@ -76,6 +86,9 @@ enum Dialog {
     Word { delete: bool },
     Adjust { remove: bool },
     Vocab,
+    Phrase,
+    PackImport(bool),
+    DeleteEntry(&'static str),
     Packs,
     Batch { remove: bool },
     Install,
@@ -104,6 +117,7 @@ struct State {
     query: TextEdit,
     kind: String,
     policy: String,
+    pack_name: String,
     native: bool,
     pending: V,
     rows: Vec<V>,
@@ -137,6 +151,7 @@ impl State {
             b: TextEdit::default(),
             query: TextEdit::default(),
             kind: "pinyin".into(),
+            pack_name: String::new(),
             policy: "remember".into(),
             native: false,
             pending: V::Null,
@@ -341,6 +356,7 @@ impl State {
     fn choose(&mut self, value: String, tx: &mut Tx) {
         let Some(menu) = self.menu.take() else { return };
         match menu.key.as_str() {
+            k if k.starts_with("scene:") => self.choose_scene(&k[6..], &value),
             "switch" if value == "record" => self.record("switch", tx),
             "switch" | "pending" => self.key(&menu.key, &value),
             "english" => self.set("english", json!(value == "en")),
@@ -403,12 +419,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .h_full()
         .fill(c(0x0c0c0c))
         .px(17.)
-        .pt(29.)
-        .pb(22.)
-        .gap(6.)
+        .pt(20.)
+        .pb(12.)
+        .gap(if h < 600. { 2. } else { 4. })
         .child(
             row()
-                .h(77.)
+                .h(67.)
                 .w_full()
                 .pl(6.)
                 .gap(9.)
@@ -422,12 +438,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     ),
                 ),
         );
-    for (i, (name, path)) in NAV.into_iter().enumerate() {
+    for (i, name, path) in NAV {
         sidebar = sidebar.child(nav(
             name,
             path,
             i,
-            matches!((s.page, i), (6 | 7, 0) | (10, 2)) || s.page == i,
+            matches!((s.page, i), (7, 0) | (2 | 10, 12) | (6 | 14, 11)) || s.page == i,
         ));
     }
     sidebar = sidebar.child(el().grow(1.).w_full().window_drag());
@@ -441,9 +457,11 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     sidebar = sidebar.child(nav("帮助", "help", 9, s.page == 9));
     let mut title = row().w_full().h(55.).px(40.).pt(8.).gap(9.).window_drag();
-    if [6, 7, 8, 10].contains(&s.page) {
+    if [2, 6, 7, 8, 10, 14].contains(&s.page) {
         title = title.child(btn("‹", |s, _| {
             s.page(match s.page {
+                6 | 14 => 11,
+                2 => 12,
                 8 => 9,
                 10 => 2,
                 _ => 0,
@@ -565,9 +583,9 @@ pub fn run() -> Result<()> {
     }
     rune::set_app_id("io.github.inkflow.Settings");
     let spec = AppSpec {
-        min_size: Some((810., 515.)),
+        min_size: Some((810., 570.)),
         on_key: Some(dialogs::on_key),
-        ..AppSpec::new("InkFlow", (940., 570.), State::new, view)
+        ..AppSpec::new("InkFlow", (940., 630.), State::new, view)
     };
     let app = App::new(spec)
         .color_scheme(rune::ColorScheme::Dark)

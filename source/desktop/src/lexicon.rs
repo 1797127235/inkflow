@@ -134,8 +134,19 @@ impl Store {
     pub fn save_vocab(&self, text: &str) -> Result<()> {
         let v = vocabulary(text)?;
         let _guard = self.lock()?;
-        put(&self.home.join("vocabulary.txt"), v)?;
-        self.publish(&self.prefs(), &json!({"settings":{}}))
+        let current = self.prefs();
+        let mut next = current.clone();
+        next["phrases"] = json!({});
+        for line in v.lines() {
+            if let Some((key, val)) = line.split_once(' ') {
+                next["phrases"][key] = json!(val);
+            }
+        }
+        let changes = diff(&current, &next);
+        if !empty(&changes) {
+            self.patch(&changes, false, false, false)?;
+        }
+        Ok(())
     }
     pub fn dictionary(&self, request: V) -> Result<V> {
         let root = self.active_root();

@@ -304,9 +304,13 @@ impl Live {
             let _ = fs::rename(tmp, root.join("active"));
         }
     }
-    pub fn check(&mut self, root: &Path, page: Option<&Page>) -> bool {
+    pub fn check(&mut self, root: &Path, page: Option<&Page>, scene: &str) -> bool {
         let selected = read(&root.join("active"), 96).unwrap_or_default();
-        let id = selected.trim();
+        let id = if scene.is_empty() {
+            selected.trim()
+        } else {
+            scene
+        };
         let next = Bundle::load(root, id);
         if self.requested == id && self.last.as_ref() == Some(&next) {
             return false;
@@ -315,7 +319,8 @@ impl Live {
         self.requested = if safe_name(id) { id.into() } else { "?".into() };
         match next.and_then(|b| b.compile_for(page, self.cpu).map(|p| (b, p))) {
             Ok((b, p)) => {
-                self.previous = Some(std::mem::replace(&mut self.active, b));
+                let old = std::mem::replace(&mut self.active, b);
+                self.previous = (old.id == id).then_some(old);
                 self.panel = p;
                 self.id = self.active.id.clone();
                 self.generation += 1;
@@ -324,6 +329,17 @@ impl Live {
                 true
             }
             Err(e) => {
+                // Do not feed a new app's input to a different scene's stale script.
+                if self.id != id {
+                    let safe = Bundle::rescue();
+                    self.panel = safe.compile_for(None, self.cpu).expect("built-in theme");
+                    self.id = safe.id.clone();
+                    self.active = safe;
+                    self.previous = None;
+                    self.generation += 1;
+                    self.report(root, Some(&e));
+                    return true;
+                }
                 self.report(root, Some(&e));
                 false
             }

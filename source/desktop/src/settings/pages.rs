@@ -110,6 +110,10 @@ impl State {
         let a = &self.p["settings"];
         let keys = &self.p["shortcuts"];
         match self.page {
+            11 => self.scenes(body),
+            12 => self.packs(body),
+            13 => self.phrases(body),
+            14 => self.scene_editor(body),
             0 => {
                 let current = keys["switch"].as_str().unwrap();
                 let mut choices = Vec::new();
@@ -276,7 +280,7 @@ impl State {
                 }
                 body.child(section("数据管理"))
                     .child(line(
-                        "设置与快捷键",
+                        "设置、场景、词库与短语",
                         bar()
                             .child(btn("导入", |s, tx| s.file(FileAction::ProfileIn, tx)))
                             .child(btn("导出", |s, tx| s.file(FileAction::ProfileOut, tx))),
@@ -488,19 +492,7 @@ impl State {
             if self.p["settings"]["personal"] != true {
                 body = body.child(compact("个人词库已停用", btn("去启用", |s, _| s.page(4))));
             }
-            body = body
-                .child(line("已学习词频", btn("查看与调整", |s, _| s.page(10))))
-                .child(line(
-                    "简拼与英文写法",
-                    btn("编辑词表", |s, _| {
-                        s.a = TextEdit::new(&s.db.vocabulary());
-                        s.dialog = Some(Dialog::Vocab);
-                    }),
-                ))
-                .child(line(
-                    "专业词库",
-                    btn("选择词库", |s, _| s.dialog = Some(Dialog::Packs)),
-                ));
+            body = body.child(line("已学习词频", btn("查看与调整", |s, _| s.page(10))));
         }
         let mut search = bar().w_full().h(70.).child(
             field(

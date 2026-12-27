@@ -246,7 +246,7 @@ pub fn field(
         .min_w(0.)
         .shrink()
         .color(c(0xededed))
-        .label(if multi {
+        .label(if multi && key == "vocab" {
             "简拼与英文写法".to_owned()
         } else {
             placeholder.to_owned()
@@ -264,7 +264,13 @@ pub fn field(
         input.single_line()
     };
     col()
-        .h(if multi { 228. } else { 38. })
+        .h(if key == "phrase-body" {
+            148.
+        } else if multi {
+            228.
+        } else {
+            38.
+        })
         .min_w(0.)
         .px(11.)
         .py(6.)

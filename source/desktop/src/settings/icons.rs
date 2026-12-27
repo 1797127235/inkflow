@@ -2,6 +2,16 @@ use rune::{Color, El, Icon, icon};
 static MARK: Icon = Icon::svg("mark", include_str!("../../../../app/assets/inkflow.svg"));
 pub fn glyph(name: &str, size: f32, color: Color) -> El {
     let img: &'static Icon = match name {
+        "scene" => &Icon {
+            name: "scene",
+            view: 24.,
+            body: r#"<path d="m3 8 9-5 9 5-9 5ZM3 12l9 5 9-5M3 16l9 5 9-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
+        },
+        "phrase" => &Icon {
+            name: "phrase",
+            view: 24.,
+            body: r#"<path d="M5 4h14q2 0 2 2v10q0 2-2 2h-9l-5 3v-3q-2 0-2-2V6q0-2 2-2ZM7 9h10M7 13h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>"#,
+        },
         "connect" => &Icon {
             name: "connect",
             view: 24.,

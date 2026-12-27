@@ -12,7 +12,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn subscribe(root: &Path) -> Option<File> {
+fn subscribe(root: &Path, scene: &str) -> Option<File> {
     let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
     if fd < 0 {
         return None;
@@ -35,6 +35,7 @@ fn subscribe(root: &Path) -> Option<File> {
     let themes = root.join("themes");
     add(&themes)?;
     let name = crate::theme::read(&root.join("active"), 96).unwrap_or_default();
+    let name = if scene.is_empty() { &name } else { scene };
     if crate::theme::safe_name(name.trim()) {
         add(&themes.join(name.trim()))?;
     }
@@ -46,8 +47,8 @@ pub struct Watch {
     pub due: Option<Instant>,
 }
 impl Watch {
-    pub fn new(root: &Path) -> Self {
-        let events = subscribe(root);
+    pub fn new(root: &Path, scene: &str) -> Self {
+        let events = subscribe(root, scene);
         // Keep live editing available when the user's inotify quota is full.
         let due = events
             .is_none()

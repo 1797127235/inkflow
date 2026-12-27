@@ -18,6 +18,12 @@ struct Edit {
     settings: Option<BTreeMap<String, V>>,
     shortcuts: Option<BTreeMap<String, String>>,
     applications: Option<BTreeMap<String, Option<String>>>,
+    /// Named scenes. Replace one definition at a time, null removes it.
+    scenes: Option<BTreeMap<String, V>>,
+    /// Independent phrase packs, keyed by name. See config_describe for entry format.
+    packs: Option<BTreeMap<String, V>>,
+    /// Explicit shortcuts keyed by lowercase code, null deletes one.
+    phrases: Option<BTreeMap<String, Option<String>>>,
     #[serde(default)]
     preview: bool,
 }
@@ -96,7 +102,7 @@ impl Server {
     #[tool]
     async fn config_apply(&self, Parameters(args): Parameters<Edit>) -> Reply {
         self.run("enabled",move|s|{
-            let mut patch=json!({"settings":args.settings,"shortcuts":args.shortcuts,"applications":args.applications});
+            let mut patch=json!({"settings":args.settings,"shortcuts":args.shortcuts,"applications":args.applications,"scenes":args.scenes,"packs":args.packs,"phrases":args.phrases});
             patch.as_object_mut().unwrap().retain(|_,v|!v.is_null());
             s.change(patch,true,args.preview)
         }).await

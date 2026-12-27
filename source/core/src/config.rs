@@ -34,6 +34,7 @@ type Result<T> = std::result::Result<T, i32>;
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct Options {
+    pub packs: Vec<Rc<Vec<(String, String)>>>,
     pub scheme: String,
     pub count: u32,
     pub chinese: bool,
@@ -70,6 +71,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             scheme: "quanpin".into(),
+            packs: Vec::new(),
             count: 5,
             chinese: true,
             fuzzy: false,
@@ -227,12 +229,28 @@ impl Options {
                 .iter()
                 // Exact longer English spellings can also be absent from the
                 // native English dictionary. Keep short codes like ai as pinyin.
-                .filter(|(k, v)| !v.is_ascii() || (self.mixed && k.len() >= 4))
+                .filter(|(k, v)| {
+                    !v.is_ascii() || !v.eq_ignore_ascii_case(k) || (self.mixed && k.len() >= 4)
+                })
                 .map(|(k, v)| QuickPhraseEntry {
                     key: k.clone(),
                     text: v.clone(),
                 })
                 .collect();
+        }
+        if self.scheme == "quanpin" && !self.packs.is_empty() {
+            opts.quick_phrase_candidates = true;
+            let mut seen = std::collections::HashSet::new();
+            for (key, text) in self.packs.iter().flat_map(|p| p.iter()) {
+                if (!self.inline || self.vocabulary.get(key) != Some(text))
+                    && seen.insert((key, text))
+                {
+                    opts.quick_phrase_table.push(QuickPhraseEntry {
+                        key: key.clone(),
+                        text: text.clone(),
+                    });
+                }
+            }
         }
         if self.inline && self.scheme == "quanpin" && self.clock_phrases {
             // A time expression is much less ambiguous with a day or daypart.
@@ -320,7 +338,7 @@ struct FileStamp {
 impl FileStamp {
     fn read(path: &std::path::Path) -> Option<Self> {
         let meta = path.symlink_metadata().ok()?;
-        if !meta.is_file() || meta.len() > 256 * 1024 {
+        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
             return None;
         }
         Some(Self {
@@ -365,12 +383,67 @@ impl Drop for Preparation {
         self.finish()
     }
 }
+// Each scene shares the immutable word lists. Parse only after atomic replacement.
+#[derive(Default)]
+struct Profiles {
+    base: Options,
+    scenes: BTreeMap<String, Options>,
+}
+impl Profiles {
+    fn parse(text: &str, preview: bool) -> Self {
+        let mut base = Options::parse(text, preview);
+        let group = |name: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(name))
+                .and_then(|s| serde_json::from_str::<BTreeMap<String, serde_json::Value>>(s).ok())
+                .unwrap_or_default()
+        };
+        let mut tables = BTreeMap::new();
+        for (name, pack) in group("packs=") {
+            if let Ok(entries) =
+                serde_json::from_value::<Vec<(String, String)>>(pack["entries"].clone())
+            {
+                let items = Rc::new(entries);
+                if pack["enabled"] == true {
+                    base.packs.push(items.clone());
+                }
+                tables.insert(name, items);
+            }
+        }
+        let mut scenes = BTreeMap::new();
+        for (name, s) in group("scenes=") {
+            let mut opt = base.clone();
+            let flags = &s["settings"];
+            opt.chinese = flags["chinese"].as_bool().unwrap_or(opt.chinese);
+            opt.correct =
+                opt.scheme == "quanpin" && flags["correct"].as_bool().unwrap_or(opt.correct);
+            opt.paired = flags["paired"].as_bool().unwrap_or(opt.paired);
+            opt.mixed = flags["mixed"].as_bool().unwrap_or(opt.mixed);
+            opt.inline = flags["inline"].as_bool().unwrap_or(opt.inline);
+            if flags["learning"] == false {
+                opt.learning = false;
+                opt.context = false;
+            }
+            if let Some(list) = s["packs"].as_array() {
+                opt.packs = list
+                    .iter()
+                    .filter_map(|v| tables.get(v.as_str()?).cloned())
+                    .collect();
+            }
+            scenes.insert(name, opt);
+        }
+        Self { base, scenes }
+    }
+    fn get(&self, name: &str) -> Options {
+        self.scenes.get(name).unwrap_or(&self.base).clone()
+    }
+}
 /// The platform provides paths. Base-only and preview sessions never open the personal journal.
 pub struct Runtime {
     resources: PathBuf,
     work: PathBuf,
     personal: Option<PathBuf>,
-    settings: RefCell<Option<(FileStamp, Options)>>,
+    settings: RefCell<Option<(FileStamp, Profiles)>>,
     pub(crate) model: crate::ranking::Model,
     plain: Preparation,
     learned: Preparation,
@@ -403,6 +476,9 @@ impl Runtime {
         Ok(rt)
     }
     pub fn options(&self) -> Options {
+        self.for_scene("")
+    }
+    pub fn for_scene(&self, scene: &str) -> Options {
         let path = self.work.join("input.conf");
         let Some(stamp) = FileStamp::read(&path) else {
             return Options::default();
@@ -411,7 +487,7 @@ impl Runtime {
         if let Some((previous, value)) = cache.as_ref()
             && *previous == stamp
         {
-            return value.clone();
+            return value.get(scene);
         }
         let Ok(text) = std::fs::read_to_string(&path) else {
             return Options::default();
@@ -419,8 +495,9 @@ impl Runtime {
         if text.lines().any(|s| !s.is_empty() && !s.contains('=')) {
             return Options::default();
         }
-        let next = Options::parse(&text, self.personal.is_none());
-        *cache = Some((stamp, next.clone()));
+        let profiles = Profiles::parse(&text, self.personal.is_none());
+        let next = profiles.get(scene);
+        *cache = Some((stamp, profiles));
         next
     }
     pub fn prepare(&self, personal_allowed: bool) {

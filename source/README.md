@@ -1,4 +1,4 @@
-# InkFlow 0.17.0 源码与构建
+# InkFlow 0.18.0 源码与构建
 
 [构建入口](#从源码重新构建) · [缓存与隔离测试](#构建缓存与隔离测试) · [离线构建和绑定](#仓库构建与绑定维护) · [配置与 MCP](#配置与-mcp)
 
@@ -11,7 +11,7 @@
 
 ## 模块与依赖
 
-- v0.17 直接依赖 [msime-engine 0.2.0 的 Session](https://docs.rs/crate/msime-engine/0.2.0/source/src/session/mod.rs)，使用 `segment_raw_boundaries`、`set_caret`、`expand_initial_candidates`。调频次数走 `FrequencyAdjustmentOptions`，详情只在显式请求时读取 [水杉离线释义](https://docs.rs/crate/msime-engine/0.2.0/source/src/host/glosses.rs)。调权页调用 `stream_dictionary_state` 和 [edit_bundled_dictionary_entry](https://docs.rs/crate/msime-engine/0.2.0/source/src/user_dictionary/bundled.rs)，与用户自己新增的词条分开。
+- v0.18 直接依赖 [msime-engine 0.2.0 的 Session](https://docs.rs/crate/msime-engine/0.2.0/source/src/session/mod.rs)，使用 `segment_raw_boundaries`、`set_caret`、`expand_initial_candidates`。调频次数走 `FrequencyAdjustmentOptions`，详情只在显式请求时读取 [水杉离线释义](https://docs.rs/crate/msime-engine/0.2.0/source/src/host/glosses.rs)。调权页调用 `stream_dictionary_state` 和 [edit_bundled_dictionary_entry](https://docs.rs/crate/msime-engine/0.2.0/source/src/user_dictionary/bundled.rs)，与用户自己新增的词条分开。
 - [Fcitx5 的 InputMethodEngineV3](https://github.com/fcitx/fcitx5/blob/5.1.19/src/lib/fcitx/inputmethodengine.h) 负责子模式标签和预编辑点击。仅把可映射到原始拼音的 ASCII 位置发送给核心。`INK_CARET` 用 `row` 传原始字母偏移，复用令牌校验。`*-native` 规则只覆盖该应用的候选窗。
 - [Rune](https://github.com/anomalyco/rune/tree/fe9b5cfd5409a32d66958d3ecad4645197ae2c75/crates/rune-text) 提供文字测量。长行截断采用二分查找，保留完整候选供详情和上屏使用。CPU 与 GPU 共用同一排版路径。
 - `scripts/manage.py` 先核对五处安装标记。升级时在同一个数据目录暂存原件，保留用户目录中的词库和主题记录，重建运行配置。安装期异常会触发恢复。配置写入依赖原子替换，多文件升级不能抵抗断电。
@@ -72,7 +72,7 @@ HOME="$tmp" "$tmp/measure" "$PWD/resources" "$tmp/profile"
 
 | 命令 | 作用 | 产物 |
 | --- | --- | --- |
-| `bash build.sh` | 准备词库和模型，编译所有组件，更新根目录 `lib/`，生成并校验安装包 | `build/InkFlow-0.17.0-Ubuntu26.04-x86_64.tar.gz` |
+| `bash build.sh` | 准备词库和模型，编译所有组件，更新根目录 `lib/`，生成并校验安装包 | `build/InkFlow-0.18.0-Ubuntu26.04-x86_64.tar.gz` |
 | `bash source/build.sh` | 编译以下两组程序 | `source/build/` |
 | `bash source/build.sh plugin` | 两种 CPU 目标的输入核心、词典工具、Fcitx5 插件和查词工具 | `source/build/` |
 | `bash source/build.sh ui` | Rune 候选窗、设置中心、配置工具与 MCP 服务 | `source/build/` |
@@ -142,13 +142,41 @@ Rune 设置中心和 MCP 共用 `Store`。默认配置在 `${XDG_DATA_HOME:-$HOM
 | --- | --- | --- |
 | 输入偏好、快捷键 | `settings.json`、`keymap.json` | 发布到安装目录的 `input.conf`、`keymap.conf` |
 | 应用规则与语言记忆 | `applications.json`、`modes.conf` | 规则和部分输入偏好写入 `inkflow-studio/applications.conf`，插件单独维护语言记忆 |
-| 简拼与英文写法 | `vocabulary.txt` | 无自定义词表时使用 [内置词表](../app/vocabulary.txt) |
-| MCP 授权、撤销记录 | `ai.json`、`ai-history.json` | 每次调用检查权限，保留最近 20 次 AI 修改 |
+| 场景与词库 | `scenes.json`、`packs.json` | 由 [collections.rs](desktop/src/collections.rs) 校验。应用绑定写入 `applications.conf`，引擎读取 `input.conf` 中的场景与独立词库 |
+| 快捷短语与模板 | `vocabulary.txt` | 无自定义词表时使用 [内置词表](../app/vocabulary.txt) |
+| MCP 授权、撤销记录 | `ai.json`、`ai-history.json` | 每次调用检查权限，最多保留最近 20 次 AI 修改，合计上限 8 MB |
 
 设置中心导入 `inkflow-settings-1` 文件会替换应用规则。MCP 的 `config_apply` 按提供的字段合并，省略的规则保留。两条路径的差异见[备份与迁移](../docs/GUIDE.md#备份与迁移)。
 
 - [registry.json](desktop/src/registry.json) 记录字段名、类型、默认值、取值范围及权限。设置 `application: true` 可向 applications.conf 发布。新字段编译后自动参与发现、校验、导出、修改和撤销。学习和隐私选项使用 `privacy` 权限，仅限本地的选项使用 `local`。输入引擎负责实现行为，界面按需增加控件。
 - [Store](desktop/src/lib.rs) 为 Rune 和 MCP 提供稀疏修改、冲突检查、权限校验、变更记录与重新加载。通过 `config_describe` 获取可用字段，`config_apply` 的 `preview=true` 只返回差异。`config_export` 结果可传回 `config_apply` 合并，应用规则值为 null 时移除。仅同步授权字段，不复制用户词典。使用 `undo_last` 回退上次 AI 修改。
+
+### 按场景配置
+
+授权「场景与应用绑定」「独立词库与词条」「快捷短语与模板」后，向 `config_apply` 提交下面的预览请求。确认后把 `preview` 改成 `false`。同一请求里的三个分组一起校验，可以一起撤销。
+
+```json
+{
+  "preview": true,
+  "scenes": {
+    "编程": {
+      "apps": ["code"],
+      "language": "en",
+      "settings": {"correct": false, "chinese": false, "learning": false},
+      "packs": ["开发"],
+      "theme": "nocturne"
+    }
+  },
+  "packs": {"开发": {"enabled": false, "source": "technology"}},
+  "phrases": {"weekly": "{{date}} 周报{{nl}}本周进展"}
+}
+```
+
+每个场景或词库按名称整体替换，短语按编码替换。未提及的项目不变，传 `null` 删除指定项目。先从 `config_describe` 读取已有定义和 `schema`。内置 `source` 会展开成 `entries`。移除仍被引用的词库时需在同一请求中解除引用。场景的 `packs` 省略时继承全局，空数组表示不用独立词库。手动模式在一个场景上设 `manual: true`，切换时要取消上一个场景的手动标记。
+
+Fcitx5 按输入上下文选择场景，通过 `ink_scene` 传递场景名。Rune 逐帧接收主题 ID，按需切换监听目录，不写全局 `active`。Rust 核心在配置文件代次变化时重新解析，只给当前水杉会话装载所需的 QuickPhrase 表。模板按首次展示时水杉 `Clock` 返回的本地时间展开，选词时使用同一时间。授权仅覆盖显式配置，不包括个人词典和学习日志。
+
+### 修改单项设置
 
 例如，授权「输入设置」后，向 `config_apply` 传入以下参数可先查看将每页候选数改成 7 的差异。确认后将 `preview` 改为 `false` 再调用一次。
 

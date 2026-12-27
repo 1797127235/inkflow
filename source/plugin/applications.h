@@ -45,6 +45,10 @@ class Applications {
         auto it = rules.find(name);
         return it == rules.end() ? fallback : it->second == "1";
     }
+    std::string value(const std::string &key) const {
+        auto it = rules.find(key);
+        return it == rules.end() ? std::string() : it->second;
+    }
     static bool terminal(const std::string &name) {
         for (const char *program :
              {"org.gnome.terminal", "gnome-terminal-server", "gnome-terminal", "gnome-console",
@@ -61,6 +65,8 @@ class Applications {
     struct Choice {
         std::string app;
         Field field = Field::Text;
+        std::string scene, theme;
+        bool paired = true;
         bool english = false, remember = false, nativePanel = false;
         uint64_t generation = 0;
     };
@@ -111,6 +117,19 @@ class Applications {
         c.nativePanel = policy == "native" || policy.ends_with("-native");
         if (policy.ends_with("-native"))
             policy.resize(policy.size() - 7);
+        c.scene = value("manual");
+        if (c.scene.empty())
+            c.scene = value("scene." + c.app);
+        c.paired = paired();
+        if (!c.scene.empty()) {
+            auto lang = value("language." + c.scene);
+            if (!lang.empty() && lang != "default")
+                policy = lang;
+            c.theme = value("theme." + c.scene);
+            auto pairing = value("paired." + c.scene);
+            if (!pairing.empty())
+                c.paired = pairing == "1";
+        }
         // Special fields are temporary: their language never replaces the
         // app's last explicit choice. Explicit app rules override terminal hints.
         if (enabled("smart") && (c.field == Field::Number || c.field == Field::Address)) {

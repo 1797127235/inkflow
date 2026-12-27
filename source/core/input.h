@@ -47,6 +47,7 @@ void ink_finish_preparation(const InkRuntime *);
 void ink_runtime_free(InkRuntime *);
 InkSession *ink_session_new(const InkRuntime *);
 void ink_session_free(InkSession *);
+void ink_scene(InkSession *, const char *name);
 void ink_clear(InkSession *);
 // Call only after an idle composition has ended. Releases native candidate caches.
 void ink_idle(InkSession *);

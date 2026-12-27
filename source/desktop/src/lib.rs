@@ -10,11 +10,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tempfile::NamedTempFile;
+pub mod collections;
 pub mod health;
 pub mod lexicon;
 pub mod themes;
 
-pub const IDENT: &str = "InkFlow 0.17";
+pub const IDENT: &str = "InkFlow 0.18";
 pub const POLICIES: [&str; 8] = [
     "default",
     "zh",
@@ -25,19 +26,30 @@ pub const POLICIES: [&str; 8] = [
     "en-native",
     "remember-native",
 ];
-pub const SCOPES: [&str; 6] = [
+pub const SCOPES: [&str; 9] = [
     "themes",
     "settings",
     "shortcuts",
     "applications",
     "privacy",
     "diagnostics",
+    "scenes",
+    "packs",
+    "phrases",
 ];
-pub const GROUPS: [&str; 3] = ["settings", "shortcuts", "applications"];
+pub const GROUPS: [&str; 6] = [
+    "settings",
+    "shortcuts",
+    "applications",
+    "scenes",
+    "packs",
+    "phrases",
+];
 pub static REG: LazyLock<V> =
     LazyLock::new(|| serde_json::from_str(include_str!("registry.json")).unwrap());
 pub static DEFAULT: LazyLock<V> = LazyLock::new(|| {
-    let mut d = json!({"settings":{},"shortcuts":{},"applications":{}});
+    let mut d =
+        json!({"settings":{},"shortcuts":{},"applications":{},"scenes":{},"packs":{},"phrases":{}});
     for (k, s) in REG["settings"].as_object().unwrap() {
         d["settings"][k] = s["default"].clone();
     }
@@ -325,6 +337,7 @@ impl Store {
                 }
             }
         }
+        self.collections(&mut p);
         p
     }
     pub fn describe(&self, export: bool) -> Result<V> {
@@ -374,20 +387,42 @@ impl Store {
                 out["policies"] = json!(POLICIES);
             }
         }
+        collections::describe(&mut out, &data, &perm, export);
         Ok(out)
     }
     pub fn publish(&self, p: &V, fields: &V) -> Result<()> {
         let s = &p["settings"];
+        collections::validate(p)?;
         let installed = self.installed();
+        let extended = collections::GROUPS.iter().any(|g| fields.get(*g).is_some());
+        for g in ["scenes", "packs"] {
+            if fields.get(g).is_some() {
+                self.save(&format!("{g}.json"), &p[g])?;
+            }
+        }
+        if fields.get("phrases").is_some() {
+            put(
+                &self.home.join("vocabulary.txt"),
+                collections::words(&p["phrases"]),
+            )?;
+        }
         if fields.get("settings").is_some() {
             self.save("settings.json", &wire(s))?;
+        }
+        if fields.get("settings").is_some() || extended {
             if installed {
                 let mut lines = lines(s);
                 lines += &format!(
                     "vocabulary={}\ngeneration={}\n",
-                    self.vocabulary().lines().collect::<Vec<_>>().join("|"),
+                    collections::words(&p["phrases"])
+                        .lines()
+                        .collect::<Vec<_>>()
+                        .join("|"),
                     timestamp()
                 );
+                for g in ["packs", "scenes"] {
+                    lines += &format!("{g}={}\n", p[g]);
+                }
                 put(&self.base.join("input.conf"), lines)?;
             }
         }
@@ -400,8 +435,8 @@ impl Store {
         if fields.get("applications").is_some() {
             self.save("applications.json", &p["applications"])?;
         }
-        if fields.get("applications").is_some() || fields.get("settings").is_some() {
-            let mut conf = String::new();
+        if fields.get("applications").is_some() || fields.get("settings").is_some() || extended {
+            let mut conf = collections::bindings(p);
             for (k, v) in s.as_object().unwrap() {
                 if REG["settings"][k]["application"] == true {
                     conf += &format!("{k}={}\n", encode(v));
@@ -424,7 +459,10 @@ impl Store {
         Ok(())
     }
     pub fn history(&self) -> Vec<V> {
-        self.load("ai-history.json")
+        read(&self.home.join("ai-history.json"), 8_000_000)
+            .ok()
+            .and_then(|s| serde_json::from_str::<V>(&s).ok())
+            .unwrap_or_default()
             .as_array()
             .cloned()
             .unwrap_or_default()
@@ -432,9 +470,14 @@ impl Store {
     pub fn record(&self, item: V) -> Result<()> {
         let mut history = self.history();
         history.push(item);
-        if history.len() > 20 {
-            history.drain(..history.len() - 20);
+        history.drain(..history.len().saturating_sub(20));
+        while history.len() > 1 && dump(&json!(history)).len() > 8_000_000 {
+            history.remove(0);
         }
+        ensure!(
+            dump(&json!(history)).len() <= 8_000_000,
+            "修改过大，请分批操作"
+        );
         self.save("ai-history.json", &json!(history))
     }
     pub fn change(&self, patch: V, remote: bool, preview: bool) -> Result<V> {
@@ -477,6 +520,16 @@ impl Store {
                 match group.as_str() {
                     "settings" => ensure!(valid(k, v), "配置项或类型无效 {k}"),
                     "shortcuts" => ensure!(DEFAULT["shortcuts"].get(k).is_some(), "未知快捷键"),
+                    "scenes" | "packs" | "phrases" => {
+                        if v.is_null() {
+                            new[group].as_object_mut().unwrap().remove(k);
+                        } else if group == "packs" {
+                            new[group][k] = self.normalize_pack(v)?;
+                        } else {
+                            new[group][k] = v.clone();
+                        }
+                        continue;
+                    }
                     _ => {
                         ensure!(valid_app(k), "无效的应用标识");
                         if v.is_null() {
@@ -499,6 +552,14 @@ impl Store {
         if let Some(row) = patch["settings"].as_object() {
             for (k, v) in row {
                 ensure!(new["settings"][k] == *v, "请先启用个人词库和学习");
+            }
+        }
+        collections::validate(&new)?;
+        for (name, scene) in new["scenes"].as_object().unwrap() {
+            if let Some(id) = scene["theme"].as_str()
+                && old["scenes"][name]["theme"] != id
+            {
+                self.files(id).context("场景主题不存在，请先安装主题")?;
             }
         }
         let delta = diff(&old, &new);
@@ -599,6 +660,17 @@ impl Store {
         }
         if !empty(&apps) {
             patch["applications"] = apps;
+        }
+        for group in collections::GROUPS {
+            if let Some(imported) = raw.get(group) {
+                let mut entries = imported.as_object().context("无效配置组")?.clone();
+                for key in prev[group].as_object().unwrap().keys() {
+                    entries.entry(key.clone()).or_insert(V::Null);
+                }
+                if !entries.is_empty() {
+                    patch[group] = V::Object(entries);
+                }
+            }
         }
         self.patch(&patch, false, true, false)?;
         self.save(

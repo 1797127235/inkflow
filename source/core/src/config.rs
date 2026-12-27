@@ -45,6 +45,7 @@ pub struct Options {
     pub packs: Vec<Rc<Vec<(String, String)>>>,
     pub scheme: String,
     pub count: u32,
+    pub sound: inkflow_sound::Config,
     pub chinese: bool,
     pub fuzzy: bool,
     pub nasal: bool,
@@ -81,6 +82,7 @@ impl Default for Options {
             scheme: "quanpin".into(),
             packs: Vec::new(),
             count: 5,
+            sound: Default::default(),
             chinese: true,
             fuzzy: false,
             nasal: false,
@@ -137,6 +139,7 @@ impl Options {
             if let Some((name, v)) = line.split_once('=') {
                 let yes = v == "1";
                 match name {
+                    field if !preview && field.starts_with("sound_") => o.sound.set(field, v),
                     "scheme"
                         if matches!(
                             v,
@@ -469,6 +472,7 @@ pub struct Runtime {
     work: PathBuf,
     personal: Option<PathBuf>,
     settings: RefCell<Option<(FileStamp, Profiles)>>,
+    player: RefCell<inkflow_sound::Player>,
     pub(crate) model: crate::ranking::Model,
     plain: Preparation,
     learned: Preparation,
@@ -480,6 +484,7 @@ impl Runtime {
             work: PathBuf::new(),
             personal: Some(profile),
             settings: RefCell::new(None),
+            player: RefCell::default(),
             model: Default::default(),
             plain: Preparation::default(),
             learned: Preparation::default(),
@@ -491,6 +496,7 @@ impl Runtime {
             work,
             personal,
             settings: RefCell::new(None),
+            player: RefCell::default(),
             model: Default::default(),
             plain: Preparation::default(),
             learned: Preparation::default(),
@@ -504,26 +510,44 @@ impl Runtime {
         self.for_scene("")
     }
     pub fn for_scene(&self, scene: &str) -> Options {
+        self.with_profiles(|profiles| profiles.get(scene))
+    }
+    fn with_profiles<T: Default>(&self, read: impl FnOnce(&Profiles) -> T) -> T {
         let path = self.work.join("input.conf");
         let Some(stamp) = FileStamp::read(&path) else {
-            return Options::default();
+            return T::default();
         };
         let mut cache = self.settings.borrow_mut();
         if let Some((previous, value)) = cache.as_ref()
             && *previous == stamp
         {
-            return value.get(scene);
+            return read(value);
         }
         let Ok(text) = std::fs::read_to_string(&path) else {
-            return Options::default();
+            return T::default();
         };
         if text.lines().any(|s| !s.is_empty() && !s.contains('=')) {
-            return Options::default();
+            return T::default();
         }
         let profiles = Profiles::parse(&text, self.personal.is_none());
-        let next = profiles.get(scene);
+        let next = read(&profiles);
         *cache = Some((stamp, profiles));
         next
+    }
+    pub(crate) fn play(&self, event: inkflow_sound::Event) {
+        if self.personal.is_some() {
+            // Sound is global, even while the composition keeps its original scene.
+            let sound = self.with_profiles(|profiles| profiles.base.sound);
+            self.player.borrow_mut().play(sound, event, false);
+        }
+    }
+    pub fn language_changed(&self, chinese: bool) {
+        use inkflow_sound::Event;
+        self.play(if chinese {
+            Event::Chinese
+        } else {
+            Event::English
+        });
     }
     pub fn prepare(&self, personal_allowed: bool) {
         if personal_allowed

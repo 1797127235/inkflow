@@ -1,4 +1,5 @@
 #include "../ipc/status.h"
+#include "../ipc/client.h"
 #include "../tsf/preferences.h"
 #include <shellapi.h>
 #include <algorithm>
@@ -221,9 +222,21 @@ LRESULT CALLBACK events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             menu();
         else if (lp == WM_LBUTTONUP) settings();
         return 0;
+    case pressMessage: {
+        if (!host || !wp || lp < LPARAM(Press::Text) || lp > LPARAM(Press::Enter) ||
+            GetWindowThreadProcessId(GetForegroundWindow(), nullptr) != wp)
+            return 0;
+        // Keep the application thread out of the pipe round trip.
+        static Client feedback;
+        Frame unused;
+        const auto code = lp == LPARAM(Press::Enter) ? enterPress :
+                          lp == LPARAM(Press::Erase) ? deletePress : textPress;
+        feedback.key(nullptr, code, unused);
+        return 0;
+    }
     case message: {
-        if (!host || (lp & ~flash) < Idle || (lp & ~flash) > PrivateEnglish) return 0;
-        auto next = Mode(lp & ~flash);
+        if (!host || (lp & ~(flash | sound)) < Idle || (lp & ~(flash | sound)) > PrivateEnglish) return 0;
+        auto next = Mode(lp & ~(flash | sound));
         if (next == Idle) {
             if (ownerThread != wp) return 0;
             ownerThread = 0;
@@ -233,6 +246,12 @@ LRESULT CALLBACK events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         update(next);
         if ((lp & flash) && next != Idle) notify(label(next));
+        if ((lp & sound) && (next == Chinese || next == English)) {
+            // Run IPC outside the application's TSF key handler.
+            Client client;
+            Frame unused;
+            client.key(nullptr, next == Chinese ? modeZh : modeEn, unused);
+        }
         return 0;
     }
     case WM_TIMER:

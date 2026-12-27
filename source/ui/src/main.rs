@@ -19,6 +19,13 @@ fn main() {
         studio::run();
         return;
     }
+    if args.get(1).map(String::as_str) == Some("--thumbnail") && args.len() == 3 {
+        if let Err(e) = Bundle::load(root, &args[2]).and_then(|b| surface::thumbnail(&b)) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("--check") {
         for name in &args[2..] {
             let bundle = Bundle::load(root, name).and_then(|b| b.compile(None));

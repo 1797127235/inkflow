@@ -205,14 +205,31 @@ impl Store {
         );
         Ok(files)
     }
-    #[cfg(windows)]
     pub fn check_theme(&self, files: &V) -> Result<()> {
+        self.draft_output(files, "--check").map(|_| ())
+    }
+    pub fn thumbnail(&self, files: &V) -> Result<(u32, u32, Vec<u8>)> {
+        let mut data = self.draft_output(files, "--thumbnail")?;
+        ensure!(data.len() >= 8, "E_THUMBNAIL");
+        let w = u32::from_le_bytes(data[..4].try_into()?);
+        let h = u32::from_le_bytes(data[4..8].try_into()?);
+        ensure!(
+            (1..=1152).contains(&w)
+                && (1..=384).contains(&h)
+                && data.len() == 8 + (w * h * 4) as usize,
+            "E_THUMBNAIL"
+        );
+        data.drain(..8);
+        Ok((w, h, data))
+    }
+    #[cfg(windows)]
+    fn draft_output(&self, files: &V, action: &str) -> Result<Vec<u8>> {
         let temp = tempfile::tempdir()?;
         write_dir(&temp.path().join("InkFlow/themes/draft"), files)?;
-        self.validate_draft(temp.path())
+        self.validate_draft(temp.path(), action)
     }
     #[cfg(not(windows))]
-    pub fn check_theme(&self, files: &V) -> Result<()> {
+    fn draft_output(&self, files: &V, action: &str) -> Result<Vec<u8>> {
         let temp = tempfile::tempdir()?;
         write_dir(temp.path(), files)?;
         let result = Command::new("/usr/bin/timeout")
@@ -262,7 +279,7 @@ impl Store {
                 "--core=0",
                 "--",
                 "/app/lib/inkflow-panel",
-                "--check",
+                action,
                 "draft",
             ])
             .stdin(Stdio::null())
@@ -275,7 +292,7 @@ impl Store {
                 .take(380)
                 .collect::<String>()
         );
-        Ok(())
+        Ok(result.stdout)
     }
     fn publish_files(&self, key: &str, files: &V) -> Result<()> {
         ensure!(id(key), "无效主题编号");

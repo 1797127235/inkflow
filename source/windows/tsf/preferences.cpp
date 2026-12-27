@@ -106,6 +106,7 @@ void Preferences::refresh(bool &chinese) {
     auto lang = conf["language." + scene];
     if (!lang.empty() && lang != "default")
         policy = lang;
+    soundEnabled = conf["sound_enabled"] == "1";
     smart = conf["smart"] != "0";
     paired = (conf.contains("paired." + scene) ? conf["paired." + scene] : conf["paired"]) != "0";
     remember = !app.empty() && policy != "zh" && policy != "en" &&

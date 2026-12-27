@@ -140,13 +140,13 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     ULONGLONG announced{};
     status::Mode lastMode = status::Idle;
 
-    void announce(bool flash = false) {
+    void announce(bool flash = false, bool play = false) {
         if (!supported || !manager) return;
         auto mode = engine.privateMode ? (chinese ? status::PrivateChinese : status::PrivateEnglish)
                                        : (chinese ? status::Chinese : status::English);
         auto now = GetTickCount64();
         if (flash || lastMode != mode || now - announced >= 1000) {
-            status::publish(mode, flash);
+            status::publish(mode, flash, play);
             lastMode = mode;
             announced = now;
         }
@@ -205,7 +205,20 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
                 return discard(old.Get(), ec, expected);
             });
     }
-    unsigned key(ITfContext *ctx, WPARAM vk) {
+    bool canPlay(ITfContext *ctx) {
+        return prefs.soundEnabled && !engine.privateMode && edit(ctx, client, TF_ES_READ | TF_ES_SYNC,
+            [ctx](TfEditCookie ec) -> HRESULT {
+                TF_SELECTION sel{};
+                ULONG found{};
+                if (ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &found) != S_OK || !found)
+                    return S_FALSE;
+                ComPtr<ITfRange> range;
+                range.Attach(sel.range);
+                return range && !sensitive(ctx, ec, range.Get(), false) ? S_OK : S_FALSE;
+            }) == S_OK;
+    }
+
+    unsigned key(ITfContext *ctx, WPARAM vk, bool test = false) {
         auto down = [](int k) { return (GetKeyState(k) & 0x8000) != 0; };
         if (editing || !manager || !supported || restricted(ctx))
             return 0;
@@ -216,7 +229,13 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             announce();
             unsigned mods = unsigned(down(VK_CONTROL)) | (unsigned(down(VK_MENU)) << 1) |
                 (unsigned(down(VK_LWIN) || down(VK_RWIN)) << 2) | (unsigned(down(VK_SHIFT)) << 3);
-            return prefs.key(vk, active, chinese, mods, GetKeyState(VK_CAPITAL) & 1);
+            auto code = prefs.key(vk, active, chinese, mods, GetKeyState(VK_CAPITAL) & 1);
+            // A passed-through key has no subsequent OnKeyDown. Send only a
+            // feedback category, after checking the focused field read-only.
+            if (test && !code && !(mods & 7) && textKey(vk) && canPlay(ctx))
+                status::press(vk == VK_RETURN ? status::Press::Enter :
+                              vk == VK_BACK || vk == VK_DELETE ? status::Press::Erase : status::Press::Text);
+            return code;
         } catch (...) {
             return 0;
         }
@@ -226,13 +245,13 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         if (composition && context.Get() == ctx && prefs.pending != "cancel") {
             editing = true;
             edit(ctx, client, TF_ES_SYNC, [this, ctx](TfEditCookie ec) {
-                return process(ctx, ec, prefs.pending == "finish" ? INK_FINISH : INK_ENTER);
+                return process(ctx, ec, prefs.pending == "finish" ? INK_FINISH : INK_COMMIT_RAW);
             });
             editing = false;
         }
         cancel();
         chinese = !chinese;
-        announce(true);
+        announce(true, canPlay(ctx));
         if (!engine.privateMode)
             prefs.saveMode(chinese);
     }
@@ -465,7 +484,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     }
 
     HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext *ctx, WPARAM vk, LPARAM flags, BOOL *eat) override {
-        *eat = key(ctx, vk) != 0;
+        *eat = key(ctx, vk, true) != 0;
         if (supported && manager && !editing)
             prefs.track(vk, flags);
         return S_OK;

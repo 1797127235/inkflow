@@ -1,0 +1,12 @@
+{
+  "api": 2,
+  "name": "墨猫",
+  "height": 64,
+  "fontSize": 18,
+  "weight": 500,
+  "maxChars": 8,
+  "maxTextWidth": 170,
+  "longLead": true,
+  "center": false,
+  "fps": 12
+}

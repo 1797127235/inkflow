@@ -263,6 +263,10 @@ fn main() -> Result<(), String> {
             });
             server::run(Render::new(themes)).map_err(|e| e.to_string())
         }
+        Some("--thumbnail") if args.len() == 2 => {
+            let id = &args[1];
+            inkflow_panel::surface::thumbnail(&Bundle::load(themes.root(id), id)?)
+        }
         Some("--check-gpu") if args.len() == 2 => {
             let id = &args[1];
             Themes::verify(&Bundle::load(themes.root(id), id)?, true)

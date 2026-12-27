@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+inline constexpr uint32_t modeZh = 0x10000, modeEn = 0x10001;
+inline constexpr uint32_t textPress = 0x10002, deletePress = 0x10003, enterPress = 0x10004;
 struct Frame {
     bool handled{}, native{};
     std::string theme;

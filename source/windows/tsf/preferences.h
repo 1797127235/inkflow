@@ -16,7 +16,7 @@ class Preferences {
     bool remember{}, initialized{};
     unsigned tapped{};
   public:
-    bool smart = true, native{}, paired = true;
+    bool smart = true, native{}, paired = true, soundEnabled{};
     std::string scene, theme, pending = "raw";
     Preferences();
     void refresh(bool &chinese);

@@ -55,11 +55,14 @@ def run(directory):
             call("config_describe", deny=True)
             grants(settings=True)
             assert call("config_describe")["settings"]["count"]["value"] == 5
+            assert call("config_describe")["settings"]["sound_enabled"]["value"] is False
+            call("config_apply", deny=True, settings={"sound_volume": 101})
             call("config_apply", deny=True, settings={"learning": True})
             call("theme_list", deny=True)
             grants(settings=True, themes=True, shortcuts=True, applications=True,
                    phrases=True, scenes=True, diagnostics=True, packs=True)
-            patch = dict(settings={"count": 7}, shortcuts={"switch": "Control+F8"},
+            patch = dict(settings={"count": 7, "sound_pack": "wood", "sound_volume": 36,
+                                   "sound_select": False}, shortcuts={"switch": "Control+F8"},
                          applications={"inkflow-smoke": "en"},
                          scenes={"办公": {"apps": ["inkflow-smoke"], "language": "zh", "theme": "moonrise"}},
                          phrases={"weeknote": "本周总结"}, packs={"开发": {"source": "technology", "enabled": False}})
@@ -74,10 +77,13 @@ def run(directory):
             assert host.poll() is None and status["host"] and status["ready"], status
             assert call("config_apply", **patch)["applied"]
             assert call("config_export")["settings"]["count"] == 7
+            published = (profile / "work/input.conf").read_text(encoding="utf-8").splitlines()
+            assert {"sound_pack=wood", "sound_volume=36", "sound_select=0"} <= set(published)
             with start("Smoke", "--preferences") as smoke:
                 assert smoke.wait(timeout=20) == 0
             call("undo_last")
             assert call("config_export")["settings"]["count"] == 5
+            assert call("config_export")["settings"]["sound_pack"] == "paw"
             assert len(call("theme_list")["themes"]) == 17
             assert "sdk.tsx" in call("theme_sdk")
             theme = call("theme_read", theme_id="glass")

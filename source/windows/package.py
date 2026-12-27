@@ -129,6 +129,7 @@ def main():
         shutil.copytree(ROOT / "licenses/renderer", stage / "licenses/renderer")
         notices(stage / "licenses/rust", target=args.target, windows=True)
         shutil.copy(ROOT / "licenses/sentence-model-Apache-2.0.txt", stage / "licenses")
+        shutil.copy(ROOT / "source/sound/samples/KEYBOARDS.md", stage / "licenses")
         if args.sign:
             for file in sorted(stage.iterdir()):
                 if file.suffix.lower() in (".dll", ".exe", ".ps1"):

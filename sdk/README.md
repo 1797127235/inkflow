@@ -14,7 +14,7 @@
 
 ## 第一个主题
 
-在「外观 → 自定义主题 → 管理 → 导入主题」选择含 `manifest` 对象和 `tsx` 字符串的 JSON。通过隔离校验后应用为副本。渲染方式选择「自动」「Rune 静态」或「Rune 动画」。
+在「个性化 → 视觉主题 → 自定义主题 → 管理 → 导入主题」选择含 `manifest` 对象和 `tsx` 字符串的 JSON。通过隔离校验后应用为副本。渲染方式选择「自动」「Rune 静态」或「Rune 动画」。
 
 通过 MCP 开发时，调用 `theme_sdk` 获取 SDK 与示例，调用 `theme_read` 获取当前主题。保留所需的 modules，编辑 manifest 和 TSX。先传 `validate_only: true` 调用 `theme_apply`，再提交相同内容并去掉该选项。用 `theme_list` 与 `theme_select` 切换，或用 `undo_last` 回到之前的主题。
 

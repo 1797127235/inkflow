@@ -965,7 +965,7 @@ class Engine final : public InputMethodEngineV3 {
         }
         InkFrame frame{};
         const auto begin = now(CLOCK_MONOTONIC);
-        int rc = ink_key(s->core, key, shift, s->token, row, &frame);
+        int rc = ink_live_key(s->core, key, shift, s->token, row, &frame);
         health.keys.add(now(CLOCK_MONOTONIC) - begin);
         if (rc && rc != 5)
             ++health.errors;
@@ -1096,6 +1096,8 @@ class Engine final : public InputMethodEngineV3 {
             return;
         auto *next = state(ic);
         next->english = english;
+        if (!privateMode)
+            ink_language_changed(runtime.get(), !english);
         ic->updateUserInterface(UserInterfaceComponent::StatusArea);
         next->recall = {};
         next->pathInput = next->tilde = next->numeric = next->history = false;
@@ -1151,6 +1153,22 @@ class Engine final : public InputMethodEngineV3 {
         publish(ic);
         return true;
     }
+    // Keys typed directly into the application never reach ink_live_key.
+    // Keep the native event untouched and only send the type of feedback.
+    bool passThrough(Key key) {
+        auto mods = key.states();
+        if (privateMode || mods.test(KeyState::Ctrl) || mods.test(KeyState::Alt) ||
+            mods.test(KeyState::Super))
+            return false;
+        auto k = key.sym();
+        bool deletion = k == FcitxKey_BackSpace || k == FcitxKey_Delete || k == FcitxKey_KP_Delete;
+        auto ch = Key::keySymToUnicode(k);
+        if (k == FcitxKey_Return || k == FcitxKey_KP_Enter)
+            ink_text_press(runtime.get(), INK_PRESS_ENTER);
+        else if (deletion || (ch >= 32 && ch != 127))
+            ink_text_press(runtime.get(), deletion ? INK_PRESS_DELETE : INK_PRESS_TEXT);
+        return false;
+    }
     bool handle(InputContext *ic, Key key, Key raw) {
         if (!valid(ic) || key.isModifier())
             return false;
@@ -1175,7 +1193,9 @@ class Engine final : public InputMethodEngineV3 {
                 }
             }
             cancel(ic);
-            return k == FcitxKey_Escape || k == FcitxKey_BackSpace || op == "reselect";
+            if (k == FcitxKey_Escape || k == FcitxKey_BackSpace || op == "reselect")
+                return true;
+            return passThrough(key);
         }
         if (!composing && op == "reselect" && applications.reselect() && !privateMode &&
             !s->english && s->choice.field == Applications::Field::Text)
@@ -1192,7 +1212,7 @@ class Engine final : public InputMethodEngineV3 {
         if (!composing && raw.states().test(KeyState::CapsLock) &&
             !raw.states().test(KeyState::Shift) && key.sym() >= FcitxKey_A &&
             key.sym() <= FcitxKey_Z)
-            return false;
+            return passThrough(key);
         if (s->emoji) {
             if (op == "emoji" || k == FcitxKey_Escape || k == FcitxKey_BackSpace) {
                 s->restorePage();
@@ -1241,7 +1261,7 @@ class Engine final : public InputMethodEngineV3 {
             return true;
         }
         if (s->english)
-            return false;
+            return passThrough(key);
         if (!composing && !s->pendingClosers.empty()) {
             if (k == FcitxKey_Escape) {
                 cancel(ic);
@@ -1393,35 +1413,38 @@ class Engine final : public InputMethodEngineV3 {
             break;
         default:
             if (code < 32 || code > 126)
-                return false;
+                return passThrough(key);
         }
         if (!composing) {
             // Respect explicit Unix path prefixes. Once inside a path, allow
             // punctuation, upper/lowercase, digits and backspace unchanged.
             if (applications.paths()) {
                 if (s->pathInput && (code == INK_BACK || (code > 32 && code < 127)))
-                    return false;
+                    return passThrough(key);
                 s->pathInput = code == '/' && (s->tilde || !s->numeric);
                 s->tilde = code == '~';
                 if (s->pathInput || s->tilde) {
                     s->numeric = false;
-                    return false;
+                    return passThrough(key);
                 }
             }
             if ((code == ')' || code == ']' || code == '>' || code == '"' || code == 39 ||
                  code == '}') &&
-                stepOver(ic, s, code))
+                stepOver(ic, s, code)) {
+                if (!privateMode)
+                    ink_text_press(runtime.get(), INK_PRESS_TEXT);
                 return true;
+            }
             const bool digit = code >= '0' && code <= '9';
             const bool delimiter =
                 s->numeric && applications.numbers() && code < 128 &&
                 std::string_view(".-:/%").find(static_cast<char>(code)) != std::string_view::npos;
             s->numeric = digit;
             if (digit || delimiter || code >= 256 || code == 32)
-                return false;
+                return passThrough(key);
         }
         if (!composing && code >= 'A' && code <= 'Z')
-            return false;
+            return passThrough(key);
         return dispatch(ic, code, shift);
     }
 

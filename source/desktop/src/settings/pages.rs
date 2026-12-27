@@ -1,4 +1,5 @@
 use super::*;
+use rune::{Curve, Easing};
 pub(super) const PANEL: [(&str, &str); 2] = [("auto", "跟随全局"), ("native", "系统候选")];
 pub(super) fn key_name(raw: &str) -> String {
     match raw {
@@ -48,6 +49,53 @@ fn step(n: i64, min: i64, max: i64, f: fn(&mut State, i64)) -> El {
 fn normalize(s: &str) -> String {
     s.to_lowercase().replace([' ', '\''], "")
 }
+fn personalization_entry(page: usize, icon: &'static str) -> El {
+    let enter = Curve::tween_proportional(0.16, Easing::ENTER);
+    let exit = Curve::tween_proportional(0.20, Easing::EASE_OUT);
+    row()
+        .key(icon)
+        .w_full()
+        .h(68.)
+        .px(18.)
+        .gap(14.)
+        .center_y()
+        .radius(12.)
+        .fill(c(0x171717))
+        .border(1., c(0x282828))
+        .hover_group()
+        .hover_fill(c(0x202020))
+        .hover_border(c(0x393939))
+        .hover_motion(enter, exit)
+        .press_group()
+        .press_fill(c(0x1b1b1b))
+        .press_motion(Curve::tween(0.07, Easing::EASE_OUT), enter)
+        .cursor(Cursor::Pointer)
+        .focusable(true)
+        .focus_ring(1.5, 2., c(0xbababa))
+        .role("button")
+        .label(PAGES[page])
+        .child(
+            glyph(icon, 36., Color::WHITE)
+                .group_scale(1.06)
+                .group_press_scale(0.94),
+        )
+        .child(
+            text(PAGES[page])
+                .font(TextStyle::new(16., 500.).lh(24.))
+                .color(c(0xe4e4e2))
+                .group_color(Color::WHITE)
+                .grow(1.),
+        )
+        .child(
+            el().size(28., 28.)
+                .radius(14.)
+                .center()
+                .group_fill(c(0x343434))
+                .group_press_scale(0.9)
+                .child(glyph("next", 18., c(0xaaaaaa)).group_color(Color::WHITE)),
+        )
+        .on_press(move |s: &mut State| s.page(page))
+}
 impl State {
     fn hot(&self, k: &'static str) -> El {
         btn(
@@ -55,7 +103,7 @@ impl State {
             move |s, tx| s.record(k, tx),
         )
     }
-    fn switch(&self, k: &'static str) -> El {
+    pub(super) fn switch(&self, k: &'static str) -> El {
         let a = &self.p["settings"];
         let on = a[k] == true;
         let enabled = match k {
@@ -210,6 +258,11 @@ impl State {
                     }))
             }
             2 | 10 => self.words(body),
+            15 => body
+                .gap(12.)
+                .child(personalization_entry(3, "landscape"))
+                .child(personalization_entry(16, "waveform")),
+            16 => self.sounds(body),
             3 => {
                 let mut styles: Items = STYLE
                     .into_iter()

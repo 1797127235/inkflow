@@ -14,6 +14,12 @@ pub struct Key {
     paired: bool,
 }
 
+// Tray-only notification, without key data, scene or composition.
+const MODE_ZH: u32 = 0x10000;
+const MODE_EN: u32 = 0x10001;
+const TEXT_PRESS: u32 = 0x10002;
+const DELETE_PRESS: u32 = 0x10003;
+const ENTER_PRESS: u32 = 0x10004;
 pub const REQUEST: usize = 70;
 pub fn request(bytes: &[u8; REQUEST]) -> Option<Key> {
     let scene = std::str::from_utf8(bytes[22..].get(..bytes[21] as usize)?).ok()?;
@@ -34,10 +40,14 @@ pub fn request(bytes: &[u8; REQUEST]) -> Option<Key> {
         paired: bytes[20] & 4 != 0,
     };
     let valid = match key.code {
+        MODE_ZH | MODE_EN | TEXT_PRESS | DELETE_PRESS | ENTER_PRESS => {
+            key.row == 0 && key.token == 0 && bytes[20] == 0 && scene.is_empty()
+        }
         session::PICK..=session::LAST => key.row < 9 && key.token != 0,
         32..=126
         | session::UP..=session::EDIT_RIGHT
         | session::FINISH..=session::READING
+        | session::COMMIT_RAW
         | session::ERASE_SYLLABLE => key.row == 0 && key.token == 0,
         _ => false,
     };
@@ -47,11 +57,24 @@ pub fn request(bytes: &[u8; REQUEST]) -> Option<Key> {
 // The last section is independently decodable by the renderer. It omits the
 // committed text and engine token. All strings have a u16 length in UTF-16 units.
 pub fn reply(session: &mut Session, key: Key) -> Option<Vec<u8>> {
+    if matches!(
+        key.code,
+        MODE_ZH | MODE_EN | TEXT_PRESS | DELETE_PRESS | ENTER_PRESS
+    ) {
+        use session::SoundEvent;
+        match key.code {
+            MODE_ZH | MODE_EN => session.language_changed(key.code == MODE_ZH),
+            ENTER_PRESS => session.text_press(SoundEvent::Enter),
+            DELETE_PRESS => session.text_press(SoundEvent::Delete),
+            _ => session.text_press(SoundEvent::Typing),
+        }
+        return Some([MAGIC.as_slice(), &[0; 4]].concat());
+    }
     if session.page.raw.is_empty() && key.token == 0 {
         session.set_scene(&key.scene);
         session.set_private(key.private);
     }
-    let (mut result, _) = match session.key(key.code, key.shift, key.token, key.row) {
+    let (mut result, _) = match session.live_key(key.code, key.shift, key.token, key.row) {
         Ok(result) => result,
         Err(5) => return Some([MAGIC.as_slice(), &[0; 4]].concat()),
         Err(_) => return None,
@@ -119,6 +142,22 @@ fn only_keyboard_and_token_bound_picks() {
     assert_eq!(request(&data).unwrap().row, 0);
     data[16] = 9;
     assert_eq!(request(&data), None);
+}
+
+#[test]
+fn feedback_has_no_input_payload() {
+    for event in [TEXT_PRESS, DELETE_PRESS, ENTER_PRESS] {
+        let mut data = [0; REQUEST];
+        data[..4].copy_from_slice(MAGIC);
+        data[4..8].copy_from_slice(&event.to_le_bytes());
+        assert_eq!(request(&data).unwrap().code, event);
+        for i in [8, 16, 20, 21] {
+            data[i] = 1;
+            data[22] = b'a';
+            assert!(request(&data).is_none());
+            data[i] = 0;
+        }
+    }
 }
 
 #[test]

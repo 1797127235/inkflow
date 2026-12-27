@@ -1,5 +1,6 @@
 //! One MSIME session owns decoding, conversion, selection and learning per input context.
 use crate::config::{Options, Runtime};
+pub use inkflow_sound::Event as SoundEvent;
 use msime_engine::{
     CandidateEdge, CandidateSource as Source, Command, KeyResult, LocalInputMode,
     Session as Engine, SessionSnapshot as Snapshot, multilingual::Language,
@@ -46,6 +47,8 @@ pub const READING: u32 = 292;
 pub const CARET: u32 = 293;
 pub const ERASE_SYLLABLE: u32 = 294;
 pub const REPLACE: u32 = 295;
+// A mode switch may commit raw text without a physical return key.
+pub const COMMIT_RAW: u32 = 296;
 const CAN_PIN: u32 = 1;
 const CAN_REMOVE: u32 = 2;
 const FIXED: u32 = 4;
@@ -1109,6 +1112,17 @@ pub struct Session {
     private: bool,
     pub page: Page,
 }
+fn press_event(key: u32, composing: bool) -> Option<inkflow_sound::Event> {
+    use inkflow_sound::Event;
+    match key {
+        BACK | DELETE | ERASE_SYLLABLE => Some(Event::Delete),
+        32 | 49..=57 | ENTER if composing => None,
+        ENTER => Some(Event::Enter),
+        32..=126 => Some(Event::Typing),
+        _ => None,
+    }
+}
+
 impl Session {
     pub fn new(rt: Rc<Runtime>) -> Self {
         Self {
@@ -1185,7 +1199,60 @@ impl Session {
             }
         }
     }
+    // Only the two live frontends use this entry. Dictionary warmup, replay and
+    // rebuilding a composition for reselection must stay silent.
+    pub fn live_key(
+        &mut self,
+        key: u32,
+        shift: bool,
+        token: u64,
+        row: u32,
+    ) -> Result<(KeyResult, u32)> {
+        use inkflow_sound::Event;
+        if self.private {
+            return self.key(key, shift, token, row);
+        }
+        // Ordinary presses should be audible before decoding, even when an edit
+        // replaces text or the engine leaves the key to the application.
+        if let Some(event) = press_event(key, !self.page.raw.is_empty()) {
+            self.rt.play(event);
+            return self.key(key, shift, token, row);
+        }
+        let before = (self.page.offset, self.page.selected);
+        let result = self.key(key, shift, token, row)?;
+        let r = &result.0;
+        match key {
+            _ if r.handled && r.commit.as_ref().is_some_and(|s| !s.is_empty()) => {
+                self.rt.play(if key == ENTER {
+                    Event::EnterCommit
+                } else {
+                    Event::Commit
+                })
+            }
+            UP | DOWN | PREV | NEXT
+                if r.handled && (self.page.offset, self.page.selected) != before =>
+            {
+                self.rt.play(Event::Select)
+            }
+            // Numbers can select a candidate or extend a literal identifier.
+            ENTER => self.rt.play(Event::Enter),
+            32 | 49..=57 => self.rt.play(Event::Typing),
+            _ => {}
+        }
+        Ok(result)
+    }
+    pub fn text_press(&self, event: SoundEvent) {
+        if !self.private {
+            self.rt.play(event);
+        }
+    }
+    pub fn language_changed(&self, chinese: bool) {
+        if !self.private {
+            self.rt.language_changed(chinese);
+        }
+    }
     pub fn key(&mut self, key: u32, shift: bool, token: u64, row: u32) -> Result<(KeyResult, u32)> {
+        let key = if key == COMMIT_RAW { ENTER } else { key };
         let pointed = matches!(key, PICK..=LAST | REPLACE);
         if pointed && (token != self.page.token || row as usize >= self.page.words.len()) {
             return Err(STALE);
@@ -1322,5 +1389,28 @@ impl Session {
             .diagnostic_code()
             .map_or(if fallback { 0x10000 } else { 0 }, |v| u32::from(v.value()));
         Ok((result, code))
+    }
+}
+
+#[test]
+fn feedback_distinguishes_presses_from_candidate_actions() {
+    use inkflow_sound::Event;
+    for composing in [true, false] {
+        for ch in b"aZ.0'" {
+            assert_eq!(press_event(u32::from(*ch), composing), Some(Event::Typing));
+        }
+        for key in [BACK, DELETE, ERASE_SYLLABLE] {
+            assert_eq!(press_event(key, composing), Some(Event::Delete));
+        }
+        for key in [PICK, PREV, NEXT, ESC, LEFT, UP, DOWN] {
+            assert_eq!(press_event(key, composing), None);
+        }
+    }
+    assert_eq!(press_event(ENTER, false), Some(Event::Enter));
+    assert_eq!(press_event(ENTER, true), None);
+    assert_eq!(press_event(COMMIT_RAW, true), None);
+    for key in [32, 49, 57] {
+        assert_eq!(press_event(key, false), Some(Event::Typing));
+        assert_eq!(press_event(key, true), None);
     }
 }

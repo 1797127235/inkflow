@@ -146,8 +146,9 @@ bool Client::key(HMODULE module, uint32_t key, Frame &frame, uint64_t token, uin
         return transfer(false, data, size, deadline);
     };
     auto consume = [&](const unsigned char *data, uint32_t size) {
-        if (!size && token) {
-            frame = {}; // stale click, the current session is still valid
+        if (!size && (token || key == modeZh || key == modeEn || key == textPress ||
+                      key == deletePress || key == enterPress)) {
+            frame = {}; // stale click or mode notification
             return true;
         }
         return size && decode(data, size, frame);

@@ -18,7 +18,7 @@ cp --parents README.md build.sh source/linux/installer/{install,start,theme,unin
     sdk/{README.md,example.tsx.txt,graphics.ts,sdk.tsx,types.d.ts,celadon/index.tsx,celadon/manifest.json} \
     tests/{terms.tsv,tatoeba.awk,compare.cpp,compare.sh,context.tsv,chat.awk,quality.sh,quality.tsv,check.sh,isolated.sh,bus.conf,input.cpp,latency.cpp} \
     source/{Cargo.toml,Cargo.lock,README.md,engine.py,prepare.py,pins.json} source/windows/README.md source/linux/{README.md,cache.sh,kache.toml,build.sh,package.sh} \
-    source/desktop/{Cargo.toml,src/*.rs,src/registry.json,src/bin/*.rs,src/settings/*.rs} \
+    source/sound/{Cargo.toml,src/*.rs,samples/*.wav,samples/KEYBOARDS.md} source/desktop/{Cargo.toml,src/*.rs,src/registry.json,src/bin/*.rs,src/settings/*.rs} \
     source/core/{input.h,Cargo.toml,examples/quality.rs,src/*.rs,src/bin/*.rs} \
     source/linux/plugin/{Makefile,inkflow.cpp,health.h,lookup.cpp,shortcuts.h,applications.h} source/ui/{Cargo.toml,src/*.rs} \
     source/bindings/{generate.py,spec/*,generated/*,tools/Cargo.toml,tools/Cargo.lock,tools/src/*.rs} \
@@ -39,6 +39,7 @@ done
 cp themes/glass/palette.ts "$dest/themes/glass/"
 cp -r resources "$dest/"
 mkdir -p "$dest/licenses"
+cp source/sound/samples/KEYBOARDS.md "$dest/licenses/"
 cp -r licenses/{Fcitx5-copyright,renderer,sentence-model-Apache-2.0.txt} "$dest/licenses/"
 /usr/bin/python3 -B source/engine.py --notices "$dest/licenses/rust"
 if [[ -n "$(find "$dest" -type l -print -quit)" ]]; then

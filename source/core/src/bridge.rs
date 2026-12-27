@@ -149,6 +149,36 @@ pub extern "C" fn ink_shutdown() -> i32 {
     catch_unwind(msime_engine::shutdown).map_or(7, |_| 0)
 }
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_text_press(rt: *const Rc<Runtime>, kind: u32) {
+    use inkflow_sound::Event;
+    let event = match kind {
+        0 => Event::Typing,
+        1 => Event::Delete,
+        2 => Event::Enter,
+        _ => return,
+    };
+    if let Some(rt) = unsafe { rt.as_ref() } {
+        let _ = catch_unwind(AssertUnwindSafe(|| rt.play(event)));
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_language_changed(rt: *const Rc<Runtime>, chinese: u32) {
+    if let Some(rt) = unsafe { rt.as_ref() } {
+        let _ = catch_unwind(AssertUnwindSafe(|| rt.language_changed(chinese != 0)));
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_live_key(
+    s: *mut Handle,
+    key: u32,
+    shift: u32,
+    token: u64,
+    row: u32,
+    out: *mut Frame,
+) -> i32 {
+    unsafe { process(s, key, shift, token, row, out, true) }
+}
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn ink_key(
     s: *mut Handle,
     key: u32,
@@ -157,12 +187,28 @@ pub unsafe extern "C" fn ink_key(
     row: u32,
     out: *mut Frame,
 ) -> i32 {
+    unsafe { process(s, key, shift, token, row, out, false) }
+}
+unsafe fn process(
+    s: *mut Handle,
+    key: u32,
+    shift: u32,
+    token: u64,
+    row: u32,
+    out: *mut Frame,
+    live: bool,
+) -> i32 {
     if s.is_null() || out.is_null() {
         return 8;
     }
     catch_unwind(AssertUnwindSafe(|| {
         let h = unsafe { &mut *s };
-        let (r, diagnostic) = match h.session.key(key, shift != 0, token, row) {
+        let dispatch = if live {
+            Session::live_key
+        } else {
+            Session::key
+        };
+        let (r, diagnostic) = match dispatch(&mut h.session, key, shift != 0, token, row) {
             Ok(r) => r,
             Err(e) => return e,
         };

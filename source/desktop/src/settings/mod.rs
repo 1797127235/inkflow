@@ -15,6 +15,8 @@ mod dialogs;
 mod icons;
 mod pages;
 mod scenes;
+mod sounds;
+mod wheel;
 mod widgets;
 use icons::glyph;
 use widgets::*;
@@ -25,15 +27,15 @@ const NAV: [(usize, &str, &str); 8] = [
     (1, "快捷键", "keyboard"),
     (12, "词库管理", "book"),
     (13, "快捷短语", "phrase"),
-    (3, "外观", "look"),
+    (15, "个性化", "look"),
     (4, "隐私与数据", "shield"),
     (5, "AI 连接", "connect"),
 ];
-const PAGES: [&str; 15] = [
+const PAGES: [&str; 17] = [
     "输入习惯",
     "快捷键",
     "个人词库",
-    "外观",
+    "视觉主题",
     "隐私与数据",
     "AI 连接",
     "应用偏好",
@@ -45,6 +47,8 @@ const PAGES: [&str; 15] = [
     "词库管理",
     "快捷短语",
     "编辑场景",
+    "个性化",
+    "打字音效",
 ];
 const STYLE: [(&str, &str); 3] = themes::STYLES;
 const LANG: [(&str, &str); 4] = [
@@ -60,6 +64,7 @@ struct Menu {
     items: Items,
     selected: String,
     cursor: usize,
+    wheel: Option<wheel::Wheel>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FileAction {
@@ -115,6 +120,8 @@ struct State {
     note: String,
     notice_id: u64,
     busy: bool,
+    player: inkflow_sound::Player,
+    volume_drag: Option<(&'static str, i64)>,
     styles: Items,
     active: String,
     style: String,
@@ -150,6 +157,8 @@ impl State {
             note: String::new(),
             notice_id: 0,
             busy: false,
+            player: Default::default(),
+            volume_drag: None,
             styles: vec![],
             active: String::new(),
             style: String::new(),
@@ -241,6 +250,7 @@ impl State {
     }
     fn page(&mut self, i: usize) {
         self.close();
+        self.volume_drag = None;
         self.page = i;
         self.query = TextEdit::default();
         self.rows.clear();
@@ -452,7 +462,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             name,
             path,
             i,
-            matches!((s.page, i), (7, 0) | (2 | 10, 12) | (6 | 14, 11)) || s.page == i,
+            matches!(
+                (s.page, i),
+                (7, 0) | (2 | 10, 12) | (6 | 14, 11) | (3 | 16, 15)
+            ) || s.page == i,
         ));
     }
     sidebar = sidebar.child(el().grow(1.).w_full().window_drag());
@@ -467,16 +480,20 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     sidebar = sidebar.child(nav("帮助", "help", 9, s.page == 9));
     let mut title = row().w_full().h(55.).px(40.).pt(8.).gap(9.).window_drag();
-    if [2, 6, 7, 8, 10, 14].contains(&s.page) {
-        title = title.child(btn("‹", |s, _| {
-            s.page(match s.page {
-                6 | 14 => 11,
-                2 => 12,
-                8 => 9,
-                10 => 2,
-                _ => 0,
+    if [2, 3, 6, 7, 8, 10, 14, 16].contains(&s.page) {
+        title = title.child(
+            btn("‹", |s, _| {
+                s.page(match s.page {
+                    6 | 14 => 11,
+                    2 => 12,
+                    3 | 16 => 15,
+                    8 => 9,
+                    10 => 2,
+                    _ => 0,
+                })
             })
-        }));
+            .key("back"),
+        );
     }
     title = title.child(
         text(PAGES[s.page])
@@ -484,7 +501,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .color(c(0xf4f4f2))
             .grow(1.),
     );
-    if matches!(s.page, 0 | 1 | 3) {
+    if matches!(s.page, 0 | 1 | 3 | 16) {
         title = title.child(
             row()
                 .key("reset")
@@ -605,6 +622,7 @@ pub fn run() -> Result<()> {
     let spec = AppSpec {
         min_size: Some((810., 570.)),
         on_key: Some(dialogs::on_key),
+        poll: Some(wheel::poll),
         ..AppSpec::new("InkFlow", (940., 630.), State::new, view)
     };
     let app = App::new(spec).color_scheme(rune::ColorScheme::Dark);

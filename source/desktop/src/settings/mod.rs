@@ -60,6 +60,8 @@ enum FileAction {
     ThemeOut,
     WordsIn,
     WordsOut,
+    WeightsIn,
+    WeightsOut,
 }
 #[derive(Clone)]
 enum Dialog {
@@ -69,6 +71,8 @@ enum Dialog {
     ClearModes,
     Manage,
     ImportProfile,
+    RestoreWeights,
+    ResetWeight,
     Word { delete: bool },
     Adjust { remove: bool },
     Vocab,

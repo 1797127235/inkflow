@@ -197,6 +197,19 @@
       "default": false,
       "scope": "settings"
     },
+    "frequency_mode": {
+      "title": "调频方式",
+      "type": "string",
+      "default": "promote",
+      "scope": "privacy",
+      "enum": ["promote", "linear", "halve"]
+    },
+    "learn_english": {
+      "title": "回车学习英文拼写",
+      "type": "boolean",
+      "default": false,
+      "scope": "privacy"
+    },
     "learning": {
       "title": "本地词频学习",
       "type": "boolean",
@@ -275,6 +288,7 @@
     "theme": "切换主题",
     "expand": "展开或收起候选",
     "reading": "候选详情与释义",
+    "erase_syllable": "删除前一个音节",
     "syllable_left": "上一个音节",
     "syllable_right": "下一个音节",
     "pending": "切换时的拼音"

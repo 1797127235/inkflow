@@ -88,3 +88,38 @@ fn theme_round_trip() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn import_v14_preserves_shortcut_and_keeps_english_learning_off() -> Result<()> {
+    let (_tmp, db) = fixture();
+    let mut old = db.profile();
+    old["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("frequency_mode");
+    old["shortcuts"]
+        .as_object_mut()
+        .unwrap()
+        .remove("erase_syllable");
+    old["shortcuts"]["edit"] = json!("Shift+BackSpace");
+    old["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("learn_english");
+    db.import_profile(&old)?;
+    let p = db.prefs();
+    assert_eq!(p["settings"]["learn_english"], false);
+    assert_eq!(p["shortcuts"]["erase_syllable"], "");
+    assert_eq!(p["shortcuts"]["edit"], "Shift+BackSpace");
+    Ok(())
+}
+#[test]
+fn frequency_backup_is_not_a_word_import() -> Result<()> {
+    let row = json!({"kind":"pinyin","key":"xi'hu","value":"洗护","weight":9000});
+    let data = json!([row]);
+    let text = dump(&lexicon::weights_file(&data));
+    assert_eq!(lexicon::parse_weights(&text)?, data);
+    assert!(lexicon::parse_weights(&dump(&data)).is_err());
+    assert!(lexicon::parse_weights(&dump(&lexicon::weights_file(&json!([row, row])))).is_err());
+    Ok(())
+}

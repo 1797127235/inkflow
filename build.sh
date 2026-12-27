@@ -2,7 +2,7 @@
 # Build the release locally. No changes to the user's input methods or desktop.
 set -euo pipefail
 cd "$(dirname "$0")"
-[[ "$(uname -sm)" == "Linux x86_64" ]] || { echo "InkFlow v0.14 requires Linux x86_64." >&2; exit 1; }
+[[ "$(uname -sm)" == "Linux x86_64" ]] || { echo "InkFlow v0.15 requires Linux x86_64." >&2; exit 1; }
 /usr/bin/python3 -B source/engine.py
 bash source/build.sh
 mkdir -p lib/glibc-hwcaps/x86-64-v3

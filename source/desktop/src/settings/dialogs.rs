@@ -107,6 +107,7 @@ impl State {
         let name = match action {
             ProfileOut => Some("InkFlow.json"),
             ThemeOut => Some("InkFlow-theme.json"),
+            WeightsOut => Some("InkFlow-weights.json"),
             WordsOut => Some("InkFlow-words.json"),
             _ => None,
         };
@@ -135,6 +136,16 @@ impl State {
             ProfileOut => put(&path, dump(&self.db.profile()))?,
             ThemeOut => put(&path, dump(&themes::bundle(self.db.files(&self.active)?)))?,
             WordsOut => put(&path, dump(&json!(self.rows)))?,
+            WeightsOut => {
+                let data = dump(&lexicon::weights_file(&json!(self.rows)));
+                lexicon::parse_weights(&data)?;
+                ensure!(data.len() <= 8 * 1024 * 1024, "词频文件过大");
+                put(&path, data)?;
+            }
+            WeightsIn => {
+                self.pending = lexicon::parse_weights(&read(&path, 8 * 1024 * 1024)?)?;
+                self.dialog = Some(RestoreWeights);
+            }
             ProfileIn => {
                 self.pending = serde_json::from_str(&read(&path, 1_200_000)?)?;
                 self.dialog = Some(ImportProfile);
@@ -192,6 +203,19 @@ impl State {
         let old = self.pending.clone();
         match d {
             Reset => self.reset(),
+            ResetWeight => self.edit(json!({"action":"reset-weight","old":old})),
+            RestoreWeights => {
+                let rows = old.as_array().context("缺少词频")?.clone();
+                let total = rows.len();
+                self.job(
+                    move |db| db.restore_weights(&rows),
+                    move |s, n| {
+                        s.close();
+                        s.load_words();
+                        s.note(format!("已匹配 {n} / {total} 条词频"));
+                    },
+                );
+            }
             Record(key) => self.key(&key, old.as_str().context("请按下快捷键")?),
             Rule => {
                 let app = self.a.text.trim().to_ascii_lowercase();
@@ -337,6 +361,12 @@ impl State {
             }
             ClearModes => ("清除应用语言记忆？", "清除"),
             ImportProfile => ("导入设置并备份当前配置？", "导入"),
+            ResetWeight => ("恢复这个词的出厂权重？", "恢复"),
+            RestoreWeights => {
+                let n = self.pending.as_array().map_or(0, Vec::len);
+                content = content.child(hint(&format!("合并 {n} 条，覆盖相同词的权重。")));
+                ("备份当前词频并恢复？", "恢复")
+            }
             Install => ("安装 InkFlow 并重启 Fcitx5？", "继续"),
             Vocab => {
                 content = content.child(field("vocab", &self.a, "", true, |s| &mut s.a));
@@ -350,7 +380,7 @@ impl State {
                 if matches!(d, Word { .. }) {
                     ("删除个人词条？", "删除")
                 } else {
-                    ("忘记这条学习记录？", "忘记")
+                    ("隐藏这个候选词？", "隐藏")
                 }
             }
             Word { delete: false } => {
@@ -371,6 +401,7 @@ impl State {
                 )
             }
             Adjust { remove: false } => {
+                buttons = buttons.child(btn("恢复默认", |s, _| s.dialog = Some(ResetWeight)));
                 content = content
                     .child(hint(self.pending["value"].as_str().unwrap_or("")))
                     .child(field("freq", &self.a, "词频", false, |s| &mut s.a));

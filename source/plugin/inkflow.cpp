@@ -1077,16 +1077,16 @@ class Engine final : public InputMethodEngineV3 {
                     choose(ic, s->view, i);
                 return true;
             }
+            if (key.isDigit() && key.digit() > 0) {
+                auto i = static_cast<unsigned>(key.digit() - 1);
+                if (i < s->rows.size())
+                    choose(ic, s->view, i);
+                return true;
+            }
             if (key.isSimple()) {
                 auto n = s->rows.size();
                 if (k == FcitxKey_space || k == FcitxKey_Return || k == FcitxKey_KP_Enter)
                     return choose(ic, s->view, s->selected);
-                if (k >= FcitxKey_1 && k <= FcitxKey_9) {
-                    unsigned i = k - FcitxKey_1;
-                    if (i < n)
-                        choose(ic, s->view, i);
-                    return true;
-                }
                 if (k == FcitxKey_Up || k == FcitxKey_Down) {
                     s->selected = (s->selected + (k == FcitxKey_Up ? n - 1 : 1)) % n;
                     publish(ic);
@@ -1158,6 +1158,8 @@ class Engine final : public InputMethodEngineV3 {
                     return dispatch(ic, INK_EXPAND);
                 if (op == "reading" && !s->rows.empty())
                     return dispatch(ic, INK_READING);
+                if (op == "erase_syllable")
+                    return dispatch(ic, INK_ERASE_SYLLABLE);
                 if (op == "syllable_left")
                     return dispatch(ic, INK_SYLLABLE_LEFT);
                 if (op == "syllable_right")
@@ -1209,18 +1211,26 @@ class Engine final : public InputMethodEngineV3 {
                 }
             }
         }
+        // A native paste or replacement selection must not leave stale
+        // preedit anchored to the old cursor in Qt, GTK and browser clients.
+        if (composing && key.check(Key(FcitxKey_Insert, KeyState::Shift))) {
+            cancel(ic);
+            return false;
+        }
         if (mods.test(KeyState::Ctrl) || mods.test(KeyState::Alt) || mods.test(KeyState::Super)) {
             s->pathInput = s->tilde = false;
             // Leave clipboard and application undo operations to the editor,
             // without later inserting an obsolete composition into its new selection.
             if (composing && mods.test(KeyState::Ctrl) && !mods.test(KeyState::Alt) &&
-                (k == FcitxKey_v || k == FcitxKey_x || k == FcitxKey_z || k == FcitxKey_y))
+                (k == FcitxKey_v || k == FcitxKey_V || k == FcitxKey_x || k == FcitxKey_a ||
+                 k == FcitxKey_z || k == FcitxKey_Z || k == FcitxKey_y))
                 cancel(ic);
             return false;
         }
         if (!bound)
             bind();
-        uint32_t code = Key::keySymToUnicode(k);
+        // Fcitx handles keypad digits with NumLock as well as the number row.
+        uint32_t code = key.isDigit() ? '0' + key.digit() : Key::keySymToUnicode(k);
         switch (k) {
         case FcitxKey_Left:
             code = INK_LEFT;

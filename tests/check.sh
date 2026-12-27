@@ -24,6 +24,12 @@ if [[ -f "$core" ]]; then
     c++ -std=c++20 -Wall -Wextra -Isource/core tests/input.cpp "$core" -ldl -lpthread -lm \
         -o "$tmp/replay"
     "$tmp/replay" "$PWD/resources" "$tmp/work" "$tmp/personal"
+    # Real engine overlay, separate from both the replay and the installed profile.
+    dict() { lib/inkflow-dict "$PWD/resources" "$tmp/frequency"; }
+    word='{"kind":"pinyin","key":"xi\u0027hu","value":"洗护","weight":8654321}'
+    [[ $(dict <<<"{\"action\":\"restore-weights\",\"rows\":[$word]}") == 1 ]]
+    [[ $(dict <<<"{\"action\":\"reset-weight\",\"old\":$word}") == 6320 ]]
+    echo "Bundled frequency restore OK"
 else
     echo "Core replay needs a source build. Run bash build.sh in the repository first."
 fi

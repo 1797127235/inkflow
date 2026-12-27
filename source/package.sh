@@ -15,10 +15,10 @@ cp --parents README.md build.sh scripts/{install,start,theme,uninstall,mcp}.sh \
     app/assets/inkflow.svg sdk/tsconfig.json docs/*.md \
     extension/{extension.js,placement.js,metadata.json} \
     sdk/{README.md,example.tsx.txt,graphics.ts,sdk.tsx,types.d.ts,celadon/index.tsx,celadon/manifest.json} \
-    tests/{check.sh,isolated.sh,bus.conf,input.cpp,latency.cpp} \
+    tests/{quality.sh,quality.tsv,check.sh,isolated.sh,bus.conf,input.cpp,latency.cpp} \
     source/{Cargo.toml,Cargo.lock,cache.sh,kache.toml,README.md,prepare.py,engine.py,build.sh,package.sh,pins.json} \
     source/desktop/{Cargo.toml,src/*.rs,src/registry.json,src/bin/*.rs,src/settings/*.rs} \
-    source/core/{input.h,Cargo.toml,src/*.rs,src/bin/*.rs} \
+    source/core/{input.h,Cargo.toml,examples/quality.rs,src/*.rs,src/bin/*.rs} \
     source/plugin/{Makefile,inkflow.cpp,health.h,lookup.cpp,shortcuts.h,applications.h} source/ui/{Cargo.toml,src/*.rs} \
     source/bindings/{generate.py,spec/*,generated/*,tools/Cargo.toml,tools/Cargo.lock,tools/src/*.rs} \
     lib/{libinkflow_core.so,glibc-hwcaps/x86-64-v3/libinkflow_core.so,libinkflow.so,inkflow-lookup,inkflow-dict,inkflow-panel,inkflow-settings,inkflow-mcp,inkflow-config} "$dest"

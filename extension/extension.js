@@ -203,8 +203,13 @@ export default class InkFlowExtension extends Extension {
         }
         guard(p,'no room');
         if(this._center)p.x=Math.max(box.x,Math.min(caret.x-Math.round(width/2),box.x+box.width-width));
-        if(this._panel.x!==p.x||this._panel.y!==p.y)this._press=0;
-        this._panel.set_position(Math.round(p.x),Math.round(p.y));
+        // Compare in the same pixel grid we use for placement. Repeated
+        // fractional caret reports must not cancel a press on a stationary tile.
+        const px=Math.round(p.x),py=Math.round(p.y);
+        if(this._panel.x!==px||this._panel.y!==py){
+            this._press=0;
+            this._panel.set_position(px,py);
+        }
     }
     _receive(sender,m,args,inv){
         const done=()=>inv.return_value(new GLib.Variant('()',[]));

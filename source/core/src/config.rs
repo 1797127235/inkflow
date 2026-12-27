@@ -58,7 +58,9 @@ pub struct Options {
     pub personal: bool,
     pub generation: u64,
     pub learning: bool,
+    pub learn_english: bool,
     pub learn_after: i32,
+    pub frequency_mode: FrequencyAdjustmentMode,
     pub clock_phrases: bool,
     pub learn_shortcuts: bool,
     pub split: bool,
@@ -92,6 +94,8 @@ impl Default for Options {
             generation: 0,
             learning: false,
             learn_after: 2,
+            frequency_mode: FrequencyAdjustmentMode::Promote,
+            learn_english: false,
             clock_phrases: true,
             learn_shortcuts: false,
             split: true,
@@ -143,10 +147,18 @@ impl Options {
                     "symbols" => o.symbols = yes,
                     "personal" => o.personal = yes && !preview,
                     "generation" if !preview => o.generation = v.parse().unwrap_or_default(),
+                    "frequency_mode" => {
+                        o.frequency_mode = match v {
+                            "linear" => FrequencyAdjustmentMode::Linear,
+                            "halve" => FrequencyAdjustmentMode::Halve,
+                            _ => FrequencyAdjustmentMode::Promote,
+                        }
+                    }
                     "learn_after" => o.learn_after = v.parse::<i32>().unwrap_or(2).clamp(1, 10),
                     "clock_phrases" => o.clock_phrases = yes,
                     "learn_shortcuts" => o.learn_shortcuts = yes,
                     "split" => o.split = yes,
+                    "learn_english" => o.learn_english = yes,
                     "learning" => o.learning = yes && !preview,
                     "context" => o.context = yes,
                     _ => {}
@@ -173,9 +185,11 @@ impl Options {
         }
         opts.learning = self.learning;
         opts.personal_context = self.learning && self.context;
-        opts.learn_english_on_enter = false;
+        // Let the engine reject complete pinyin, URL and tool input itself.
+        opts.learn_english_on_enter = self.learning && self.mixed && self.learn_english;
+        opts.learn_typed_spellings_on_enter = opts.learn_english_on_enter;
         if self.learning {
-            opts.frequency.mode = FrequencyAdjustmentMode::Promote;
+            opts.frequency.mode = self.frequency_mode;
             opts.frequency.trigger_count = self.learn_after;
             opts.quick_phrase_frequency = self.learn_shortcuts;
         }
@@ -223,20 +237,28 @@ impl Options {
         if self.inline && self.scheme == "quanpin" && self.clock_phrases {
             // A time expression is much less ambiguous with a day or daypart.
             // MSIME does all matching. Do not replace a user's explicit entry.
-            for (prefix, label) in [
+            let days = [
                 ("jintian", "今天"),
                 ("mingtian", "明天"),
                 ("houtian", "后天"),
                 ("zuotian", "昨天"),
+            ];
+            let parts = [
                 ("zaoshang", "早上"),
                 ("shangwu", "上午"),
                 ("xiawu", "下午"),
                 ("wanshang", "晚上"),
-                ("jintianxiawu", "今天下午"),
-                ("mingtianshangwu", "明天上午"),
-                ("mingtianxiawu", "明天下午"),
-                ("mingtianzaoshang", "明天早上"),
-            ] {
+            ];
+            let simple = days
+                .into_iter()
+                .chain(parts)
+                .map(|(k, v)| (k.to_owned(), v.to_owned()));
+            let combined = days.into_iter().flat_map(|(d, day)| {
+                parts
+                    .into_iter()
+                    .map(move |(p, part)| (format!("{d}{p}"), format!("{day}{part}")))
+            });
+            for (prefix, label) in simple.chain(combined) {
                 for (hour, han) in [
                     ("yi", "一"),
                     ("liang", "两"),
@@ -251,12 +273,16 @@ impl Options {
                     ("shiyi", "十一"),
                     ("shier", "十二"),
                 ] {
-                    let key = format!("{prefix}{hour}dian");
-                    if !self.vocabulary.contains_key(&key) {
-                        opts.quick_phrase_table.push(QuickPhraseEntry {
-                            key,
-                            text: format!("{label}{han}点"),
-                        });
+                    for (suffix, minute) in
+                        [("", ""), ("ban", "半"), ("yike", "一刻"), ("sanke", "三刻")]
+                    {
+                        let key = format!("{prefix}{hour}dian{suffix}");
+                        if !self.vocabulary.contains_key(&key) {
+                            opts.quick_phrase_table.push(QuickPhraseEntry {
+                                key,
+                                text: format!("{label}{han}点{minute}"),
+                            });
+                        }
                     }
                 }
             }

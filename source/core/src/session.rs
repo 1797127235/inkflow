@@ -4,7 +4,7 @@ use msime_engine::{
     CandidateEdge, CandidateSource as Source, Command, KeyResult, LocalInputMode,
     Session as Engine, SessionSnapshot as Snapshot, multilingual::Language,
 };
-use std::rc::Rc;
+use std::{borrow::Cow, rc::Rc};
 
 type Result<T> = std::result::Result<T, i32>;
 const STALE: i32 = 5;
@@ -44,6 +44,7 @@ pub const SYLLABLE_LEFT: u32 = 290;
 pub const SYLLABLE_RIGHT: u32 = 291;
 pub const READING: u32 = 292;
 pub const CARET: u32 = 293;
+pub const ERASE_SYLLABLE: u32 = 294;
 const CAN_PIN: u32 = 1;
 const CAN_REMOVE: u32 = 2;
 const FIXED: u32 = 4;
@@ -106,12 +107,16 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
     if opt.clock_phrases
         && opt.inline
         && opt.scheme == "quanpin"
-        && s.editing_text.ends_with("dian")
+        && ["dian", "dianban", "dianyike", "diansanke"]
+            .iter()
+            .any(|suffix| s.editing_text.ends_with(suffix))
         && !opt.vocabulary.contains_key(&s.editing_text)
         && first.source != Source::Database
         && let Some(i) = s.candidates.iter().position(|c| {
             c.source == Source::QuickPhrase
-                && c.word.as_str().ends_with('点')
+                && ["点", "点半", "点一刻", "点三刻"]
+                    .iter()
+                    .any(|end| c.word.as_str().ends_with(end))
                 && c.pinyin.as_str() == s.editing_text
         })
     {
@@ -151,8 +156,45 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
     {
         return index;
     }
-    if !opt.correct {
-        return 0;
+    // Mixed input can split the end of a complete Chinese reading into
+    // an incidental English acronym. Respect explicit case and custom names.
+    if first.source == Source::Multilingual
+        && opt.scheme == "quanpin"
+        && s.editing_text.bytes().all(|b| b.is_ascii_lowercase())
+        && let Some(m) = &s.multilingual_conversion
+        && m.segments
+            .iter()
+            .filter(|p| p.language == Language::English)
+            .all(|p| {
+                p.input.len() <= 4
+                    && s.editing_text
+                        .get(p.input.clone())
+                        .is_some_and(|input| !opt.vocabulary.contains_key(input))
+            })
+        && let Some(row) = s.candidates.get(1)
+        && matches!(row.source, Source::Database | Source::UserDatabase)
+        && s.candidate_answers_key[1]
+        && !row.fuzzy
+    {
+        if row.corrected_from.is_empty() {
+            // Require a full pinyin prefix before the abbreviated syllables.
+            if row
+                .pinyin
+                .as_str()
+                .split('\'')
+                .take_while(|part| part.len() > 1)
+                .count()
+                >= 2
+                && row.pinyin.as_str() != row.canonical_pinyin.as_str()
+            {
+                return 1;
+            }
+        } else if opt.correct
+            && row.pinyin == row.canonical_pinyin
+            && row.word.as_str().chars().count() >= 2
+        {
+            return 1;
+        }
     }
     let dict = |i: usize| {
         let c = &s.candidates[i];
@@ -160,25 +202,19 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
             && s.candidate_answers_key[i]
             && !c.fuzzy
     };
-    // A short incidental English fragment can split a typo into e.g. 你 + ho + 啊.
-    // Prefer a complete native dictionary correction to that split.
-    if first.source == Source::Multilingual
-        && let Some(m) = &s.multilingual_conversion
-        && m.segments
-            .iter()
-            .filter(|p| p.language == Language::English)
-            .all(|p| p.input.len() < 3)
-        && let Some(i) =
-            (1..s.candidates.len()).find(|&i| dict(i) && !s.candidates[i].corrected_from.is_empty())
-    {
-        return i;
-    }
     if !first.corrected_from.is_empty() {
         // A valid abbreviation may follow many corrected results (shu'r'fa).
         return (1..s.candidates.len())
             .find(|&i| {
                 let row = &s.candidates[i];
                 dict(i)
+                    && row
+                        .pinyin
+                        .as_str()
+                        .split('\'')
+                        .filter(|s| s.len() == 1)
+                        .count()
+                        <= 1
                     && row.corrected_from.is_empty()
                     && row
                         .pinyin
@@ -188,6 +224,9 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
                         .eq(s.editing_text.bytes())
             })
             .unwrap_or(0);
+    }
+    if !opt.neural {
+        return 0;
     }
     // When no neural row was returned, keep the previous long-prefix fallback.
     // Only compare the engine's own alternatives and never override a user word.
@@ -347,14 +386,16 @@ impl Active {
             && !v.candidates.iter().any(|c| c.fixed_position > 0)
         {
             let mut seen = std::collections::HashSet::new();
+            let mut duplicates = std::mem::take(&mut self.duplicates);
             for rank in 0..v.candidates.len().min(18) {
                 let row = self.reordered(rank);
                 if (v.candidate_answers_key[row] || v.candidates[row].source == Source::QuickPhrase)
                     && !seen.insert(self.label(row))
                 {
-                    self.duplicates.push(rank);
+                    duplicates.push(rank);
                 }
             }
+            self.duplicates = duplicates;
         }
     }
     fn count(&self) -> usize {
@@ -397,31 +438,44 @@ impl Active {
         }
         word
     }
-    fn label(&self, index: usize) -> String {
+    fn english_label<'a>(&'a self, word: &'a str, typed: &'a str) -> &'a str {
+        if typed.bytes().any(|c| c.is_ascii_uppercase()) && typed.eq_ignore_ascii_case(word) {
+            return typed;
+        }
+        self.spelling(word)
+    }
+    // Deduplication also inspects off-page rows. Borrow ordinary labels rather
+    // than allocating an owned copy for every row on every keystroke.
+    fn label(&self, index: usize) -> Cow<'_, str> {
         let row = &self.view.candidates[index];
         if self.view.caret_edit_suffix && index == 0 {
-            return format!("{}{}", self.view.caret_edit_prefix, row.word.as_str());
+            return Cow::Owned(format!(
+                "{}{}",
+                self.view.caret_edit_prefix,
+                row.word.as_str()
+            ));
         }
         if row.source == Source::Multilingual
             && let Some(mixed) = &self.view.multilingual_conversion
         {
             // Insert spaces only at language boundaries already reported by MSIME.
-            return mixed
-                .segments
-                .iter()
-                .map(|p| {
-                    if p.language == Language::English {
-                        self.spelling(&p.text)
-                    } else {
-                        p.text.as_str()
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
+            let mut label = String::with_capacity(row.word.as_str().len() + mixed.segments.len());
+            for (i, p) in mixed.segments.iter().enumerate() {
+                if i != 0 {
+                    label.push(' ');
+                }
+                if p.language == Language::English {
+                    let typed = self.view.editing_text.get(p.input.clone()).unwrap_or("");
+                    label.push_str(self.english_label(&p.text, typed));
+                } else {
+                    label.push_str(&p.text);
+                }
+            }
+            return Cow::Owned(label);
         }
         let word = row.word.as_str();
         if row.source == Source::EnglishDictionary && row.fixed_position == 0 {
-            return self.spelling(word).to_owned();
+            return Cow::Borrowed(self.english_label(word, &self.view.editing_text));
         }
         // Uppercase runs may be emitted as part of a native generated sentence.
         if self.opt.mixed
@@ -434,10 +488,10 @@ impl Active {
         {
             let han = word.trim_end_matches(|c: char| c.is_ascii_alphabetic());
             if !han.is_empty() && han.len() < word.len() && !han.is_ascii() {
-                return format!("{} {}", han, &word[han.len()..]);
+                return Cow::Owned(format!("{} {}", han, &word[han.len()..]));
             }
         }
-        word.to_owned()
+        Cow::Borrowed(word)
     }
     fn actions(&self, index: usize) -> u32 {
         if self.view.prediction
@@ -499,7 +553,7 @@ impl Active {
             self.engine.select(index)
         };
         if result.commit.as_deref() == Some(row.word.as_str()) {
-            result.commit = Some(self.label(index));
+            result.commit = Some(self.label(index).into_owned());
         }
         Ok(result)
     }
@@ -542,19 +596,29 @@ impl Active {
         let count = self.count();
         let selected = self.native(visible);
         match key {
-            SYLLABLE_LEFT | SYLLABLE_RIGHT
+            ERASE_SYLLABLE | SYLLABLE_LEFT | SYLLABLE_RIGHT
                 if active && !converting && self.view.local_mode == LocalInputMode::None =>
             {
                 let cuts = self.engine.segment_raw_boundaries();
                 let cursor = self.view.caret_position;
-                let next = if key == SYLLABLE_LEFT {
+                let next = if key != SYLLABLE_RIGHT {
                     cuts.into_iter().rev().find(|p| *p < cursor).unwrap_or(0)
                 } else {
                     cuts.into_iter()
                         .find(|p| *p > cursor)
                         .unwrap_or(self.view.editing_text.len())
                 };
-                self.engine.set_caret(Some(next));
+                if key == ERASE_SYLLABLE {
+                    // MSIME owns both the cuts and the caret. Publish one page after the edit.
+                    for _ in next..cursor {
+                        let result = self.engine.command(Command::Backspace);
+                        if !result.handled || result.commit.is_some() {
+                            return Ok(result);
+                        }
+                    }
+                } else {
+                    self.engine.set_caret(Some(next));
+                }
                 return Ok(KeyResult::handled());
             }
             PIN => return Ok(self.engine.pin(selected)),
@@ -728,7 +792,6 @@ impl Active {
         p.token = p.token.wrapping_add(1);
         p.size = self.page_size();
         p.raw.clone_from(&v.editing_text);
-        p.words.clear();
         p.chinese = self.chinese;
         p.url = v.local_mode == LocalInputMode::Url;
         p.tool = match v.local_mode {
@@ -743,9 +806,15 @@ impl Active {
         p.prediction = v.prediction;
         p.actions.fill(0);
         let start = p.offset as usize;
-        for i in start..self.count().min(start + p.size as usize) {
-            p.actions[i - start] = self.actions(self.native(i));
-            p.words.push(self.label(self.native(i)));
+        let visible = self.count().saturating_sub(start).min(p.size as usize);
+        p.words.resize_with(visible, String::new);
+        for (slot, text) in p.words.iter_mut().enumerate() {
+            let index = self.native(start + slot);
+            p.actions[slot] = self.actions(index);
+            match self.label(index) {
+                Cow::Borrowed(s) => s.clone_into(text),
+                Cow::Owned(s) => *text = s,
+            }
         }
         if !v.conversion.is_empty() {
             p.display = self.sentence().to_owned();

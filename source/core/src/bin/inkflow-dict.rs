@@ -28,6 +28,30 @@ fn entry(v: &Value) -> Result<Option<Entry>, String> {
     }))
 }
 
+// Only look up existing non-personal rows, in either the shipped DB or the working copy.
+fn table_entry(paths: &msime_engine::RuntimePaths, word: &Entry) -> Result<Entry, String> {
+    if word.kind != Kind::Pinyin || word.value.chars().count() < 2 || word.key.is_empty() {
+        return Err("仅支持基础拼音多字词".into());
+    }
+    let mut offset = 0;
+    loop {
+        let page =
+            msime_engine::dictionary_table_entries(paths, Kind::Pinyin, &word.key, offset, 100)
+                .map_err(|e| e.to_string())?;
+        if let Some(hit) = page
+            .entries
+            .into_iter()
+            .find(|r| !r.user_inserted && r.entry.key == word.key && r.entry.value == word.value)
+        {
+            return Ok(hit.entry);
+        }
+        if !page.has_more {
+            return Err("基础词库中未找到此词".into());
+        }
+        offset += 100;
+    }
+}
+
 fn run() -> Result<Value, String> {
     let mut args = std::env::args_os().skip(1).map(PathBuf::from);
     let resources = args.next().ok_or("缺少词库资源")?;
@@ -64,6 +88,48 @@ fn run() -> Result<Value, String> {
             })
             .map_err(err)?;
             Ok(Value::Array(rows))
+        }
+        Some("reset-weight") => {
+            let old = entry(&req["old"])?.ok_or("缺少词条")?;
+            let shipped = msime_engine::RuntimePaths {
+                dictionaries: paths.resources.clone(),
+                user_data: paths.resources.clone(),
+                ..paths.clone()
+            };
+            let original = table_entry(&shipped, &old)?;
+            msime_engine::edit_bundled_dictionary_entry(paths, &old, Some(original.weight), "")
+                .map_err(err)?;
+            Ok(json!(original.weight))
+        }
+        Some("restore-weights") => {
+            let rows = req["rows"]
+                .as_array()
+                .filter(|a| a.len() <= 100)
+                .ok_or("无效的词频批次")?;
+            let mut changed = 0;
+            for item in rows {
+                let Some(w) = entry(item)? else { continue };
+                if !(1..=100_000_000).contains(&w.weight) {
+                    continue;
+                }
+                // Only edit a matching bundled word. Never synthesize a new entry,
+                // unhide a deletion, or replace a personal word.
+                let Ok(current) = table_entry(paths, &w) else {
+                    continue;
+                };
+                if current.weight == w.weight
+                    || msime_engine::edit_bundled_dictionary_entry(
+                        paths,
+                        &current,
+                        Some(w.weight),
+                        "",
+                    )
+                    .is_ok()
+                {
+                    changed += 1;
+                }
+            }
+            Ok(json!(changed))
         }
         Some("adjust") => {
             let old = entry(&req["old"])?.ok_or("请选择一个已调频的词")?;

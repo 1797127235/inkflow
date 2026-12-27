@@ -60,19 +60,30 @@ impl State {
         let on = a[k] == true;
         let enabled = match k {
             "correct" => a["scheme"] == "quanpin",
-            "transpose" | "neighbor" => a["correct"] == true,
+            "transpose" | "neighbor" => a["correct"] == true && a["scheme"] == "quanpin",
             "learning" => a["personal"] == true,
             "context" => a["learning"] == true,
+            "learn_english" => a["learning"] == true && a["mixed"] == true,
             "learn_shortcuts" => a["learning"] == true && a["inline"] == true,
             "surrounding" => a["neural"] == true,
-            "clock_phrases" => a["inline"] == true,
+            "clock_phrases" => a["inline"] == true && a["scheme"] == "quanpin",
             "versions" => a["mixed"] == true,
             _ => true,
         };
         toggle(k, enabled, on, move |s| s.set(k, json!(!on)))
     }
     fn option(&self, k: &'static str) -> El {
-        let widget = if let "learn_after" | "english_rows" = k {
+        let widget = if k == "frequency_mode" {
+            dropdown(
+                k,
+                self.p["settings"][k].as_str().unwrap_or("promote"),
+                pairs(&[
+                    ("promote", "优先进前五"),
+                    ("linear", "每次前移一位"),
+                    ("halve", "排名减半"),
+                ]),
+            )
+        } else if let "learn_after" | "english_rows" = k {
             let suffix = if k == "learn_after" { "次" } else { "个" };
             dropdown(
                 k,
@@ -165,7 +176,7 @@ impl State {
                     ("日常工具", "calc date unicode symbol chaizi emoji"),
                     (
                         "编辑与外观",
-                        "expand reading syllable_left syllable_right edit edit_right theme",
+                        "expand reading syllable_left syllable_right erase_syllable edit edit_right theme",
                     ),
                 ] {
                     body = body.child(section(title));
@@ -253,8 +264,10 @@ impl State {
                 for k in [
                     "personal",
                     "learning",
+                    "frequency_mode",
                     "learn_after",
                     "learn_shortcuts",
+                    "learn_english",
                     "context",
                     "surrounding",
                 ] {
@@ -523,7 +536,15 @@ impl State {
                 s.offset = offset + 16;
             }));
         }
-        if !learned {
+        if learned {
+            tools = tools
+                .child(btn("恢复词频", |s, tx| {
+                    s.file(FileAction::WeightsIn, tx)
+                }))
+                .child(btn("备份词频", |s, tx| {
+                    s.file(FileAction::WeightsOut, tx)
+                }));
+        } else {
             tools = tools
                 .child(btn("清理结果", |s, _| {
                     let selected = json!(s.filtered());
@@ -553,7 +574,7 @@ impl State {
                     move |s, _| s.word(item.clone(), false),
                 ))
                 .child(btn(
-                    if learned { "忘记" } else { "删除" },
+                    if learned { "隐藏" } else { "删除" },
                     move |s, _| s.word(old.clone(), true),
                 ));
             body = body.child(compact(

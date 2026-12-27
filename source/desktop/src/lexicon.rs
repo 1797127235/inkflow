@@ -174,8 +174,60 @@ impl Store {
         self.refresh_dict()?;
         Ok(n)
     }
+    pub fn restore_weights(&self, rows: &[V]) -> Result<u64> {
+        let current = self.dictionary(json!({"action":"learned"}))?;
+        self.save(
+            &format!("backups/weights-{}.json", timestamp()),
+            &weights_file(&current),
+        )?;
+        let mut done = 0;
+        for part in rows.chunks(100) {
+            let result = self.dictionary(json!({"action":"restore-weights","rows":part}));
+            // Also reload a partially applied batch on subprocess failure.
+            if result.is_err() {
+                self.refresh_dict()?;
+            }
+            done += result?.as_u64().context("词频响应无效")?;
+        }
+        self.refresh_dict()?;
+        Ok(done)
+    }
     fn refresh_dict(&self) -> Result<()> {
         let _guard = self.lock()?;
         self.publish(&self.prefs(), &json!({"settings":{}}))
     }
+}
+
+pub fn weights_file(rows: &V) -> V {
+    json!({"format":"inkflow-weights-1","rows":rows})
+}
+
+pub fn parse_weights(raw: &str) -> Result<V> {
+    let mut file: V = serde_json::from_str(raw)?;
+    ensure!(
+        file["format"] == "inkflow-weights-1",
+        "请选择 InkFlow 词频备份"
+    );
+    let rows = file["rows"].as_array().context("无效词频备份")?;
+    ensure!(
+        !rows.is_empty() && rows.len() <= 10000,
+        "每次可恢复 1 到 10000 条词频"
+    );
+    let mut seen = HashSet::new();
+    for r in rows {
+        let (_, k, v) = identity(r);
+        ensure!(
+            r["kind"] == "pinyin"
+                && !k.is_empty()
+                && k.len() <= 160
+                && v.chars().count() > 1
+                && v.len() <= 256
+                && seen.insert((k, v))
+                && r["weight"]
+                    .as_u64()
+                    .is_some_and(|n| (1..=100_000_000).contains(&n)),
+            "词频备份含无效或重复词条"
+        );
+    }
+    Ok(file["rows"].take())
 }

@@ -1,0 +1,48 @@
+normal	nihao	你好
+normal	shurufa	输入法
+normal	zhongguorenmin	中国人民
+normal	xi'an	西安
+normal	woaini	我爱你
+normal	shijie	世界
+normal	jiudian	酒店
+normal	chengxuyuan	程序员
+normal	beijingdaxue	北京大学
+normal	zaijian	再见
+sentence	wojiaoxiaoming	我叫小明
+sentence	womingtianzaoshangqugongsi	我明天早上去公司
+sentence	jintiantianqihenhao	今天天气很好
+sentence	woxiangquchaoshi	我想去超市
+sentence	woyaomaidongxi	我要买东西
+sentence	womenmingtianjian	我们明天见
+sentence	mingtianxiawusandianban	明天下午三点半
+sentence	mingtianjiudian	明天九点
+sentence	xiawuliangdianban	下午两点半
+sentence	zaoshangbadian	早上八点
+short	wjtxqcs	我今天想去超市
+short	wjtxyqcs	我今天想要去超市
+short	srf	输入法
+short	shuruf	输入法
+short	zhongguorm	中国人民
+short	wsm	为什么
+mixed	wozaixuexiAI	我在学习 AI
+mixed	wozaiyongvscode	我在用 VS Code
+mixed	bangwoanzhuangdocker	帮我安装 Docker
+mixed	bangwoxiegedockerfile	帮我写个 Dockerfile
+mixed	woyonggithub	我用 GitHub
+mixed	jintianxierustdaima	今天写 Rust 代码
+mixed	docker	Docker
+mixed	vscode	VS Code
+mixed	inkflow	InkFlow
+mixed	github	GitHub
+mixed	wozaishiyonglinux	我在使用 Linux
+mixed	woyongpython	我用 Python
+typo	nihap	你好
+typo	nihoa	你好
+typo	zhongugo	中国
+typo	zhongguoo	中国
+typo	shurfa	输入法
+typo	beijign	北京
+typo	zaijain	再见
+typo	pinyni	拼音
+typo	xiexiee	谢谢
+typo	shurufaa	输入法

@@ -1,4 +1,4 @@
-# InkFlow 0.14.0 源码与构建
+# InkFlow 0.15.0 源码与构建
 
 [构建入口](#从源码重新构建) · [缓存与隔离测试](#构建缓存与隔离测试) · [离线构建和绑定](#仓库构建与绑定维护) · [配置与 MCP](#配置与-mcp)
 
@@ -11,7 +11,7 @@
 
 ## 模块与依赖
 
-- v0.14 直接依赖 [msime-engine 0.2.0 的 Session](https://docs.rs/crate/msime-engine/0.2.0/source/src/session/mod.rs)，使用 `segment_raw_boundaries`、`set_caret`、`expand_initial_candidates`。调频次数走 `FrequencyAdjustmentOptions`，详情只在显式请求时读取 [水杉离线释义](https://docs.rs/crate/msime-engine/0.2.0/source/src/host/glosses.rs)。调权页调用 `stream_dictionary_state` 和 [edit_bundled_dictionary_entry](https://docs.rs/crate/msime-engine/0.2.0/source/src/user_dictionary/bundled.rs)，与用户自己新增的词条分开。
+- v0.15 直接依赖 [msime-engine 0.2.0 的 Session](https://docs.rs/crate/msime-engine/0.2.0/source/src/session/mod.rs)，使用 `segment_raw_boundaries`、`set_caret`、`expand_initial_candidates`。调频次数走 `FrequencyAdjustmentOptions`，详情只在显式请求时读取 [水杉离线释义](https://docs.rs/crate/msime-engine/0.2.0/source/src/host/glosses.rs)。调权页调用 `stream_dictionary_state` 和 [edit_bundled_dictionary_entry](https://docs.rs/crate/msime-engine/0.2.0/source/src/user_dictionary/bundled.rs)，与用户自己新增的词条分开。
 - [Fcitx5 的 InputMethodEngineV3](https://github.com/fcitx/fcitx5/blob/5.1.19/src/lib/fcitx/inputmethodengine.h) 负责子模式标签和预编辑点击。仅把可映射到原始拼音的 ASCII 位置发送给核心。`INK_CARET` 用 `row` 传原始字母偏移，复用令牌校验。`*-native` 规则只覆盖该应用的候选窗。
 - [Rune](https://github.com/anomalyco/rune/tree/fe9b5cfd5409a32d66958d3ecad4645197ae2c75/crates/rune-text) 提供文字测量。长行截断采用二分查找，保留完整候选供详情和上屏使用。CPU 与 GPU 共用同一排版路径。
 - `scripts/manage.py` 先核对五处安装标记。升级时在同一个数据目录暂存原件，保留用户目录中的词库和主题记录，重建运行配置。安装期异常会触发恢复。配置写入依赖原子替换，多文件升级不能抵抗断电。
@@ -40,6 +40,10 @@
 - [水杉整句排序模型 model-v1](https://github.com/metasequoiaime/chinese-ime-lm/releases/tag/model-v1) 使用原版 sentence-model.safetensors，SHA-256 见 pins.json，声明见 ../licenses/sentence-model-Apache-2.0.txt。
 - Rune 与 PsychoScript 使用 pins.json 指定的提交。prepare.py 取对应 GitHub 源码归档，校验 Git 提交标识，将 Rune 清单中的 PsychoScript 依赖改为本地路径。仓库为 [Rune](https://github.com/anomalyco/rune) 与 [PsychoScript](https://github.com/anomalyco/psychoscript)。
 
+## 离线输入对比
+
+完成根目录构建后，执行 `bash tests/quality.sh` 或 `bash tests/quality.sh /绝对路径/词表.tsv`。每行依次为类别、按键、预期首选，以制表符分隔。按键限英文字母和单引号。程序输出输入及前五候选，请勿使用敏感语料。`normal` 类别另与关闭纠错的会话比较。详见[口径与记录](../docs/VERIFICATION.md#inkflow-0150)。
+
 ## 性能与故障处理
 
 - `source/build.sh` 将同一 Cargo.lock 和同一组功能分别编译为基础版和 `glibc-hwcaps/x86-64-v3/libinkflow_core.so`。两个入口的 RUNPATH 都是 `$ORIGIN`，随包保留整个 lib 目录。处理器不具备 v3 指令时由 glibc 使用基础版。安装包不依赖构建机的 CPU 型号。
@@ -66,7 +70,7 @@ HOME="$tmp" "$tmp/measure" "$PWD/resources" "$tmp/profile"
 
 | 命令 | 作用 | 产物 |
 | --- | --- | --- |
-| `bash build.sh` | 准备词库和模型，编译所有组件，更新根目录 `lib/`，生成并校验安装包 | `build/InkFlow-0.14.0-Ubuntu26.04-x86_64.tar.gz` |
+| `bash build.sh` | 准备词库和模型，编译所有组件，更新根目录 `lib/`，生成并校验安装包 | `build/InkFlow-0.15.0-Ubuntu26.04-x86_64.tar.gz` |
 | `bash source/build.sh` | 编译以下两组程序 | `source/build/` |
 | `bash source/build.sh plugin` | 两种 CPU 目标的输入核心、词典工具、Fcitx5 插件和查词工具 | `source/build/` |
 | `bash source/build.sh ui` | Rune 候选窗、设置中心、配置工具与 MCP 服务 | `source/build/` |

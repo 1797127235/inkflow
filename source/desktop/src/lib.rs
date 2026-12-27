@@ -14,7 +14,7 @@ pub mod health;
 pub mod lexicon;
 pub mod themes;
 
-pub const IDENT: &str = "InkFlow 0.14";
+pub const IDENT: &str = "InkFlow 0.15";
 pub const POLICIES: [&str; 8] = [
     "default",
     "zh",
@@ -562,6 +562,23 @@ impl Store {
             raw["format"] == "inkflow-settings-1",
             "请选择 InkFlow 设置文件"
         );
+        // v0.14 exports predate the opt-in and the syllable deletion action.
+        let mut migrated = raw.clone();
+        if let Some(settings) = migrated["settings"].as_object_mut() {
+            settings.entry("frequency_mode").or_insert(json!("promote"));
+            settings.entry("learn_english").or_insert(json!("0"));
+        }
+        if let Some(keys) = migrated["shortcuts"].as_object_mut() {
+            let default = &DEFAULT["shortcuts"]["erase_syllable"];
+            let taken = keys
+                .values()
+                .filter_map(V::as_str)
+                .flat_map(|s| s.split(','))
+                .any(|s| Some(s) == default.as_str());
+            keys.entry("erase_syllable")
+                .or_insert_with(|| if taken { json!("") } else { default.clone() });
+        }
+        let raw = &migrated;
         let values = decode(&raw["settings"]);
         ensure!(
             wire(&values) == raw["settings"] && raw["applications"].is_object(),

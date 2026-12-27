@@ -1,4 +1,4 @@
-# InkFlow UI SDK · 主题协议 API 2（InkFlow 0.14.0）
+# InkFlow UI SDK · 主题协议 API 2（InkFlow 0.15.0）
 
 一个主题由可编辑的 TSX 入口、可选的本地 TypeScript 模块和 manifest.json 组成。每次刷新都在单独的渲染进程中创建新的 PsychoScript 实例，由 Rune 完成实际布局、绘制和文字测量。应用只加载选定的本地主题。这个 SDK 是为输入法打包的一部分 Rune API，未覆盖整个框架。
 

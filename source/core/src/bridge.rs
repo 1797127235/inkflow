@@ -26,6 +26,8 @@ pub struct Frame {
     words: [*const c_char; 5],
     actions: [u32; 5],
     chinese: u32,
+    url: u32,
+    prediction: u32,
 }
 pub struct Handle {
     session: Session,
@@ -78,6 +80,16 @@ pub unsafe extern "C" fn ink_runtime_free(rt: *mut Rc<Runtime>) {
     if !rt.is_null() {
         drop(unsafe { Box::from_raw(rt) })
     }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_preceding(s: *mut Handle, text: *const c_char) {
+    if s.is_null() || text.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+        (*s).session
+            .preceding(CStr::from_ptr(text).to_str().unwrap_or_default());
+    }));
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ink_clear(s: *mut Handle) {
@@ -135,6 +147,8 @@ pub unsafe extern "C" fn ink_key(
                 words,
                 actions: p.actions,
                 chinese: p.chinese as u32,
+                url: p.url as u32,
+                prediction: p.prediction as u32,
             }
         };
         0

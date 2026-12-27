@@ -11,7 +11,7 @@ HOME = BASE.parent / "inkflow-studio"
 CACHE = (
     Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "inkflow-studio"
 )
-IDENT = "InkFlow 0.7"
+IDENT = "InkFlow 0.8"
 DAILY = theme.stock
 EXTRAS = theme.extras
 STOCK = DAILY + EXTRAS
@@ -25,6 +25,14 @@ DEFAULTS = dict(
     nl="0",
     correct="1",
     mixed="1",
+    versions="1",
+    numbers="1",
+    smart="1",
+    remember="1",
+    english="0",
+    neural="1",
+    surrounding="0",
+    predict="0",
     learning="0",
     personal="1",
     context="0",
@@ -105,12 +113,58 @@ def save_keys(values):
         put(BASE / "keymap.conf", "".join(f"{k}={values[k]}\n" for k in default_keys()))
 
 
+APP_ID = re.compile(r"[a-z0-9._-]{1,128}", re.ASCII)
+
+
+def rules():
+    data = load(HOME / "applications.json", {})
+    if not isinstance(data, dict):
+        return {}
+    return {
+        k: v
+        for k, v in data.items()
+        if APP_ID.fullmatch(k) and v in ("zh", "en", "remember")
+    }
+
+
+def remembered():
+    try:
+        lines = (HOME / "modes.conf").read_text().splitlines()
+    except (OSError, UnicodeError):
+        return {}
+    found = {}
+    for item in lines:
+        name, _, value = item.partition("=")
+        if APP_ID.fullmatch(name) and value in ("zh", "en"):
+            found[name] = value
+    return found
+
+
+def save_rules(data):
+    put(HOME / "applications.json", dump(data))
+    publish_applications(settings(), force=True)
+
+
+def publish_applications(values, force=False):
+    lines = [f"{k}={values[k]}" for k in ("smart", "remember", "english", "numbers")]
+    lines.append(
+        "surrounding="
+        + ("1" if values["neural"] == values["surrounding"] == "1" else "0")
+    )
+    lines.extend(f"rule.{name}={policy}" for name, policy in sorted(rules().items()))
+    path = HOME / "applications.conf"
+    text = "\n".join(lines) + "\n"
+    if force or not path.exists() or path.read_text() != text:
+        put(path, text)
+
+
 def save_settings(values):
     if values["personal"] == "0":
         values["learning"] = "0"
     if values["learning"] == "0":
         values["context"] = "0"
     put(HOME / "settings.json", dump(values))
+    publish_applications(values)
     content = "".join(f"{k}={values[k]}\n" for k in DEFAULTS)
     put(CACHE / "input.conf", content)
     if installed():

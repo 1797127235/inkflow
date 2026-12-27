@@ -1,11 +1,16 @@
 {
-  "version": "0.7.0",
+  "version": "0.8.0",
   "rune": "fe9b5cfd5409a32d66958d3ecad4645197ae2c75",
   "psychoscript": "8e22e3f360341c831c7483b6fa3589da310fd180",
   "msime": {
     "release": "msime-engine-capi-v0.1.2",
     "archives": {
       "msime-engine-data-quanpin-2.0.41.tar.gz": "6d6a4aa5bda8cad1889731817bfb9384f0a8c3e13b56b19bae4d295f4cfc7ccb"
+    },
+    "model": {
+      "name": "sentence-model.safetensors",
+      "url": "https://github.com/metasequoiaime/chinese-ime-lm/releases/download/model-v1/sentence-model.safetensors",
+      "sha256": "86ac529510cb3b4968a5e6ade83ec8080f5b34a0a681e75c362accbbd387d1c1"
     }
   }
 }

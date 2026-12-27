@@ -290,7 +290,7 @@ Keywords=InkFlow;Pinyin;水杉;拼音;输入法;
                 + f"""[Addon]
 Name=InkFlow
 Category=InputMethod
-Version=0.7.0
+Version=0.8.0
 Library={base}/lib/libinkflow
 Type=SharedLibrary
 OnDemand=True

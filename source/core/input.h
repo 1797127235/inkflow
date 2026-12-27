@@ -34,7 +34,7 @@ typedef struct InkFrame {
     uint64_t token;
     uint32_t handled, diagnostic, caret, focus_end, offset, selected, page_size, count;
     const char *commit, *raw, *display, *words[5];
-    uint32_t actions[5], chinese;
+    uint32_t actions[5], chinese, url, prediction;
 } InkFrame;
 // Single event-loop thread. Absolute UTF-8 paths. NULL profile forces read-only preview.
 InkRuntime *ink_runtime_new(const char *resources, const char *work, const char *profile);
@@ -42,6 +42,8 @@ void ink_runtime_free(InkRuntime *);
 InkSession *ink_session_new(const InkRuntime *);
 void ink_session_free(InkSession *);
 void ink_clear(InkSession *);
+// Optional UTF-8 prefix for the next composition only, up to 64 code points.
+void ink_preceding(InkSession *, const char *);
 // ASCII or InkKey. For INK_PICK pass the visible token and zero-based page index.
 // 0 = success, 5 = stale click (ignore), other = cancel composition.
 int32_t ink_key(InkSession *, uint32_t key, uint32_t shift, uint64_t token, uint32_t row,

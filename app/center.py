@@ -152,7 +152,7 @@ class Center:
             box(
                 logo,
                 col(
-                    label("InkFlow", "brand"), label("拼音输入法   0.7", "minor"), gap=1
+                    label("InkFlow", "brand"), label("拼音输入法   0.8", "minor"), gap=1
                 ),
                 gap=12,
             ),
@@ -171,6 +171,7 @@ class Center:
             ),
             ("个人词库", "accessories-dictionary-symbolic", self.words),
             ("候选与学习", "view-list-symbolic", self.candidates),
+            ("应用偏好", "preferences-system-symbolic", self.applications),
             ("外观与主题", "applications-graphics-symbolic", self.appearance),
         ]
         self.nav = []
@@ -269,7 +270,7 @@ class Center:
         self.message(
             "已保存，下次组词生效" if lib.installed() else "已保存，安装时应用"
         )
-        if k in ("personal", "learning"):
+        if k in ("personal", "learning", "neural", "mixed", "remember", "smart"):
             self.show(self.page)
 
     def switch(self, k, title, hint=None, enabled=True):
@@ -347,6 +348,17 @@ class Center:
             card(
                 self.switch("chinese", "中文标点", "英文模式保留原始按键。"),
                 self.switch("mixed", "中英文混输", "全拼试试 jintianxierustdaima"),
+                self.switch(
+                    "versions",
+                    "英文后接数字",
+                    "英文词排第一时，数字接在原文后，如 python3。",
+                    self.opts["mixed"] == "1",
+                ),
+                self.switch(
+                    "numbers",
+                    "保留数字后的半角符号",
+                    "适用于 192.168.1.1、2026-12-27 和 3.14。",
+                ),
                 self.switch(
                     "correct", "全拼纠错", "识别邻键和字母错序。回车保留原文。"
                 ),
@@ -542,6 +554,25 @@ class Center:
                     self.opts["learning"] == "1",
                 ),
             ),
+            label("整句与联想", "h"),
+            card(
+                self.switch(
+                    "neural",
+                    "本地智能组句",
+                    "用水杉离线模型比较整句读法，保留精确词条和固定位置。",
+                ),
+                self.switch(
+                    "surrounding",
+                    "使用光标前的正文",
+                    "仅在普通文本框中读取当前行光标前最多 64 个字符。只用于本地排序，不保存或上传。",
+                    self.opts["neural"] == "1",
+                ),
+                self.switch(
+                    "predict",
+                    "上屏后联想",
+                    "显示水杉提供的后续词，点击插入。数字和空格仍直接输入。",
+                ),
+            ),
             label("管理候选", "h"),
             card(
                 line(
@@ -556,6 +587,156 @@ class Center:
                 ),
             ),
             label("工作台预览独立运行，不读写个人词库。", "minor"),
+        )
+
+    def applications(self):
+        policies = {"zh": "默认中文", "en": "默认英文", "remember": "记住上次"}
+        rules = lib.rules()
+        saved = lib.remembered()
+
+        def change(name, mode):
+            updated = lib.rules()
+            if mode is None:
+                updated.pop(name, None)
+            else:
+                updated[name] = mode
+            try:
+                lib.save_rules(updated)
+            except OSError as exc:
+                self.message(str(exc), True)
+                return
+            self.show(self.page)
+            self.message("应用偏好已保存")
+
+        def new_rule():
+            win = self.dialog("添加应用规则")
+            name = Gtk.Entry(placeholder_text="应用标识，例如 code 或 firefox")
+            choices = dropdown(list(policies.values()), 1, lambda i: None)
+            notice = label(
+                "用 Fcitx5 上报的应用标识。可从下方记忆列表查看。", "minor", wrap=True
+            )
+
+            def accept():
+                value = name.get_text().strip().lower()
+                if not lib.APP_ID.fullmatch(value):
+                    notice.set_text(
+                        "请填写应用名，可使用英文、数字、句点、连字符和下划线。"
+                    )
+                    return
+                if value in rules:
+                    notice.set_text("应用已在列表中，请直接修改已有规则。")
+                    return
+                win.destroy()
+                change(value, list(policies)[choices.get_selected()])
+
+            win.set_child(
+                col(
+                    label("应用标识", "h"),
+                    name,
+                    notice,
+                    line("获得焦点时", choices),
+                    box(
+                        wide(box()),
+                        btn("取消", win.destroy),
+                        btn("添加规则", accept, "primary"),
+                    ),
+                    cls="dialog07",
+                    gap=14,
+                )
+            )
+            win.present()
+
+        def clear():
+            win = self.dialog("清除语言记忆")
+
+            def yes():
+                lib.put(lib.HOME / "modes.conf", "")
+                lib.publish_applications(lib.settings(), True)
+                win.destroy()
+                self.show(self.page)
+                self.message("已清除语言记忆")
+
+            win.set_child(
+                col(
+                    label(
+                        "清除各应用上次使用的语言？保留手动规则和个人词库。", wrap=True
+                    ),
+                    box(
+                        wide(box()),
+                        btn("取消", win.destroy),
+                        btn("清除", yes, "primary"),
+                    ),
+                    gap=16,
+                    cls="dialog07",
+                )
+            )
+            win.present()
+
+        self.add(
+            card(
+                line(
+                    "默认输入模式",
+                    dropdown(
+                        ["中文", "英文"],
+                        int(self.opts["english"]),
+                        lambda i: self.setting("english", str(i)),
+                    ),
+                ),
+                self.switch(
+                    "smart",
+                    "自动识别输入场景",
+                    "网址、邮箱、数字和终端优先英文。密码与敏感字段始终跳过。",
+                ),
+                self.switch(
+                    "remember",
+                    "按应用记忆中英文",
+                    "只记录手动切换过的应用标识与语言。特殊输入框不改变记忆。",
+                ),
+            ),
+            line(
+                "应用规则",
+                btn("添加规则", new_rule, "primary"),
+                "规则在获得焦点时生效。网址、邮箱与数字框优先使用场景设置。",
+            ),
+        )
+        if rules:
+            self.add(
+                card(
+                    *(
+                        line(
+                            name,
+                            box(
+                                dropdown(
+                                    list(policies.values()),
+                                    list(policies).index(mode),
+                                    lambda i, k=name: change(k, list(policies)[i]),
+                                ),
+                                btn("移除", lambda k=name: change(k, None), "flatbtn"),
+                            ),
+                        )
+                        for name, mode in sorted(rules.items())
+                    )
+                )
+            )
+        else:
+            self.add(
+                card(
+                    label("未指定单独规则", "h"),
+                    label(
+                        "例如让编辑器记住上次的语言，让聊天软件默认用中文。", "minor"
+                    ),
+                )
+            )
+        if saved:
+            self.add(line("语言记忆", btn("清除记忆", clear, "flatbtn")))
+            for name, mode in sorted(saved.items()):
+                self.add(line(name, label("中文" if mode == "zh" else "英文", "badge")))
+        self.add(
+            label(
+                "应用提供的字段信息可能不完整，未识别时按应用规则或默认模式处理。",
+                "minor",
+                wrap=True,
+            )
         )
 
     def appearance(self):

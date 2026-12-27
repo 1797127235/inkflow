@@ -15,10 +15,13 @@ PINS = json.loads((ROOT / "source/pins.json").read_text())["msime"]
 CACHE = ROOT / ".cache/archives"
 
 
-def archive(name, digest):
+def archive(name, digest, url=None):
     cached = CACHE / name
     if not cached.is_file():
-        url = f"https://github.com/metasequoiaime/msime/releases/download/{PINS['release']}/{name}"
+        url = (
+            url
+            or f"https://github.com/metasequoiaime/msime/releases/download/{PINS['release']}/{name}"
+        )
         print("Fetching", url, flush=True)
         with tempfile.TemporaryDirectory(dir=CACHE) as tmp:
             staging = Path(tmp) / name
@@ -48,6 +51,9 @@ def main():
                 tar.extractall(tmp, filter="data")
             src = Path(tmp) / name.removesuffix(".tar.gz")
             shutil.copytree(src, ROOT / "resources", dirs_exist_ok=True)
+    model = PINS["model"]
+    path = archive(model["name"], model["sha256"], model["url"])
+    shutil.copy2(path, ROOT / "resources" / model["name"])
 
 
 def notices(dest):
@@ -92,6 +98,7 @@ def notices(dest):
     (dest / "SOURCE.txt").write_text(
         "InkFlow native input core | Rust packages, licenses and corresponding source\n"
         "Unmodified upstream packages. Dictionary notices are in resources/.\n\n"
+        f"Sentence model (Apache-2.0)   {PINS['model']['url']}\n\n"
         + "\n".join(sorted(index))
         + "\n",
         encoding="utf-8",

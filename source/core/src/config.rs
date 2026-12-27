@@ -20,6 +20,9 @@ pub struct Options {
     pub nl: bool,
     pub correct: bool,
     pub mixed: bool,
+    pub neural: bool,
+    pub predict: bool,
+    pub versions: bool,
     pub personal: bool,
     pub generation: u64,
     pub learning: bool,
@@ -36,6 +39,9 @@ impl Default for Options {
             nl: false,
             correct: true,
             mixed: true,
+            neural: true,
+            predict: false,
+            versions: true,
             personal: false,
             generation: 0,
             learning: false,
@@ -68,6 +74,9 @@ impl Options {
                     "fuzzy" => o.fuzzy = yes,
                     "nasal" => o.nasal = yes,
                     "nl" => o.nl = yes,
+                    "neural" => o.neural = yes,
+                    "predict" => o.predict = yes && !preview,
+                    "versions" => o.versions = yes,
                     "mixed" => o.mixed = yes,
                     "correct" => o.correct = yes,
                     "personal" => o.personal = yes && !preview,
@@ -124,6 +133,9 @@ impl Options {
             opts.multilingual_languages = vec![Language::Chinese, Language::English];
         }
         opts.sentence_alternatives = true;
+        opts.sentence_association.neural_keyboard = self.neural;
+        opts.sentence_association.show_next_on_duplicate = false;
+        opts.next_word_prediction = self.predict;
         // Only the host's configured quick-phrase shortcut sends shifted K.
         opts.local_modes.shift_letter_entry = true;
         opts.local_modes.date_time_inline = false;

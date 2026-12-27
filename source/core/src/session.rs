@@ -57,6 +57,8 @@ pub struct Page {
     pub words: Vec<String>,
     pub actions: [u32; 5],
     pub chinese: bool,
+    pub url: bool,
+    pub prediction: bool,
     pub token: u64,
 }
 // The only change to native order is moving one existing row to the front.
@@ -65,12 +67,32 @@ fn preferred(s: &Snapshot, correct: bool) -> usize {
     let Some(first) = s.candidates.first() else {
         return 0;
     };
-    if !correct
+    if s.prediction
         || !s.conversion.is_empty()
         || s.local_mode != LocalInputMode::None
         || s.caret_position != s.editing_text.len()
         || s.candidates.iter().any(|c| c.fixed_position > 0)
     {
+        return 0;
+    }
+    // A NeuralKeyboard row is MSIME's own rescored winner, not a separate
+    // decoder. Only compare the same complete reading. A second segmentation
+    // can have its own, unrelated neural row. Never replace a dictionary hit.
+    if first.source == Source::Generated
+        && first.sentence_association
+        && first.corrected_from.is_empty()
+        && !first.canonical_pinyin.is_empty()
+        && s.candidate_answers_key[0]
+        && let Some(index) = s.candidates.iter().enumerate().position(|(i, r)| {
+            r.source == Source::NeuralKeyboard
+                && r.canonical_pinyin == first.canonical_pinyin
+                && r.corrected_from.is_empty()
+                && s.candidate_answers_key[i]
+        })
+    {
+        return index;
+    }
+    if !correct {
         return 0;
     }
     let dict = |i: usize| {
@@ -108,7 +130,7 @@ fn preferred(s: &Snapshot, correct: bool) -> usize {
             })
             .unwrap_or(0);
     }
-    // Use a long dictionary phrase to break ties between full native readings.
+    // When no neural row was returned, keep the previous long-prefix fallback.
     // Only compare the engine's own alternatives and never override a user word.
     if first.source == Source::Generated
         && first.word.as_str().chars().count() >= 6
@@ -196,7 +218,10 @@ impl Active {
         row.word.as_str().to_owned()
     }
     fn actions(&self, index: usize) -> u32 {
-        if !self.view.conversion.is_empty() || self.view.local_mode != LocalInputMode::None {
+        if self.view.prediction
+            || !self.view.conversion.is_empty()
+            || self.view.local_mode != LocalInputMode::None
+        {
             return 0;
         }
         let row = &self.view.candidates[index];
@@ -317,6 +342,28 @@ impl Active {
             return self.pick(selected, false);
         }
         if active && ch.is_ascii_digit() && !literal {
+            // An exact English lead can start an identifier (python3). Do not
+            // reinterpret digits after page navigation, Chinese or corrections.
+            if self.opt.versions
+                && self.opt.mixed
+                && !converting
+                && visible == 0
+                && self.view.local_mode == LocalInputMode::None
+                && self.view.caret_position == self.view.editing_text.len()
+                && self.view.candidates.get(selected).is_some_and(|row| {
+                    row.source == Source::EnglishDictionary
+                        && row
+                            .word
+                            .as_str()
+                            .eq_ignore_ascii_case(&self.view.editing_text)
+                })
+            {
+                let mut result = self.engine.command(Command::CommitRawWithoutLearning);
+                if let Some(text) = result.commit.as_mut() {
+                    text.push(ch as char);
+                }
+                return Ok(result);
+            }
             if (b'1'..=b'9').contains(&ch) && u32::from(ch - b'0') <= self.opt.count {
                 let at = offset + usize::from(ch - b'1');
                 if at < count {
@@ -378,6 +425,8 @@ impl Active {
         p.raw.clone_from(&v.editing_text);
         p.words.clear();
         p.chinese = self.chinese;
+        p.url = v.local_mode == LocalInputMode::Url;
+        p.prediction = v.prediction;
         p.actions.fill(0);
         let start = p.offset as usize;
         for i in start..v.candidates.len().min(start + p.size as usize) {
@@ -422,9 +471,17 @@ fn join(before: Option<KeyResult>, mut next: KeyResult) -> KeyResult {
     next
 }
 
+fn tail(text: &str) -> String {
+    let start = text.char_indices().rev().nth(63).map_or(0, |(i, _)| i);
+    text[start..].to_owned()
+}
+
 pub struct Session {
     rt: Rc<Runtime>,
     active: Option<Active>,
+    // Volatile, bounded and local to one input context. Never part of Page.
+    history: String,
+    preceding: Option<String>,
     pub page: Page,
 }
 impl Session {
@@ -432,10 +489,18 @@ impl Session {
         Self {
             rt,
             active: None,
+            history: String::new(),
+            preceding: None,
             page: Page::default(),
         }
     }
+    pub fn preceding(&mut self, text: &str) {
+        // Fcitx supplies only text to the left of a collapsed caret.
+        self.preceding = Some(tail(text));
+    }
     pub fn clear(&mut self) {
+        self.history.clear();
+        self.preceding = None;
         // Invalidate clicks first. Never reuse a partially reset engine on unwind.
         self.page = Page {
             token: self.page.token.wrapping_add(1),
@@ -443,6 +508,7 @@ impl Session {
         };
         if let Some(mut a) = self.active.take() {
             a.cancel();
+            a.engine.set_rescoring_context("");
             a.refresh();
             if a.view.editing_text.is_empty() {
                 self.active = Some(a);
@@ -465,7 +531,7 @@ impl Session {
             return Err(STALE);
         }
         let mut fallback = false;
-        if self.page.raw.is_empty() {
+        if self.page.raw.is_empty() && !pointed {
             let opt = self.rt.options();
             if self.active.as_ref().is_none_or(|a| a.opt != opt) {
                 self.active = Some(match Active::new(opt.clone(), &self.rt) {
@@ -487,6 +553,14 @@ impl Session {
             }
         }
         let a = self.active.as_mut().ok_or(2)?;
+        if self.page.raw.is_empty() && !pointed {
+            let before = self.preceding.take();
+            a.engine.set_rescoring_context(if a.opt.neural {
+                before.as_deref().unwrap_or(&self.history)
+            } else {
+                ""
+            });
+        }
         let p = &mut self.page;
         if a.revision != a.engine.candidate_revision() {
             return Err(STALE);
@@ -514,6 +588,14 @@ impl Session {
             if key != PUNCT {
                 p.offset = 0;
                 p.selected = 0;
+            }
+        }
+        if let Some(text) = &result.commit {
+            if a.opt.neural && text.chars().all(|c| matches!(c, '\u{3400}'..='\u{9fff}')) {
+                self.history.push_str(text);
+                self.history = tail(&self.history);
+            } else {
+                self.history.clear();
             }
         }
         a.render(p);

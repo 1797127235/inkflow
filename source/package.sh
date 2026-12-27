@@ -17,7 +17,7 @@ cp --parents README.md build.sh scripts/{install,start,theme,try,uninstall}.sh \
     tests/{check.sh,test_themes.py,input.cpp} \
     source/{README.md,prepare.py,engine.py,build.sh,package.sh,pins.json} \
     source/core/{input.h,Cargo.toml,Cargo.lock,src/*.rs,src/bin/*.rs} \
-    source/plugin/{inkflow.cpp,lookup.cpp,shortcuts.h} source/ui/{Cargo.toml,Cargo.lock,src/*.rs} \
+    source/plugin/{inkflow.cpp,lookup.cpp,shortcuts.h,applications.h} source/ui/{Cargo.toml,Cargo.lock,src/*.rs} \
     source/bindings/{generate.py,spec/*,generated/*,tools/Cargo.toml,tools/Cargo.lock,tools/src/*.rs} \
     lib/{libinkflow.so,inkflow-lookup,inkflow-dict,inkflow-panel} "$dest"
 # Keep the documented launch commands available in extracted packages.
@@ -32,7 +32,7 @@ done
 cp themes/glass/palette.ts "$dest/themes/glass/"
 cp -r resources "$dest/"
 mkdir -p "$dest/licenses"
-cp -r licenses/{Fcitx5-copyright,renderer} "$dest/licenses/"
+cp -r licenses/{Fcitx5-copyright,renderer,sentence-model-Apache-2.0.txt} "$dest/licenses/"
 /usr/bin/python3 -B source/engine.py --notices "$dest/licenses/input"
 if [[ -n "$(find "$dest" -type l -print -quit)" ]]; then
     echo "Refusing to package symlinks" >&2

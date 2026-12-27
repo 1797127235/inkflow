@@ -1,4 +1,19 @@
-# InkFlow 0.7 输入验证
+# InkFlow 0.8 输入验证
+
+在隔离的 GNOME 50 Wayland 桌面安装 Ubuntu 26.04 x86_64 试用包，使用独立的 HOME、D-Bus 和 Fcitx5 5.1.19。通过虚拟键盘在同一 GTK 4 应用的不同文本框中试打，核对文本框实际收到的内容和焦点。保持默认设置，未启用词频学习、光标前正文读取和上屏后联想。
+
+| 操作 | 实际结果 |
+| --- | --- |
+| `jintianxierustdaima` 后按空格 | 今天写 rust 代码 |
+| `womingtianzaoshangqugongsi` 后按空格 | 我明天早上去公司 |
+| 在中文模式连续输入版本号、IP 和日期 | `python3.13 192.168.1.1 2026-12-27` |
+| 右 Shift 切英文，输入 hello，换到同一应用的新正文框 | 应用标识 inkflow-paper 记为英文，新框直接输入 abc |
+| 右 Shift 切中文，输入 nihao 并按空格 | abc你好 |
+| 移到邮箱框，再回到正文框 | 邮箱框直接输入 `demo@example.org`，正文框输入 nihao 并按空格得到“你好” |
+
+另在核心回放中关闭纠错，排除旧版长词前缀规则的影响。同一串 `womingtianzaoshangqugongsi` 在关闭模型时首选“我命甜枣上去公司”，开启模型后首选“我明天早上去公司”。这是一条样例，未统计整体首选准确率。桌面试打未覆盖不同应用之间切换、跨进程重启、终端及其他 GUI 框架。
+
+## 历史记录 · InkFlow 0.7
 
 在隔离的 GNOME Wayland 桌面中使用独立 HOME、D-Bus、Fcitx5 5.1.19 和 GTK 4 文本框，未改动日常桌面。使用临时个人词库，自动学习保持关闭。
 

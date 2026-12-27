@@ -10,6 +10,7 @@
 /source/include/
 /licenses/*
 !/licenses/renderer/
+!/licenses/sentence-model-Apache-2.0.txt
 !/licenses/Fcitx5-copyright
 /SHA256SUMS
 *.tar.gz

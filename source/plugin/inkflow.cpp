@@ -32,6 +32,9 @@
 #include <vector>
 #include "../core/input.h"
 #include "shortcuts.h"
+#include "applications.h"
+#include <fcitx/surroundingtext.h>
+#include <fcitx-utils/utf8.h>
 #include <fcitx/action.h>
 #include <fcitx/statusarea.h>
 #include <fcitx/userinterfacemanager.h>
@@ -56,6 +59,8 @@ string basePath() {
 }
 struct State final : InputContextProperty {
     InkSession *core = nullptr;
+    Applications::Choice choice;
+    bool numeric = false, url = false, prediction = false, history = false;
     uint64_t token = 0;
     uint32_t view = 0, offset = 0, selected = 0, count = 5, caret = 0, focusEnd = 0;
     string raw, shown;
@@ -68,6 +73,8 @@ struct State final : InputContextProperty {
     ~State() override { ink_session_free(core); }
     void update(const InkFrame &frame) {
         token = frame.token;
+        prediction = frame.prediction;
+        url = frame.url;
         chinese = frame.chinese;
         std::copy_n(frame.actions, 5, actions.begin());
         raw = frame.raw;
@@ -84,6 +91,7 @@ struct State final : InputContextProperty {
     void clear() {
         tap = FcitxKey_None;
         confirmView = 0;
+        numeric = url = prediction = history = false;
         ink_clear(core);
         rows.clear();
         raw.clear();
@@ -111,6 +119,7 @@ class Engine final : public InputMethodEngine {
     Instance *inst;
     Shortcuts shortcuts;
     string base = basePath();
+    Applications applications{base};
     std::unique_ptr<InkRuntime, decltype(&ink_runtime_free)> runtime{
         ink_runtime_new((base + "/resources").c_str(), base.c_str(), (base + "-user").c_str()),
         ink_runtime_free};
@@ -505,12 +514,54 @@ class Engine final : public InputMethodEngine {
         if (ref.get() && valid(ic))
             ic->updateUserInterface(UserInterfaceComponent::InputPanel);
     }
+    void applyMode(InputContext *ic, bool focus) {
+        auto *s = state(ic);
+        applications.reload();
+        auto c = applications.choose(ic->program(), ic->capabilityFlags());
+        if (!focus && s->choice.generation == c.generation && s->choice.field == c.field &&
+            s->choice.app == c.app)
+            return;
+        // A widget can reuse one IC for a URL box and a normal text area.
+        // Never let pending text, a suggestion or the previous caret cross it.
+        bool shown = !s->raw.empty() || s->prediction;
+        s->choice = std::move(c);
+        s->english = s->choice.english;
+        if (shown)
+            cancel(ic);
+        else
+            s->clear();
+        if (trace)
+            logTest("field=" + std::to_string(int(s->choice.field)) + (s->english ? " EN" : " ZH"));
+    }
+    void preceding(InputContext *ic, State *s) {
+        if (!applications.context() || s->choice.field != Applications::Field::Text ||
+            !ic->capabilityFlags().test(CapabilityFlag::SurroundingText))
+            return;
+        const auto &near = ic->surroundingText();
+        if (!near.isValid())
+            return;
+        const auto &text = near.text();
+        const auto cur = near.cursor();
+        if (cur != near.anchor() || !cur || text.size() > 32768 || !utf8::validate(text) ||
+            cur > utf8::length(text)) {
+            ink_preceding(s->core, "");
+            return;
+        }
+        auto start = utf8::nextNChar(text.begin(), cur > 64 ? cur - 64 : 0);
+        auto end = utf8::nextNChar(start, std::min<unsigned int>(64, cur));
+        auto previous = string(start, end);
+        if (auto line = previous.find_last_of("\r\n"); line != string::npos)
+            previous.erase(0, line + 1);
+        ink_preceding(s->core, previous.c_str());
+    }
     bool dispatch(InputContext *ic, uint32_t key, bool shift = false, uint32_t row = 0) {
         auto *s = state(ic);
         if (!s->core)
             s->core = ink_session_new(runtime.get());
         if (!s->core)
             return false;
+        if (s->raw.empty() && key >= 'a' && key <= 'z')
+            preceding(ic, s);
         InkFrame frame{};
         int rc = ink_key(s->core, key, shift, s->token, row, &frame);
         if (rc == 5)
@@ -529,6 +580,10 @@ class Engine final : public InputMethodEngine {
         }
         const string commit(frame.commit);
         s->update(frame);
+        if (!commit.empty()) {
+            s->numeric = std::isdigit(static_cast<unsigned char>(commit.back()));
+            s->history = true;
+        }
         auto ref = ic->watch();
         // A synchronous commit can reset or destroy this input context.
         s->view = current = queued = 0;
@@ -553,6 +608,8 @@ class Engine final : public InputMethodEngine {
         auto *s = state(ic);
         auto ref = ic->watch();
         const bool english = !s->english;
+        if (s->prediction)
+            cancel(ic);
         if (!s->raw.empty()) {
             if (shortcuts.pending == "finish") {
                 if (!dispatch(ic, INK_FINISH))
@@ -566,8 +623,12 @@ class Engine final : public InputMethodEngine {
         }
         if (!ref.get() || !valid(ic))
             return;
-        state(ic)->english = english;
-        ink_clear(state(ic)->core);
+        auto *next = state(ic);
+        next->english = english;
+        next->numeric = next->history = false;
+        ink_clear(next->core);
+        if (!applications.remember(next->choice, english))
+            FCITX_WARN() << "InkFlow cannot persist language choice";
         inst->showCustomInputMethodInformation(ic, english ? "InkFlow · EN" : "InkFlow · 中");
         logTest(english ? "English passthrough" : "Chinese");
     }
@@ -592,11 +653,21 @@ class Engine final : public InputMethodEngine {
         auto k = key.sym();
         const bool shift = mods.test(KeyState::Shift);
         const bool composing = !s->raw.empty();
+        // Idle suggestions are click-only. A digit, arrow or space still goes to the app.
+        if (s->prediction) {
+            if (!key.isLAZ() || key.hasModifier()) {
+                cancel(ic);
+                if (k == FcitxKey_Escape)
+                    return true;
+            }
+        }
         if (!composing && raw.states().test(KeyState::CapsLock) &&
             !raw.states().test(KeyState::Shift) && key.sym() >= FcitxKey_A &&
             key.sym() <= FcitxKey_Z)
             return false;
-        const auto op = shortcuts.lookup(key, inst->globalConfig());
+        // Symbols inside an active URL belong to MSIME, not to page navigation.
+        const auto op =
+            s->url && key.isSimple() ? string{} : shortcuts.lookup(key, inst->globalConfig());
         if (op == "switch") {
             toggle(ic);
             return true;
@@ -695,8 +766,15 @@ class Engine final : public InputMethodEngine {
             if (code < 32 || code > 126)
                 return false;
         }
-        if (!composing && (code >= 256 || code == 32 || (code >= '0' && code <= '9')))
-            return false;
+        if (!composing) {
+            const bool digit = code >= '0' && code <= '9';
+            const bool delimiter =
+                s->numeric && applications.numbers() && code < 128 &&
+                std::string_view(".-:/%").find(static_cast<char>(code)) != std::string_view::npos;
+            s->numeric = digit;
+            if (digit || delimiter || code >= 256 || code == 32)
+                return false;
+        }
         if (!composing && code >= 'A' && code <= 'Z')
             return false;
         return dispatch(ic, code, shift);
@@ -789,6 +867,10 @@ class Engine final : public InputMethodEngine {
                         active.unwatch();
                         return;
                     }
+                    if (type == EventType::InputContextCapabilityChanged) {
+                        applyMode(ic, false);
+                        return;
+                    }
                     if (secret(ic)) {
                         cancel(ic);
                         return;
@@ -817,6 +899,7 @@ class Engine final : public InputMethodEngine {
         if (active.get() != ic)
             hide();
         active = ic->watch();
+        applyMode(ic, true);
         start();
         bind();
         for (const auto *name : {"chttrans", "fullwidth"}) {
@@ -837,8 +920,10 @@ class Engine final : public InputMethodEngine {
     }
     void keyEvent(const InputMethodEntry &, KeyEvent &e) override {
         auto *ic = e.inputContext();
-        if (!active.get() && ic->hasFocus())
+        if (!active.get() && ic->hasFocus()) {
             active = ic->watch();
+            applyMode(ic, true);
+        }
         if (!valid(ic))
             return;
         auto *s = state(ic);
@@ -853,6 +938,11 @@ class Engine final : public InputMethodEngine {
             }
             return;
         }
+        if (s->raw.empty()) {
+            applications.reload();
+            if (s->choice.generation != applications.generation)
+                applyMode(ic, false);
+        }
         shortcuts.reload(base);
         s->tap = FcitxKey_None;
         if (key.isModifier()) {
@@ -864,8 +954,18 @@ class Engine final : public InputMethodEngine {
         }
         if (trace)
             testKeyTime = now(CLOCK_MONOTONIC);
-        if (handle(ic, e.key(), e.rawKey()))
+        auto ref = ic->watch();
+        if (handle(ic, e.key(), e.rawKey())) {
             e.filterAndAccept();
+        } else if (ref.get() && valid(ic) && state(ic)->raw.empty()) {
+            auto *after = state(ic);
+            if (after->history) {
+                ink_clear(after->core);
+                after->history = false;
+            }
+            if (key.hasModifier() || Key::keySymToUnicode(key.sym()) == 0)
+                after->numeric = false;
+        }
     }
 };
 class Factory : public AddonFactory {

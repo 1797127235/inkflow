@@ -48,6 +48,14 @@ int main(int argc, char **argv) {
     {
         Replay r(argv[1], argv[2], argv[3]);
         auto &f = r.frame;
+        r.type("python");
+        r.commit('3', "python3");
+        r.type("hello@example.com");
+        assert(f.url && f.raw == "hello@example.com"sv);
+        r.commit(' ', "hello@example.com");
+        r.type("https://github.com/ink-flow?v=1");
+        assert(f.url);
+        r.commit(' ', "https://github.com/ink-flow?v=1");
         r.type("woyonggithub");
         r.first("我用 GitHub");
         r.commit(INK_PICK, "我用 GitHub");
@@ -90,8 +98,15 @@ int main(int argc, char **argv) {
         r.type("womingtianzaoshangqugongsi");
         r.first("我明天早上去公司");
         r.commit(' ', "我明天早上去公司");
-        std::ofstream(settings) << "correct=0\n";
+        // Disable the long-prefix fallback so a missing model cannot pass unnoticed.
+        std::ofstream(settings) << "correct=0\nneural=1\n";
         r.type("womingtianzaoshangqugongsi");
+        r.first("我明天早上去公司");
+        r.commit(' ', "我明天早上去公司");
+        // This case deliberately starts from the unrescored lattice sentence.
+        std::ofstream(settings) << "correct=0\nneural=0\n";
+        r.type("womingtianzaoshangqugongsi");
+        r.first("我命甜枣上去公司");
         r.key(INK_EDIT_LEFT);
         for (int i = 0; i < 6; ++i)
             r.key(INK_LEFT);

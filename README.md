@@ -2,18 +2,24 @@
 
 InkFlow 是一款本地运行的中文拼音输入法，支持全拼、五种双拼、个人词频学习、英文候选、全拼纠错和上屏前整句修改。Rust 输入核心直接调用水杉原生 API，Rune 负责绘制可定制的候选条。
 
-**v0.6.0 · Linux 试用版** 目前验证的平台是 Ubuntu 26.04 x86_64、GNOME Shell 50 Wayland、Fcitx5 5.1.19。尚未提供 Windows 或 macOS 版本。
+**v0.7.0 · Linux 试用版** 目前验证的平台是 Ubuntu 26.04 x86_64、GNOME Shell 50 Wayland、Fcitx5 5.1.19。尚未提供 Windows 或 macOS 版本。
 
 ![InkFlow 在文档光标下方显示青岚候选条](docs/preview.png)
 
 ## 先体验
 
-如果你已有打包好的 `InkFlow-0.6.0-Ubuntu26.04-x86_64.tar.gz`，完整解压，在解压后的目录执行 `bash start.sh`。工作台可以独立试打，不会自动安装插件或修改系统输入法。
+如果你已有打包好的 `InkFlow-0.7.0-Ubuntu26.04-x86_64.tar.gz`，完整解压，在解压后的目录执行 `bash start.sh`。打开设置中心。点击“预览与安装”可以独立试打，启动时不会自动安装插件或修改系统输入法。
+
+- **输入与语言** 可选左 Shift、右 Shift、两侧 Shift、Ctrl、录制组合键或禁用。Fcitx5 默认占用左 Shift，建议用右 Shift 体验 InkFlow 内部中英文切换。
+- **快捷键** 支持录制、检查重复绑定、禁用和恢复默认。Fcitx5 的全局快捷键优先。
+- **个人词库** 支持拼音、英文和快捷短语。添加读音 `mo liu`、内容“墨流”，保存后在系统里输入 `moliu`。短语默认按 Shift + K 后输入缩写。
+- **候选与学习** 可调整候选数量、个人词库和自动学习。系统候选条上右键管理词条，支持置顶、固定位置、解除固定、移除和以词定字。
+- **外观与主题** 打开原来的主题工作台，在不接触个人词库的情况下试打。
 
 试试 `woyonggithub` 或 `nihoa`，分别会看到“我用 GitHub”和“你好”。工作台只预览候选，不读取或更新个人词库。
 
 - 安装后用 `bash try.sh` 打开系统试写。输入 `wojiaoxiaoming`，按 F2 进入整句编辑，按 5 把“明”改为“铭”，再回车提交“我叫小铭”。左右键可定位其他字，Esc 可退回拼音。
-- 工作台的“输入”页可开启本地词频学习，默认关闭。系统输入中两次选择 `xihu` 的“洗护”，之后会优先显示它。关闭学习恢复基础排序，卸载保留个人词库。
+- 设置中心的“候选与学习”页可开启本地词频学习，默认关闭。系统输入中两次选择 `xihu` 的“洗护”，之后会优先显示它。关闭学习停止新增记录，关闭个人词库恢复基础排序，卸载保留个人词库。
 - 全拼纠错和中英文混输默认开启。全拼可以夹入词典中的英文单词，例如 `jintianxierustdaima` 的首选是“今天写 rust 代码”。回车保留普通组词的原文。双拼不使用全拼纠错。
 - 可以改颜色和字体，也可以直接编辑 TSX，控制布局、曲线、动画和点击区域。编辑出错时保留上一帧。
 - 内置 10 套日常横排和 5 套实验主题。可将主题另存副本、导出、导入和恢复旧版本。
@@ -30,12 +36,12 @@ git clone https://github.com/1797127235/inkflow.git
 cd inkflow
 rustup toolchain install 1.99.1 --profile minimal --component rustfmt
 bash build.sh
-tar -xzf build/InkFlow-0.6.0-Ubuntu26.04-x86_64.tar.gz -C build/
-cd build/InkFlow-0.6.0-Ubuntu26.04-x86_64
+tar -xzf build/InkFlow-0.7.0-Ubuntu26.04-x86_64.tar.gz -C build/
+cd build/InkFlow-0.7.0-Ubuntu26.04-x86_64
 bash start.sh
 ```
 
-在源码目录完成构建后，也可直接运行 `bash scripts/start.sh` 预览。安装时请使用解压后的安装包，包内保留 `bash start.sh`、`bash install.sh` 等命令。
+在源码目录完成构建后，也可直接运行 `bash scripts/start.sh` 打开设置中心。安装时请使用解压后的安装包，包内保留 `bash start.sh`、`bash install.sh` 等命令。
 
 首次构建会下载 [水杉原生 Rust 引擎](https://crates.io/crates/msime-engine/0.2.0)、[全拼词库](https://github.com/metasequoiaime/msime/releases/tag/msime-engine-capi-v0.1.2)、[Rune](https://github.com/anomalyco/rune)、[PsychoScript](https://github.com/anomalyco/psychoscript) 和 Cargo 依赖。水杉引擎版本和依赖校验值见 [Cargo.lock](source/core/Cargo.lock)，词库和渲染框架版本见 [pins.json](source/pins.json)。构建不需要 sudo，也不会自动安装输入法。
 

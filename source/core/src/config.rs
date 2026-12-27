@@ -20,6 +20,8 @@ pub struct Options {
     pub nl: bool,
     pub correct: bool,
     pub mixed: bool,
+    pub personal: bool,
+    pub generation: u64,
     pub learning: bool,
     pub context: bool,
 }
@@ -34,6 +36,8 @@ impl Default for Options {
             nl: false,
             correct: true,
             mixed: true,
+            personal: false,
+            generation: 0,
             learning: false,
             context: false,
         }
@@ -66,12 +70,15 @@ impl Options {
                     "nl" => o.nl = yes,
                     "mixed" => o.mixed = yes,
                     "correct" => o.correct = yes,
+                    "personal" => o.personal = yes && !preview,
+                    "generation" if !preview => o.generation = v.parse().unwrap_or_default(),
                     "learning" => o.learning = yes && !preview,
                     "context" => o.context = yes,
                     _ => {}
                 }
             }
         }
+        o.personal |= o.learning;
         o.context &= o.learning;
         o.correct &= o.scheme == "quanpin";
         o
@@ -117,14 +124,15 @@ impl Options {
             opts.multilingual_languages = vec![Language::Chinese, Language::English];
         }
         opts.sentence_alternatives = true;
-        opts.local_modes.shift_letter_entry = false;
+        // Only the host's configured quick-phrase shortcut sends shifted K.
+        opts.local_modes.shift_letter_entry = true;
         opts.local_modes.date_time_inline = false;
         opts.local_modes.date_time_menu = false;
         opts
     }
 }
 
-/// The platform provides paths. Unlearned and preview sessions never open the personal journal.
+/// The platform provides paths. Base-only and preview sessions never open the personal journal.
 pub struct Runtime {
     resources: PathBuf,
     work: PathBuf,
@@ -133,6 +141,15 @@ pub struct Runtime {
     learned: OnceCell<RuntimePaths>,
 }
 impl Runtime {
+    pub fn personal_only(resources: PathBuf, profile: PathBuf) -> Self {
+        Self {
+            resources,
+            work: PathBuf::new(),
+            personal: Some(profile),
+            plain: OnceCell::new(),
+            learned: OnceCell::new(),
+        }
+    }
     pub fn new(resources: PathBuf, work: PathBuf, personal: Option<PathBuf>) -> Result<Self> {
         let rt = Self {
             resources,

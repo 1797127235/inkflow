@@ -1,8 +1,8 @@
 //! One MSIME session owns decoding, conversion, selection and learning per input context.
 use crate::config::{Options, Runtime};
 use msime_engine::{
-    CandidateSource as Source, Command, KeyResult, LocalInputMode, Session as Engine,
-    SessionSnapshot as Snapshot, multilingual::Language,
+    CandidateEdge, CandidateSource as Source, Command, KeyResult, LocalInputMode,
+    Session as Engine, SessionSnapshot as Snapshot, multilingual::Language,
 };
 use std::rc::Rc;
 
@@ -24,6 +24,20 @@ pub const ENTER: u32 = 267;
 pub const EDIT_LEFT: u32 = 268;
 pub const EDIT_RIGHT: u32 = 269;
 pub const PICK: u32 = 270;
+pub const PIN: u32 = 271;
+pub const REMOVE: u32 = 272;
+pub const UNFIX: u32 = 273;
+pub const FIX_1: u32 = 274;
+pub const FIX_5: u32 = 278;
+pub const FIRST: u32 = 279;
+pub const LAST: u32 = 280;
+pub const FINISH: u32 = 281;
+pub const QUICK: u32 = 282;
+pub const PUNCT: u32 = 283;
+const CAN_PIN: u32 = 1;
+const CAN_REMOVE: u32 = 2;
+const FIXED: u32 = 4;
+const CAN_EDGE: u32 = 8;
 
 fn byte_at(text: &str, index: usize) -> usize {
     text.char_indices()
@@ -41,6 +55,8 @@ pub struct Page {
     pub selected: u32,
     pub size: u32,
     pub words: Vec<String>,
+    pub actions: [u32; 5],
+    pub chinese: bool,
     pub token: u64,
 }
 // The only change to native order is moving one existing row to the front.
@@ -53,7 +69,7 @@ fn preferred(s: &Snapshot, correct: bool) -> usize {
         || !s.conversion.is_empty()
         || s.local_mode != LocalInputMode::None
         || s.caret_position != s.editing_text.len()
-        || first.fixed_position > 0
+        || s.candidates.iter().any(|c| c.fixed_position > 0)
     {
         return 0;
     }
@@ -125,18 +141,20 @@ struct Active {
     view: Snapshot,
     revision: u64,
     lead: usize,
+    chinese: bool,
     // Keep the user's other characters intact if the decoder recalculates neighbors.
     edited: Option<String>,
 }
 
 impl Active {
     fn new(opt: Options, rt: &Runtime) -> Result<Self> {
-        let engine = Engine::new(opt.native(rt.paths(opt.learning)?))
+        let engine = Engine::new(opt.native(rt.paths(opt.personal)?))
             .map_err(|e| e.code().value() as i32)?;
         Ok(Self {
             view: engine.display_snapshot(),
             revision: engine.candidate_revision(),
             engine,
+            chinese: opt.chinese,
             opt,
             lead: 0,
             edited: None,
@@ -176,6 +194,32 @@ impl Active {
                 .join(" ");
         }
         row.word.as_str().to_owned()
+    }
+    fn actions(&self, index: usize) -> u32 {
+        if !self.view.conversion.is_empty() || self.view.local_mode != LocalInputMode::None {
+            return 0;
+        }
+        let row = &self.view.candidates[index];
+        let english = row.source == Source::EnglishDictionary;
+        let mut flags = 0;
+        if self.opt.personal && (row.source.is_dictionary() || english) {
+            flags |= CAN_PIN;
+            if english
+                || (row.word.as_str().chars().count() > 1 && !row.canonical_pinyin.is_empty())
+            {
+                flags |= CAN_REMOVE;
+            }
+            if row.fixed_position > 0 {
+                flags |= FIXED;
+            }
+        }
+        if !CandidateEdge::FirstHan
+            .character(row.word.as_str())
+            .is_empty()
+        {
+            flags |= CAN_EDGE;
+        }
+        flags
     }
     fn pick(&mut self, index: usize, finish: bool) -> Result<KeyResult> {
         let row = self.view.candidates.get(index).ok_or(STALE)?;
@@ -232,6 +276,37 @@ impl Active {
         let converting = !self.view.conversion.is_empty();
         let count = self.view.candidates.len();
         let selected = self.native(visible);
+        match key {
+            PIN => return Ok(self.engine.pin(selected)),
+            REMOVE => return Ok(self.engine.remove(selected)),
+            UNFIX => return Ok(self.engine.clear_position(selected)),
+            FIX_1..=FIX_5 => {
+                return Ok(self.engine.fix_position(selected, (key - FIX_1 + 1) as i32));
+            }
+            FIRST | LAST => {
+                return Ok(self.engine.select_edge(
+                    selected,
+                    if key == FIRST {
+                        CandidateEdge::FirstHan
+                    } else {
+                        CandidateEdge::LastHan
+                    },
+                ));
+            }
+            FINISH if converting => return Ok(self.commit_edit()),
+            FINISH if count > 0 => return self.pick(selected, true),
+            FINISH => return Ok(self.engine.command(Command::CommitRawWithoutLearning)),
+            QUICK if !active => return Ok(self.engine.character(b'K', true)),
+            PUNCT => {
+                self.chinese = !self.chinese;
+                self.engine.set_chinese_punctuation_enabled(self.chinese);
+                self.engine
+                    .set_punctuation_lock(if self.chinese { 1 } else { 2 })
+                    .map_err(|_| 2)?;
+                return Ok(KeyResult::handled());
+            }
+            _ => {}
+        }
         let ch = u8::try_from(key).unwrap_or(0);
         let literal = self.view.spelling_symbols.as_bytes().contains(&ch)
             || (ch == b'\'' && self.engine.takes_local_separator());
@@ -302,8 +377,11 @@ impl Active {
         p.size = self.opt.count;
         p.raw.clone_from(&v.editing_text);
         p.words.clear();
+        p.chinese = self.chinese;
+        p.actions.fill(0);
         let start = p.offset as usize;
         for i in start..v.candidates.len().min(start + p.size as usize) {
+            p.actions[i - start] = self.actions(self.native(i));
             p.words.push(self.label(self.native(i)));
         }
         if !v.conversion.is_empty() {
@@ -372,7 +450,18 @@ impl Session {
         }
     }
     pub fn key(&mut self, key: u32, shift: bool, token: u64, row: u32) -> Result<(KeyResult, u32)> {
-        if key == PICK && (token != self.page.token || row as usize >= self.page.words.len()) {
+        let pointed = matches!(key, PICK..=LAST);
+        if pointed && (token != self.page.token || row as usize >= self.page.words.len()) {
+            return Err(STALE);
+        }
+        let needed = match key {
+            PIN | FIX_1..=FIX_5 => CAN_PIN,
+            REMOVE => CAN_REMOVE,
+            UNFIX => FIXED,
+            FIRST | LAST => CAN_EDGE,
+            _ => 0,
+        };
+        if needed != 0 && self.page.actions[row as usize] & needed == 0 {
             return Err(STALE);
         }
         let mut fallback = false;
@@ -381,10 +470,11 @@ impl Session {
             if self.active.as_ref().is_none_or(|a| a.opt != opt) {
                 self.active = Some(match Active::new(opt.clone(), &self.rt) {
                     Ok(engine) => engine,
-                    Err(_) if opt.learning => {
+                    Err(_) if opt.personal => {
                         fallback = true;
                         Active::new(
                             Options {
+                                personal: false,
                                 learning: false,
                                 context: false,
                                 ..opt
@@ -402,11 +492,7 @@ impl Session {
             return Err(STALE);
         }
         let len = p.words.len() as u32;
-        let key = match key {
-            45 if len > 0 && !a.view.spelling_symbols.contains('-') => PREV,
-            61 if len > 0 && !a.view.spelling_symbols.contains('=') => NEXT,
-            other => other,
-        };
+
         let mut result = KeyResult::handled();
         if len > 0 && matches!(key, UP | DOWN) {
             p.selected = (p.selected + if key == UP { len - 1 } else { 1 }) % len;
@@ -422,11 +508,13 @@ impl Session {
             }
             p.selected = 0;
         } else {
-            let visible = p.offset + if key == PICK { row } else { p.selected };
+            let visible = p.offset + if pointed { row } else { p.selected };
             result = a.dispatch(key, shift, visible as usize, p.offset as usize)?;
             a.refresh();
-            p.offset = 0;
-            p.selected = 0;
+            if key != PUNCT {
+                p.offset = 0;
+                p.selected = 0;
+            }
         }
         a.render(p);
         let code = result

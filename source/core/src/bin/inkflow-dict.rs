@@ -1,0 +1,102 @@
+//! Explicit personal dictionary operations only. JSON travels over stdin, never argv.
+use inkflow_core::config::Runtime;
+use msime_engine::{
+    PersonalDictionaryEntry as Entry, PersonalDictionaryKind as Kind, edit_personal_dictionary,
+    personal_dictionary_entries, validate_personal_dictionary_entry,
+};
+use serde_json::{Value, json};
+use std::{
+    io::{self, Read},
+    path::PathBuf,
+};
+
+fn entry(v: &Value) -> Result<Option<Entry>, String> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let kind = match v["kind"].as_str() {
+        Some("pinyin") => Kind::Pinyin,
+        Some("english") => Kind::English,
+        Some("quick") => Kind::QuickPhrase,
+        _ => return Err("不支持的词条类型".into()),
+    };
+    Ok(Some(Entry {
+        kind,
+        key: v["key"].as_str().unwrap_or_default().to_owned(),
+        value: v["value"].as_str().unwrap_or_default().to_owned(),
+        weight: v["weight"].as_i64().unwrap_or(Entry::DEFAULT_WEIGHT),
+    }))
+}
+
+fn run() -> Result<Value, String> {
+    let mut args = std::env::args_os().skip(1).map(PathBuf::from);
+    let resources = args.next().ok_or("缺少词库资源")?;
+    let profile = args
+        .next()
+        .filter(|p| p.is_absolute())
+        .ok_or("个人词库路径无效")?;
+    let req: Value = serde_json::from_reader(io::stdin().lock().take(8 * 1024 * 1024))
+        .map_err(|_| "词库请求格式错误")?;
+    let rt = Runtime::personal_only(resources, profile);
+    let paths = rt
+        .paths(true)
+        .map_err(|_| "无法打开个人词库，请检查数据目录")?;
+    let err = |e: msime_engine::EngineError| e.to_string();
+    match req["action"].as_str() {
+        Some("list") => {
+            let mut rows = Vec::new();
+            loop {
+                let page =
+                    personal_dictionary_entries(paths, rows.len(), 100, false).map_err(err)?;
+                if page.entries.is_empty() {
+                    break;
+                }
+                for v in page.entries {
+                    rows.push(json!({"kind":v.kind.journal_name(),"key":v.key,"value":v.value,"weight":v.weight}));
+                }
+                if !page.has_more {
+                    break;
+                }
+            }
+            Ok(Value::Array(rows))
+        }
+        Some("import") => {
+            // One process and one prepared runtime. MSIME still validates and
+            // journals every change, and an invalid row cannot overwrite a word.
+            let rows = req["rows"]
+                .as_array()
+                .filter(|rows| rows.len() <= 1000)
+                .ok_or("词条过多")?;
+            let mut count = 0;
+            for row in rows {
+                let Ok(Some(mut new)) = entry(row) else {
+                    continue;
+                };
+                new.weight = new.weight.min(100_000_000);
+                if edit_personal_dictionary(paths, None, Some(&new), "").is_ok() {
+                    count += 1;
+                }
+            }
+            Ok(json!(count))
+        }
+        Some("edit") => {
+            let old = entry(&req["old"])?;
+            let new = entry(&req["new"])?;
+            if let Some(ref row) = new {
+                validate_personal_dictionary_entry(row).map_err(err)?;
+            }
+            edit_personal_dictionary(paths, old.as_ref(), new.as_ref(), "").map_err(err)?;
+            Ok(json!(true))
+        }
+        _ => Err("未知词库操作".into()),
+    }
+}
+fn main() {
+    match run() {
+        Ok(v) => println!("{v}"),
+        Err(message) => {
+            eprintln!("{message}");
+            std::process::exit(1)
+        }
+    }
+}

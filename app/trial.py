@@ -2,6 +2,7 @@
 
 import gi, subprocess
 import theme as skin
+import library as lib
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
@@ -58,7 +59,7 @@ box.append(row)
 row.append(label("IF", "mark"))
 titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True)
 titles.append(label("InkFlow", "name"))
-info = label("试试 woyonggithub、nihoa，或在拼音组句时按 F2 改字。", "info")
+info = label("试试 woyonggithub、nihoa，或右键管理候选词。", "info")
 titles.append(info)
 row.append(titles)
 button = css(
@@ -122,14 +123,17 @@ v = Gtk.TextView(
 paper.set_child(v)
 box.append(paper)
 keys = css(Gtk.Box(spacing=21), "keys")
+bindings = lib.keymap()
 for key, title in [
     ("空格", "确认"),
     ("1 – 5", "选词"),
     ("↑ ↓", "移动"),
-    ("−  =", "翻页"),
+    (bindings["next"].split(",")[0].replace("equal", "="), "下页"),
     ("Esc", "取消"),
-    ("F2", "改字"),
+    (bindings["edit"].split(",")[0], "改字"),
 ]:
+    if not key:
+        continue
     group = Gtk.Box(spacing=7)
     group.append(label(key, "key"))
     group.append(label(title, "info"))
@@ -157,7 +161,7 @@ def activate():
     if im("-n") != "inkflow":
         info.set_text("切换失败。请从 Fcitx5 菜单选择“InkFlow”。")
     else:
-        info.set_text("试试 woyonggithub、nihoa，或在拼音组句时按 F2 改字。")
+        info.set_text("试试 woyonggithub、nihoa，或右键管理候选词。")
     return False
 
 

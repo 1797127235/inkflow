@@ -1,5 +1,8 @@
-# InkFlow 0.6 源码与构建
+# InkFlow 0.7 源码与构建
 
+- ../app/center.py 是 GTK 4 设置中心。../app/shortcuts.conf 是按键默认值的唯一来源。library.py 将用户更改原子写入 keymap.conf 和 input.conf。plugin/shortcuts.h 调用 Fcitx5 Key 与 GlobalConfig 解析按键，优先保留全局绑定。系统文字输入、模式和候选操作由插件处理。
+- core/src/bin/inkflow-dict.rs 通过标准输入接收本地 JSON 请求，调用水杉的个人词典枚举、校验和编辑接口。新设置或词库更新会改变配置代次，下次组词重新建立原生会话。自动学习与访问个人库分开。预览无个人路径。
+- 系统候选的可用操作由 Rust 基于水杉快照决定，跟随当前页传给 Shell。右键菜单发回视图序号、行号和操作，插件校验调用者、当前焦点与视图，Rust 再校验页面令牌和操作权限，并将显示行映射回水杉行号。
 - ../app/studio.py 与 ../app/visual.py 实现 GTK 4 工作台。../app/scenes.py 和 ../app/composer.py 实现三种可编辑场景的光标定位与拼音预编辑，../app/gallery.py 负责实时候选对比。../app/library.py 管理草稿、版本、安装目录原子切换，../app/designer.py 提供模型请求及导入。../app/preview.py 在后台串行调用独立的水杉查询和 Rune 预览进程。
 - core/ 是可独立构建的 Rust 静态库。通过 Cargo 直接依赖 `msime-engine = 0.2.0`。平台提供资源与数据路径，每个输入上下文在同一事件线程持有一个水杉 `Session`。core/input.h 定义抽象键、带版本的选词操作和 UTF-8 预编辑范围。调用方须在下一次调用前复制输出。当前只有 Linux 平台适配器。
 - core/src/config.rs 分开基础与学习数据路径。无个人路径的预览始终关闭学习。组词起始读取设置，映射到 `SessionOptions`。水杉负责拼音、组句、混输、纠错、改句和学习。

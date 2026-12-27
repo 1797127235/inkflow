@@ -1,6 +1,6 @@
 """InkFlow workbench. Runs from a read-only bundle or a user installation."""
 
-import os, re, datetime, subprocess, time, threading, json
+import os, re, datetime, subprocess, time, threading
 import library as lib
 from visual import (
     Gtk,
@@ -17,7 +17,6 @@ from visual import (
     css,
     scroll,
     divider,
-    icon,
     circle,
 )
 from preview import Preview
@@ -635,6 +634,7 @@ class Studio:
         def change(k, v):
             self.opts[k] = v
             try:
+                self.opts = lib.settings() | {k: v}
                 lib.save_settings(self.opts)
             except Exception as ex:
                 self.notify(str(ex), True)
@@ -691,6 +691,7 @@ class Studio:
             )
             if key == "learning":
                 learn_switch = sw
+                sw.set_sensitive(self.opts["personal"] == "1")
             if key == "context":
                 sw.set_sensitive(learn_switch.get_active())
                 learn_switch.connect(
@@ -701,15 +702,20 @@ class Studio:
                 box(wide(col(label(name), label(desc, "fine", wrap=True), gap=4)), sw)
             )
         b.append(divider())
-        b.append(label("按键速查", "h"))
+        b.append(
+            btn(
+                "快捷键与个人词库",
+                lambda: subprocess.Popen(
+                    ["/usr/bin/python3", "-B", str(lib.HERE / "app/center.py")]
+                ),
+            )
+        )
+        b.append(label("基础操作", "h"))
         for left, right in [
             ("数字或空格", "选词"),
-            ("− / =", "候选翻页"),
-            ("F2", "系统整句改字"),
             ("← →", "改字时移动"),
             ("Enter", "确认改句"),
             ("Esc", "退回拼音或取消"),
-            ("F6", "系统切换内置主题"),
         ]:
             b.append(box(wide(label(left)), label(right, "minor")))
         b.append(

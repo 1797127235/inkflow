@@ -39,16 +39,22 @@ export default class InkFlowExtension extends Extension {
         this._on(this._panel,'button-press-event',(a,e)=>{
             const [ok,x,y]=a.transform_stage_point(...e.get_coords());
             this._down=ok?this._row(x,y):-1;
-            this._press=e.get_button()===1&&this._shown===this._latest&&this._usable()?this._shown:0;
+            this._closeMenu();
+            this._button=e.get_button();
+            this._press=[1,3].includes(this._button)&&this._shown===this._latest&&this._usable()?this._shown:0;
             return Clutter.EVENT_STOP;
         });
         this._on(this._panel,'button-release-event',(a,e)=>{
             const p=this._press;this._press=0;
-            if(p&&p===this._latest&&this._shown===p&&this._usable()&&e.get_button()===1){
+            if(p&&p===this._latest&&this._shown===p&&this._usable()&&e.get_button()===this._button){
                 const [ok,x,y]=a.transform_stage_point(...e.get_coords());
                 if(ok&&this._bands?.some(([l,t,r,b])=>l<=x&&x<r&&t<=y&&y<b)){
                     const down=this._down;
                     if(down>=0&&down===this._row(x,y)){
+                        if(this._button===3){
+                            this._manage(p,down,...e.get_coords());
+                            return Clutter.EVENT_STOP;
+                        }
                         debug('click '+p);
                         this._send('Pick',new GLib.Variant('(uddu)',[p,x,y,down]));
                     }
@@ -90,7 +96,54 @@ export default class InkFlowExtension extends Extension {
         for(const [o,i] of this._windowSignals)o.disconnect(i);
         this._windowSignals=[];this._win=null;
     }
+    _closeMenu(){
+        if(!this._menu)return;
+        Main.layoutManager.removeChrome(this._menu);
+        this._menu.destroy();
+        this._menu=null;
+    }
+    // Do not grab the keyboard or transfer focus to Shell. Reject old view IDs
+    // both here and at the plugin, then translate visible rows inside Rust.
+    _manage(view,row,x,y){
+        const flags=this._actions?.[row]??0;
+        if(!flags||!this._workArea)return;
+        const menu=new St.BoxLayout({name:'inkflow-menu',orientation:Clutter.Orientation.VERTICAL,
+            reactive:true,can_focus:false,style:'padding: 5px; border: 1px solid #adcfc2; border-radius: 12px; background-color: #fcfffd; spacing: 1px;'});
+        this._menu=menu;
+        const button=(text,action,danger=false)=>{
+            const b=new St.Button({label:text,can_focus:false,reactive:true,track_hover:true});
+            const color= danger?'#a63227':'#17483e';
+            const paint=()=>b.set_style('font-size: 14px; padding: 7px 10px; border-radius: 7px; color: '+color+'; background-color: '+(b.hover?'#e0f2ea':'transparent')+';');
+            b.connect('notify::hover',paint);paint();
+            b.connect('clicked',()=>{
+                if(danger && b.label===text){b.label='再次点击确认移除';return;}
+                this._closeMenu();
+                if(action && this._shown===view && this._latest===view && this._usable())
+                    this._send('Manage',new GLib.Variant('(uuu)',[view,row,action]));
+            });
+            menu.add_child(b);
+        };
+        // Operation codes from core/input.h. Fixed slots use 274..278.
+        if(flags&1){
+            button('置顶候选',271);
+            if(flags&4)button('取消固定',273);
+            else button('固定在第 '+(row+1)+' 位',274+row);
+        }
+        if(flags&8){button('只取首字',279);button('只取末字',280);}
+        if(flags&2)button('移除候选',272,true);
+        button('关闭',0);
+        Main.layoutManager.addChrome(menu,{affectsStruts:false,trackFullscreen:false});
+        const width=178;
+        menu.set_width(width);
+        const height=menu.get_preferred_height(width)[1];
+        const area=this._workArea;
+        const above=this._panel.y-height-5;
+        const below=this._panel.y+this._height+5;
+        menu.set_position(Math.round(Math.max(area.x,Math.min(x-20,area.x+area.width-width))),
+            Math.round(below+height<=area.y+area.height?below:Math.max(area.y,above)));
+    }
     _hide(){
+        this._closeMenu();
         this._serial++;this._latest=this._shown=this._press=0;
         this._unhookWindow();
         this._anchor=null;this._bands=null;this._body=null;
@@ -133,6 +186,7 @@ export default class InkFlowExtension extends Extension {
             x:Math.round(r.x),y:Math.round(r.y),width:1,height:Math.max(1,Math.round(r.height))}));
         guard(monitor>=0,'no display');
         const box=Main.layoutManager.getWorkAreaForMonitor(monitor);
+        this._workArea=box;
         const p=place(r,box,{width,height:this._height},3);
         guard(p,'no room');
         if(this._center)p.x=Math.max(box.x,Math.min(r.x-Math.round(width/2),box.x+box.width-width));
@@ -167,7 +221,7 @@ export default class InkFlowExtension extends Extension {
             const [seq,slot,width,body,...anchor]=a;
             guard(m==='Present'&&!this._pending&&slot<3&&width>0&&width<=1152&&body.length<31000,'bad frame');
             this._window();this._anchor=anchor;
-            const {bands,h:H,center}=JSON.parse(body);
+            const {bands,h:H,center,actions}=JSON.parse(body);
             guard(Number.isInteger(H)&&H>=32&&H<=384&&typeof center==='boolean','size');
             guard(Array.isArray(bands)&&bands.length<=1200&&bands.length,'bands');
             const boxes=bands.map(([l,t,r,b,id])=>{
@@ -178,7 +232,7 @@ export default class InkFlowExtension extends Extension {
             const bytes=width*H*4;
             // Animation may move a tile between press and release. A changed
             // view invalidates the click; moving within the same row is fine.
-            if(seq!==this._shown)this._press=0;
+            if(seq!==this._shown){this._press=0;this._closeMenu();}
             this._latest=seq;this._pending=seq;
             this._input.seek(slotSize*slot,GLib.SeekType.SET,null);
             this._input.read_bytes_async(bytes+4,GLib.PRIORITY_DEFAULT,this._cancel,(stream,res)=>{
@@ -197,7 +251,7 @@ export default class InkFlowExtension extends Extension {
                     this._panel.boxes=boxes;this._bands=bands;
                     if(trace)this._panel.testFrame={seq,bands};
                     this._panel.show();this._panel.queue_redraw();
-                    this._shown=seq;this._width=width;
+                    this._actions=actions;this._shown=seq;this._width=width;
                     debug('shown '+seq+' '+width+' at '+this._panel.x+','+this._panel.y);
                     done();
                 }catch(e){if(this._pool===pool)this._hide();error(e);}

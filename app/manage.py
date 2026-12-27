@@ -271,8 +271,8 @@ def main():
                 + f"""[Desktop Entry]
 Type=Application
 Name=InkFlow
-GenericName=主题工作台
-Comment=试打拼音、修改候选窗和设计 TSX 主题
+GenericName=输入法设置
+Comment=管理拼音输入、快捷键、词库与外观
 Exec=/bin/bash "{escaped}/start.sh"
 Icon={base}/app/assets/inkflow.svg
 Terminal=false
@@ -290,7 +290,7 @@ Keywords=InkFlow;Pinyin;水杉;拼音;输入法;
                 + f"""[Addon]
 Name=InkFlow
 Category=InputMethod
-Version=0.6.0
+Version=0.7.0
 Library={base}/lib/libinkflow
 Type=SharedLibrary
 OnDemand=True
@@ -299,6 +299,10 @@ Configurable=False
 [Addon/Dependencies]
 0=core:5.1.19
 1=dbus
+
+[Addon/OptionalDependencies]
+0=chttrans
+1=fullwidth
 """,
             )
             atomic(

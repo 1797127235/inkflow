@@ -24,6 +24,8 @@ pub struct Frame {
     raw: *const c_char,
     display: *const c_char,
     words: [*const c_char; 5],
+    actions: [u32; 5],
+    chinese: u32,
 }
 pub struct Handle {
     session: Session,
@@ -131,6 +133,8 @@ pub unsafe extern "C" fn ink_key(
                 raw: save(1, &p.raw),
                 display: save(2, &p.display),
                 words,
+                actions: p.actions,
+                chinese: p.chinese as u32,
             }
         };
         0

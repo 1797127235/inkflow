@@ -6,6 +6,7 @@ mkdir -p build
 case "${1:-both}" in
   plugin|both)
     cargo +1.99.1 build --manifest-path core/Cargo.toml --target-dir "$PWD/target-core" --release --locked
+    strip -o build/inkflow-dict target-core/release/inkflow-dict; chmod 755 build/inkflow-dict
     core=("$PWD/target-core/release/libinkflow_core.a" -Wl,--exclude-libs,ALL,--gc-sections -s -lpthread -ldl -lm)
     c++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -fvisibility=hidden -Wl,-z,defs \
       -I"$inc/Core" -I"$inc/Config" -I"$inc/Utils" -I"$inc/Module" plugin/inkflow.cpp \

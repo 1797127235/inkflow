@@ -11,7 +11,7 @@ HOME = BASE.parent / "inkflow-studio"
 CACHE = (
     Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "inkflow-studio"
 )
-IDENT = "InkFlow 0.6"
+IDENT = "InkFlow 0.7"
 DAILY = theme.stock
 EXTRAS = theme.extras
 STOCK = DAILY + EXTRAS
@@ -26,6 +26,7 @@ DEFAULTS = dict(
     correct="1",
     mixed="1",
     learning="0",
+    personal="1",
     context="0",
 )
 HEX = re.compile(r"#[a-fA-F0-9]{6}(?![0-9a-fA-F])")
@@ -76,12 +77,44 @@ def settings():
     return result
 
 
+def default_keys():
+    return dict(
+        line.split("=", 1)
+        for line in (HERE / "app/shortcuts.conf").read_text().splitlines()
+        if line
+    )
+
+
+def keymap():
+    keys = default_keys()
+    saved = load(HOME / "keymap.json", {})
+    if isinstance(saved, dict):
+        for name, value in saved.items():
+            if (
+                name in keys
+                and isinstance(value, str)
+                and re.fullmatch(r"[A-Za-z0-9_+,]{0,96}", value)
+            ):
+                keys[name] = value
+    return keys
+
+
+def save_keys(values):
+    put(HOME / "keymap.json", dump(values))
+    if installed():
+        put(BASE / "keymap.conf", "".join(f"{k}={values[k]}\n" for k in default_keys()))
+
+
 def save_settings(values):
+    if values["personal"] == "0":
+        values["learning"] = "0"
+    if values["learning"] == "0":
+        values["context"] = "0"
     put(HOME / "settings.json", dump(values))
     content = "".join(f"{k}={values[k]}\n" for k in DEFAULTS)
     put(CACHE / "input.conf", content)
     if installed():
-        put(BASE / "input.conf", content)
+        put(BASE / "input.conf", content + f"generation={time.time_ns()}\n")
 
 
 def read_theme(path):
@@ -238,8 +271,8 @@ def save(key, files, clone=False):
 
 def restore_install():
     # Bring the user's last explicitly saved choice over, never their draft.
-    if (HOME / "settings.json").exists():
-        save_settings(settings())
+    save_settings(settings())
+    save_keys(keymap())
     key = load(HOME / "selection.json")
     if key in items():
         if custom(key):

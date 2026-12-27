@@ -31,6 +31,11 @@
 #include <sstream>
 #include <vector>
 #include "../core/input.h"
+#include "shortcuts.h"
+#include <fcitx/action.h>
+#include <fcitx/statusarea.h>
+#include <fcitx/userinterfacemanager.h>
+#include <array>
 using namespace fcitx;
 using std::string;
 namespace {
@@ -55,10 +60,16 @@ struct State final : InputContextProperty {
     uint32_t view = 0, offset = 0, selected = 0, count = 5, caret = 0, focusEnd = 0;
     string raw, shown;
     std::vector<string> rows;
-    bool custom = false, standard = false;
+    bool custom = false, standard = false, english = false, chinese = true;
+    std::array<uint32_t, 5> actions{};
+    KeySym tap = FcitxKey_None;
+    uint64_t tapTime = 0, confirmUntil = 0;
+    uint32_t confirmView = 0;
     ~State() override { ink_session_free(core); }
     void update(const InkFrame &frame) {
         token = frame.token;
+        chinese = frame.chinese;
+        std::copy_n(frame.actions, 5, actions.begin());
         raw = frame.raw;
         shown = frame.display;
         caret = frame.caret;
@@ -71,6 +82,8 @@ struct State final : InputContextProperty {
             rows.emplace_back(frame.words[i]);
     }
     void clear() {
+        tap = FcitxKey_None;
+        confirmView = 0;
         ink_clear(core);
         rows.clear();
         raw.clear();
@@ -96,6 +109,7 @@ bool secret(InputContext *ic) {
 }
 class Engine final : public InputMethodEngine {
     Instance *inst;
+    Shortcuts shortcuts;
     string base = basePath();
     std::unique_ptr<InkRuntime, decltype(&ink_runtime_free)> runtime{
         ink_runtime_new((base + "/resources").c_str(), base.c_str(), (base + "-user").c_str()),
@@ -378,6 +392,17 @@ class Engine final : public InputMethodEngine {
             return;
         }
         auto m = bus->createMethodCall(shell.c_str(), path, iface, "Present");
+        // Only native candidate capabilities travel to Shell, never dictionary data.
+        auto brace = boxes.find('{');
+        if (brace == string::npos) {
+            fallback();
+            return;
+        }
+        string mask = "\"actions\":[";
+        for (auto value : state(ic)->actions)
+            mask += std::to_string(value) + ",";
+        mask.back() = ']';
+        boxes.insert(brace + 1, mask + ",");
         m << seq << slot << w << boxes;
         anchor(m, ic);
         uploading = seq;
@@ -499,6 +524,9 @@ class Engine final : public InputMethodEngine {
             FCITX_WARN() << "InkFlow personal profile unavailable, using default dictionary";
         else if (frame.diagnostic)
             FCITX_WARN() << "InkFlow engine diagnostic " << frame.diagnostic;
+        if (key >= INK_PIN && key <= INK_LAST && (!frame.handled || frame.diagnostic)) {
+            FCITX_WARN() << "InkFlow candidate operation unavailable or not persisted";
+        }
         const string commit(frame.commit);
         s->update(frame);
         auto ref = ic->watch();
@@ -521,31 +549,117 @@ class Engine final : public InputMethodEngine {
             return false;
         return dispatch(ic, INK_PICK, false, i);
     }
-    bool handle(InputContext *ic, Key key) {
+    void toggle(InputContext *ic) {
+        auto *s = state(ic);
+        auto ref = ic->watch();
+        const bool english = !s->english;
+        if (!s->raw.empty()) {
+            if (shortcuts.pending == "finish") {
+                if (!dispatch(ic, INK_FINISH))
+                    return;
+            } else {
+                auto text = s->raw;
+                cancel(ic);
+                if (ref.get() && valid(ic) && shortcuts.pending != "cancel")
+                    ic->commitString(text);
+            }
+        }
+        if (!ref.get() || !valid(ic))
+            return;
+        state(ic)->english = english;
+        ink_clear(state(ic)->core);
+        inst->showCustomInputMethodInformation(ic, english ? "InkFlow · EN" : "InkFlow · 中");
+        logTest(english ? "English passthrough" : "Chinese");
+    }
+    bool manage(InputContext *ic, uint32_t action, uint32_t row) {
+        auto *s = state(ic);
+        if (row >= s->rows.size() || action < INK_PIN || action > INK_LAST)
+            return false;
+        uint32_t need = action == INK_REMOVE  ? INK_CAN_REMOVE
+                        : action == INK_UNFIX ? INK_FIXED
+                        : action >= INK_FIRST ? INK_CAN_EDGE
+                                              : INK_CAN_PIN;
+        if (!(s->actions[row] & need))
+            return false;
+        logTest("candidate action " + std::to_string(action));
+        return dispatch(ic, action, false, row);
+    }
+    bool handle(InputContext *ic, Key key, Key raw) {
         if (!valid(ic) || key.isModifier())
             return false;
+        auto *s = state(ic);
         auto mods = key.states();
         auto k = key.sym();
         const bool shift = mods.test(KeyState::Shift);
-        if (mods.test(KeyState::Alt) || mods.test(KeyState::Super))
+        const bool composing = !s->raw.empty();
+        if (!composing && raw.states().test(KeyState::CapsLock) &&
+            !raw.states().test(KeyState::Shift) && key.sym() >= FcitxKey_A &&
+            key.sym() <= FcitxKey_Z)
             return false;
-        const bool composing = !state(ic)->raw.empty();
-        if (mods.test(KeyState::Ctrl)) {
-            if (composing && !shift && (k == FcitxKey_Left || k == FcitxKey_Right))
-                return dispatch(ic, k == FcitxKey_Left ? INK_EDIT_LEFT : INK_EDIT_RIGHT);
-            return false;
+        const auto op = shortcuts.lookup(key, inst->globalConfig());
+        if (op == "switch") {
+            toggle(ic);
+            return true;
         }
+        if (s->english)
+            return false;
+        if (op == "punct") {
+            if (dispatch(ic, INK_PUNCT) && !composing)
+                inst->showCustomInputMethodInformation(ic, s->chinese ? "中文标点" : "英文标点");
+            return true;
+        }
+        if (op == "width" || op == "traditional") {
+            auto *action =
+                inst->userInterfaceManager().lookupAction(op == "width" ? "fullwidth" : "chttrans");
+            if (!action)
+                return false;
+            action->activate(ic);
+            return true;
+        }
+        if (op == "quick" && !composing)
+            return dispatch(ic, INK_QUICK);
+        if (composing) {
+            if (op == "theme" && workerReady)
+                return writeWorker("N");
+            if (op == "edit")
+                return dispatch(ic, INK_EDIT_LEFT);
+            if (op == "edit_right")
+                return dispatch(ic, INK_EDIT_RIGHT);
+            if (!s->rows.empty()) {
+                if (op == "prev" || op == "next")
+                    return dispatch(ic, op == "prev" ? INK_PREV : INK_NEXT);
+                if (op == "remove") {
+                    auto currentTime = now(CLOCK_MONOTONIC);
+                    if (!(s->actions[s->selected] & INK_CAN_REMOVE))
+                        return true;
+                    if (s->confirmView != s->view || currentTime > s->confirmUntil) {
+                        s->confirmView = s->view;
+                        s->confirmUntil = currentTime + 2500000;
+                        auto &panel = ic->inputPanel();
+                        panel.setAuxUp(Text("再次按删除快捷键移除该词"));
+                        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+                        return true;
+                    }
+                    s->confirmView = 0;
+                    return manage(ic, INK_REMOVE, s->selected);
+                }
+                if (op == "pin" || op == "fix" || op == "unfix" || op == "first" || op == "last") {
+                    auto action = op == "pin"     ? uint32_t(INK_PIN)
+                                  : op == "fix"   ? INK_FIX_1 + s->selected
+                                  : op == "unfix" ? uint32_t(INK_UNFIX)
+                                  : op == "first" ? uint32_t(INK_FIRST)
+                                                  : uint32_t(INK_LAST);
+                    manage(ic, action, s->selected);
+                    return true;
+                }
+            }
+        }
+        if (mods.test(KeyState::Ctrl) || mods.test(KeyState::Alt) || mods.test(KeyState::Super))
+            return false;
         if (!bound)
             bind();
-        if (composing && k == FcitxKey_F6 && workerReady && !shift)
-            return writeWorker("N");
         uint32_t code = Key::keySymToUnicode(k);
         switch (k) {
-        case FcitxKey_F2:
-            if (!composing)
-                return false;
-            code = INK_EDIT_LEFT;
-            break;
         case FcitxKey_Left:
             code = INK_LEFT;
             break;
@@ -577,17 +691,13 @@ class Engine final : public InputMethodEngine {
         case FcitxKey_Down:
             code = INK_DOWN;
             break;
-        case FcitxKey_Page_Up:
-            code = INK_PREV;
-            break;
-        case FcitxKey_Page_Down:
-            code = INK_NEXT;
-            break;
         default:
             if (code < 32 || code > 126)
                 return false;
         }
         if (!composing && (code >= 256 || code == 32 || (code >= '0' && code <= '9')))
+            return false;
+        if (!composing && code >= 'A' && code <= 'Z')
             return false;
         return dispatch(ic, code, shift);
     }
@@ -601,6 +711,12 @@ class Engine final : public InputMethodEngine {
                                                       return true;
                                                   });
         deadline->setEnabled(false);
+        watches.push_back(inst->watchEvent(
+            EventType::InputContextKeyEvent, EventWatcherPhase::PreInputMethod, [this](Event &ev) {
+                auto &key = static_cast<KeyEvent &>(ev);
+                if (!key.isRelease() && key.inputContext() == active.get())
+                    state(key.inputContext())->tap = FcitxKey_None;
+            }));
         auto *dbusAddon = inst->addonManager().addon("dbus", true);
         if (!dbusAddon)
             return;
@@ -620,6 +736,12 @@ class Engine final : public InputMethodEngine {
                     writeWorker("C\t" + std::to_string(id) + "\t" + std::to_string(x) + "\t" +
                                 std::to_string(y) + "\t" + std::to_string(row));
                 }
+            } else if (m.member() == "Manage" && m.signature() == "uuu") {
+                uint32_t id, row, op;
+                m >> id >> row >> op;
+                auto *ic = active.get();
+                if (id && id == current && valid(ic) && state(ic)->view == id && state(ic)->custom)
+                    manage(ic, op, row);
             } else if (m.member() == "Disconnected") {
                 fallback();
                 bound = false;
@@ -697,6 +819,11 @@ class Engine final : public InputMethodEngine {
         active = ic->watch();
         start();
         bind();
+        for (const auto *name : {"chttrans", "fullwidth"}) {
+            inst->addonManager().addon(name, true);
+            if (auto *action = inst->userInterfaceManager().lookupAction(name))
+                ic->statusArea().addAction(StatusGroup::InputMethod, action);
+        }
         logTest("activated " + string(ic->frontendName()));
     }
     void deactivate(const InputMethodEntry &, InputContextEvent &e) override {
@@ -709,14 +836,35 @@ class Engine final : public InputMethodEngine {
         cancel(e.inputContext());
     }
     void keyEvent(const InputMethodEntry &, KeyEvent &e) override {
-        if (e.isRelease())
-            return;
         auto *ic = e.inputContext();
         if (!active.get() && ic->hasFocus())
             active = ic->watch();
+        if (!valid(ic))
+            return;
+        auto *s = state(ic);
+        auto key = e.key();
+        if (e.isRelease()) {
+            if (s->tap != FcitxKey_None && s->tap == key.sym()) {
+                s->tap = FcitxKey_None;
+                if (inst->globalConfig().checkModifierOnlyKeyTimeout(s->tapTime)) {
+                    toggle(ic);
+                    e.filterAndAccept();
+                }
+            }
+            return;
+        }
+        shortcuts.reload(base);
+        s->tap = FcitxKey_None;
+        if (key.isModifier()) {
+            if (shortcuts.lookup(key, inst->globalConfig()) == "switch") {
+                s->tap = key.sym();
+                s->tapTime = now(CLOCK_MONOTONIC);
+            }
+            return;
+        }
         if (trace)
             testKeyTime = now(CLOCK_MONOTONIC);
-        if (handle(ic, e.key()))
+        if (handle(ic, e.key(), e.rawKey()))
             e.filterAndAccept();
     }
 };

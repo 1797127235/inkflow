@@ -141,6 +141,34 @@ int main(int argc, char **argv) {
         broken.type("ihao");
         broken.commit(' ', "你好");
     }
+    // Manual edits use the personal profile even with automatic learning off.
+    std::ofstream(settings) << "personal=1\nlearning=0\n";
+    {
+        const auto profile = fs::path(argv[2]) / "manual";
+        Replay r(argv[1], argv[2], profile.c_str());
+        auto &f = r.frame;
+        r.type("xihu");
+        assert(f.count >= 2 && (f.actions[1] & INK_CAN_PIN));
+        auto previous = f.token;
+        r.key(INK_FIX_2, 1);
+        assert(!*f.commit && f.words[1] == "洗护"sv && (f.actions[1] & INK_FIXED));
+        assert(ink_key(r.session, INK_REMOVE, 0, previous, 1, &f) == 5);
+        r.key(INK_UNFIX, 1);
+        assert(!(f.actions[1] & INK_FIXED));
+        r.key(INK_PIN, 1);
+        r.first("洗护");
+        r.commit(INK_LAST, "护");
+        r.type("xihu");
+        r.first("洗护");
+        r.key(INK_REMOVE, 0);
+        assert(!*f.commit && f.count && f.words[0] != "洗护"sv);
+        ink_clear(r.session);
+        r.type("ni");
+        assert(!(f.actions[0] & INK_CAN_REMOVE));
+        r.key(INK_PUNCT);
+        assert(!f.chinese && f.raw == "ni"sv);
+        r.commit(INK_FINISH, "你");
+    }
     ink_shutdown();
     std::cout << "Input core replay OK\n";
 }

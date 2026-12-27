@@ -20,6 +20,7 @@ const xml=`<node><interface name="${iface}">
 <method name="Bind">${input('h')}</method>
 <method name="Present">${input('uuusiiiidbs')}</method>
 <method name="Move">${input('uiiiidbs')}</method>
+<method name="Commit">${input('u')}</method>
 <method name="Hide"/><method name="Release"/></interface></node>`;
 const Surface=GObject.registerClass(class InkFlowCandidateSurface extends Clutter.Actor {
     vfunc_pick(pc) {
@@ -221,7 +222,33 @@ export default class InkFlowExtension extends Extension {
         menu.set_position(Math.round(Math.max(area.x,Math.min(x-20,area.x+area.width-width))),
             Math.round(below+height<=area.y+area.height?below:Math.max(area.y,above)));
     }
+    // Only cached decoration survives the commit. No text, menu, pager or hit boxes.
+    _finish(){
+        const frames=this._commit&&this._commit===this._shown&&this._shown===this._latest&&
+            this._usable()&&this._finishFrames;
+        const win=this._win,x=this._panel.x+this._width-74,y=this._panel.y;
+        this._hide();
+        if(!frames?.length)return;
+        const panel=this._panel;
+        panel.set_position(x,y);
+        panel.set_size(64,64);
+        panel.set_content(frames[0]);
+        panel.show();
+        const start=GLib.get_monotonic_time();
+        this._finishTimer=GLib.timeout_add(GLib.PRIORITY_DEFAULT,65,()=>{
+            const i=Math.floor((GLib.get_monotonic_time()-start)/65000);
+            if(i>=frames.length||global.display.focus_window!==win||!win.has_focus()||global.stage.key_focus){
+                this._finishTimer=0;
+                this._hide();
+                return GLib.SOURCE_REMOVE;
+            }
+            panel.set_content(frames[i]);
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
     _hide(){
+        if(this._finishTimer){GLib.Source.remove(this._finishTimer);this._finishTimer=0;}
+        this._commit=0;this._finishFrames=null;
         this._closeMenu();
         this._pager.hide();
         this._paging=this._wheelTime=this._pagePress=0;
@@ -318,7 +345,8 @@ export default class InkFlowExtension extends Extension {
                 this._cancel=new Gio.Cancellable();this._pool={};debug('bind');done();return;
             }
             if(m==='Release'){this._reset();done();return;}
-            if(m==='Hide'){this._hide();done();return;}
+            if(m==='Commit'){this._commit=a[0];done();return;}
+            if(m==='Hide'){this._finish();done();return;}
             guard(this._pool,'no pool');
             if(m==='Move'){
                 if(a[0]===this._latest&&this._usable()){
@@ -329,8 +357,9 @@ export default class InkFlowExtension extends Extension {
             }
             const [seq,slot,width,body,...anchor]=a;
             guard(m==='Present'&&!this._pending&&slot<3&&width>0&&width<=1152&&body.length<31000,'bad frame');
+            if(this._finishTimer)this._hide();
             this._window();this._anchor=anchor;
-            const {bands,h:H,center,actions,paging=0}=JSON.parse(body);
+            const {bands,h:H,center,actions,paging=0,finish}=JSON.parse(body);
             guard(Number.isInteger(paging)&&paging>=0&&paging<=3,'paging');
             guard(Number.isInteger(H)&&H>=32&&H<=384&&typeof center==='boolean','size');
             guard(Array.isArray(bands)&&bands.length<=1200&&bands.length,'bands');
@@ -339,22 +368,39 @@ export default class InkFlowExtension extends Extension {
                 return Clutter.ActorBox.new(l,t,r,b);
             });
             const epoch=this._serial,pool=this._pool;
-            const bytes=width*H*4;
+            const bytes=width*H*4,frameBytes=64*64*4;
+            let extra=0;
+            if(finish){
+                guard(Array.isArray(finish)&&finish.length===2&&finish.every(Number.isSafeInteger)&&
+                    finish[0]>=0&&finish[1]>=1&&finish[1]<=8&&bytes+4+finish[1]*frameBytes<=slotSize,'finish');
+                if(pool.generation!==finish[0]||pool.frames?.length!==finish[1])extra=finish[1]*frameBytes;
+            }
             // Animation may move a tile between press and release. A changed
             // view invalidates the click; moving within the same row is fine.
             if(seq!==this._shown){this._press=0;this._closeMenu();}
             this._latest=seq;this._pending=seq;
             this._input.seek(slotSize*slot,GLib.SeekType.SET,null);
-            this._input.read_bytes_async(bytes+4,GLib.PRIORITY_DEFAULT,this._cancel,(stream,res)=>{
+            this._input.read_bytes_async(bytes+4+extra,GLib.PRIORITY_DEFAULT,this._cancel,(stream,res)=>{
                 try{
                     const data=stream.read_bytes_finish(res);
                     if(pool!==this._pool||epoch!==this._serial||!this._alive){done();return;}
-                    guard(this._usable()&&data.get_size()===bytes+4,'short read');
+                    guard(this._usable()&&data.get_size()===bytes+4+extra,'short read');
                     const marker=GLib.Bytes.new_from_bytes(data,bytes,4).get_data();
                     guard(seq===marker[0]+marker[1]*256+marker[2]*65536+marker[3]*16777216,'generation');
                     const image=St.ImageContent.new_with_preferred_size(width,H);
                     const gpu=global.stage.get_context().get_backend().get_cogl_context();
                     guard(image.set_bytes(gpu,GLib.Bytes.new_from_bytes(data,0,bytes),Cogl.PixelFormat.RGBA_8888_PRE,width,H,width*4),'upload');
+                    if(extra){
+                        const frames=[];
+                        for(let offset=0;offset<extra;offset+=frameBytes){
+                            const content=St.ImageContent.new_with_preferred_size(64,64);
+                            const rgba=GLib.Bytes.new_from_bytes(data,bytes+4+offset,frameBytes);
+                            guard(content.set_bytes(gpu,rgba,Cogl.PixelFormat.RGBA_8888_PRE,64,64,256),'finish upload');
+                            frames.push(content);
+                        }
+                        pool.frames=frames;pool.generation=finish[0];
+                    }
+                    this._finishFrames=finish&&width>=74&&H>=64?pool.frames:null;
                     this._height=H; this._center=center; this._body=body;
                     if(this._paging!==paging){
                         this._paging=paging;

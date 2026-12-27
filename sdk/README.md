@@ -1,6 +1,6 @@
 # InkFlow UI SDK · 主题协议 API 2（InkFlow 0.18.0）
 
-一个主题由可编辑的 TSX 入口、manifest.json、可选的本地 TypeScript 模块和 PNG 贴图 组成。每次刷新都在单独的渲染进程中创建新的 PsychoScript 实例，由 Rune 完成实际布局、绘制和文字测量。应用只加载选定的本地主题。这个 SDK 是为输入法打包的一部分 Rune API，未覆盖整个框架。
+一个主题由可编辑的 TSX 入口、manifest.json、可选的本地 TypeScript 模块和 PNG 贴图组成。每次刷新都在单独的渲染进程中创建新的 PsychoScript 实例，由 Rune 完成实际布局、绘制和文字测量。应用只加载选定的本地主题。这个 SDK 是为输入法打包的一部分 Rune API，未覆盖整个框架。
 
 ## 日常横排
 
@@ -70,7 +70,7 @@ export default theme(s => {
 
 ## 透明 PNG 和帧动画
 
-[鲸鱼娘](../themes/whale/index.tsx) 在候选行上方留出透明区域，角色的双手搭在右上边框。8 帧贴图取自 Dejavu Moe 的 [076 在看](https://github.com/DejavuMoe/deepseek_wale_girl/blob/2e471f37d66fcc71274946d91f44da09c44fb7ad/gifs/076_watching.gif)，保留角色和相框上沿并缩小。原作者的 MIT 许可随 [清单](../themes/whale/manifest.json) 一起导出。贴图跟随 JSX 的绘制顺序，不产生候选点击区域。用 `imeFrame` 的实际宽度定位贴图，避免在只有一个短词时裁掉角色。
+[鲸鱼娘](../themes/whale/index.tsx) 会在打字时摇尾巴，浏览候选时思考，停下后趴在边框上看，整段上屏时比心。四组贴图来自 Dejavu Moe 的 [DeepSeek 鲸鱼娘表情包](https://github.com/DejavuMoe/deepseek_wale_girl)，每组 8 帧，来源、裁切说明和 MIT 许可随 [清单](../themes/whale/manifest.json) 一起导出。贴图跟随 JSX 的绘制顺序，不产生候选点击区域。用 `imeFrame` 的实际宽度定位贴图，避免在只有一个短词时裁掉角色。
 
 把静态 PNG 放入主题目录下的 `assets/`，在 `manifest.json` 声明文件名，如 `"assets":["idle.png","blink.png"]`。从 `../../sdk/sdk` 导入 `sticker` 或 `animation`，在 `<box>` 内按需要选择一种写法。
 
@@ -85,6 +85,12 @@ export default theme(s => {
 - 只填文件名，主干限 1 至 48 个英文字母、数字、下划线或短横线，后缀为小写 `.png`。避开 Windows 保留设备名，不允许仅大小写不同的重名、子目录或符号链接。
 - 设置中心导出的 JSON 和 MCP 的 `theme_read`、`theme_apply` 使用顶层 `assets` 对象，键为清单中的文件名，值为 PNG 字节的标准 Base64 字符串，无数据 URI 前缀。普通主题可省略此字段。JSON 文件导入上限为 2,000,000 字节。
 
+### 按输入状态切换表情
+
+动画主题读取 `s.activity`。新一轮组词和拼音变更触发 `"typing"`，保持 650 毫秒。拼音不变时，切换高亮、翻页或改变候选数触发 `"selecting"`，保持 820 毫秒。期间再次操作会重新计时，普通重绘不会续期，超时回到 `"idle"`。用 `s.seconds` 连续播放，避免连打时反复停在第一帧。
+
+在清单中可选填 `"commitFrames":["heart-0.png","heart-1.png"]`。每张图也要在 `assets` 声明，固定为 64 × 64 像素，最多 8 张，计入原贴图限额。整段上屏后系统立即移除候选和点击区域，在原面板右上角向左留 10 像素，逐张显示 65 毫秒。仅使用已缓存的图像，不向脚本传递上屏文本。需要已显示的 Rune 候选页、至少 74 × 64 的面板及足够的帧缓冲空间。取消、失焦和新输入会收起动画。Linux 强制静态模式不播放，升级后请重新登录以加载新版 GNOME 扩展。
+
 ## 接口
 
 | 名称 | 作用 |
@@ -93,6 +99,7 @@ export default theme(s => {
 | Frame.items | 当前页的只读候选列表。实际页有 1～9 项。默认页长 5，Tab 可临时展开到 9 项 |
 | Frame.preedit / page | 未分词的当前拼音和从 1 开始的页码 |
 | Frame.height / maxWidth | 主题高度与宿主允许的最大宽度 |
+| Frame.activity | 当前状态，typing、selecting 或 idle |
 | Frame.seconds | 本主题启用后经过的秒数，供动画计算使用 |
 | Candidate.id / ordinal / selected | 页内标识、从 1 起的快捷键编号、高亮状态 |
 | Candidate.width / textWidth / height / baseline | 包含编号与间距的宽度、纯文字宽度、文字高度、首行基线 |

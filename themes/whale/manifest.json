@@ -17,13 +17,52 @@
     "watch-4.png",
     "watch-5.png",
     "watch-6.png",
-    "watch-7.png"
+    "watch-7.png",
+    "wag-0.png",
+    "wag-1.png",
+    "wag-2.png",
+    "wag-3.png",
+    "wag-4.png",
+    "wag-5.png",
+    "wag-6.png",
+    "wag-7.png",
+    "think-0.png",
+    "think-1.png",
+    "think-2.png",
+    "think-3.png",
+    "think-4.png",
+    "think-5.png",
+    "think-6.png",
+    "think-7.png",
+    "heart-0.png",
+    "heart-1.png",
+    "heart-2.png",
+    "heart-3.png",
+    "heart-4.png",
+    "heart-5.png",
+    "heart-6.png",
+    "heart-7.png"
   ],
   "artwork": {
     "author": "Dejavu Moe",
-    "title": "DeepSeek 鲸鱼娘 · 076 在看",
-    "source": "https://github.com/DejavuMoe/deepseek_wale_girl/blob/2e471f37d66fcc71274946d91f44da09c44fb7ad/gifs/076_watching.gif",
-    "changes": "8 frames extracted, cropped to the upper rim of the picture frame and scaled to 228x162.",
-    "license": "MIT License\n\nCopyright (c) 2026 Dejavu Moe\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"
-  }
+    "title": "DeepSeek 鲸鱼娘 · 076 在看 / 059 摇尾巴 / 053 思考中 / 014 比心",
+    "changes": "Extracted eight frames per GIF. Cropped to the upper rim for Watching, excluded captions for other poses, scaled to fit the panel.",
+    "license": "MIT License\n\nCopyright (c) 2026 Dejavu Moe\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n",
+    "sources": [
+      "https://github.com/DejavuMoe/deepseek_wale_girl/blob/2e471f37d66fcc71274946d91f44da09c44fb7ad/gifs/076_watching.gif",
+      "https://github.com/DejavuMoe/deepseek_wale_girl/blob/2e471f37d66fcc71274946d91f44da09c44fb7ad/gifs/059_wag.gif",
+      "https://github.com/DejavuMoe/deepseek_wale_girl/blob/2e471f37d66fcc71274946d91f44da09c44fb7ad/gifs/053_thinking.gif",
+      "https://github.com/DejavuMoe/deepseek_wale_girl/blob/2e471f37d66fcc71274946d91f44da09c44fb7ad/gifs/014_heart-hands.gif"
+    ]
+  },
+  "commitFrames": [
+    "heart-0.png",
+    "heart-1.png",
+    "heart-2.png",
+    "heart-3.png",
+    "heart-4.png",
+    "heart-5.png",
+    "heart-6.png",
+    "heart-7.png"
+  ]
 }

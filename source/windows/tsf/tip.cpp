@@ -173,12 +173,12 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         }
     }
 
-    void detach() {
+    void detach(bool deferHide = false) {
         auto old = std::move(context);
         composition.Reset();
         lastPage = {};
         ++revision;
-        panel.hide();
+        if (!deferHide) panel.hide();
         DWORD a = std::exchange(editSink, TF_INVALID_COOKIE);
         DWORD b = std::exchange(layoutSink, TF_INVALID_COOKIE);
         ComPtr<ITfSource> src;
@@ -276,8 +276,15 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         if (FAILED(ctx->SetSelection(ec, 1, &selection)) || current.Get() != composition.Get())
             return E_FAIL;
         if (finish) {
-            detach();
-            return current->EndComposition(ec);
+            const bool committed = !text.empty() && page.display.empty() && !lastPage.words.empty();
+            detach(committed);
+            const auto id = revision;
+            auto hr = current->EndComposition(ec);
+            if (committed && id == revision) {
+                if (hr == S_OK) panel.commit();
+                else panel.hide();
+            }
+            return hr;
         }
         ++revision;
         locate(ctx, ec, range.Get());

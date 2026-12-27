@@ -238,7 +238,35 @@ impl Bundle {
             limits.max_pixels -= u64::from(w) * u64::from(h);
             pixels.insert(name.clone(), rune::Pixels::from_rgba(w, h, png.pixels));
         }
+        // Preload decoration only. The native host can dismiss all candidate
+        // pixels immediately, without calling the script during a commit.
+        let mut commit_frames = Vec::new();
+        let settings: Value = serde_json::from_str(&self.manifest).map_err(|_| "E_JSON")?;
+        if let Some(value) = settings.get("commitFrames") {
+            let names = value
+                .as_array()
+                .filter(|v| v.len() <= 8)
+                .ok_or("E_COMMIT_FRAMES")?;
+            for name in names {
+                let image = name
+                    .as_str()
+                    .and_then(|k| pixels.get(k))
+                    .filter(|image| image.size() == (64, 64))
+                    .ok_or("E_COMMIT_FRAME")?;
+                let mut rgba = image.rgba();
+                for px in rgba.chunks_exact_mut(4) {
+                    let a = u16::from(px[3]);
+                    for c in &mut px[..3] {
+                        *c = ((u16::from(*c) * a + 127) / 255) as u8;
+                    }
+                    #[cfg(windows)]
+                    px.swap(0, 2);
+                }
+                commit_frames.extend_from_slice(&rgba);
+            }
+        }
         let mut panel = Panel::with_images(cfg, self.files.clone(), pixels)?;
+        panel.commit_frames = commit_frames;
         if cpu {
             panel.static_mode();
         }
@@ -435,6 +463,13 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let bundle = Bundle::load(&root, "whale").unwrap();
         let mut panel = bundle.compile_for(None, true).unwrap();
+        assert_eq!(panel.commit_frames.len(), 8 * crate::join::COMMIT_BYTES);
+        assert!(
+            panel
+                .commit_frames
+                .chunks_exact(4)
+                .all(|p| p[..3].iter().all(|c| *c <= p[3]))
+        );
         let mut painter = crate::surface::Painter::new(true, panel.cfg.height);
         let mut page = Page::sample();
         page.words[0] = "海面上的鲸鱼正在轻轻唱歌的故事".into();
@@ -443,6 +478,7 @@ mod tests {
         for n in (1..=9).rev() {
             page.words.truncate(n);
             page.selected = n - 1;
+            page.activity = "idle";
             let map = panel.present(&page, 0.).unwrap();
             assert_eq!(map.selected(map.width as f32 - 42., 35.), None);
             assert!(map.bands.iter().all(|b| b[1] >= 64));
@@ -455,13 +491,16 @@ mod tests {
             let end = map.width * 58 * 4;
             assert_eq!(idle[3], 0);
             assert!(idle[..end].chunks_exact(4).any(|p| p[3] == 255));
-            let next = panel.present(&page, 0.21).unwrap();
-            assert_eq!(next.bands, map.bands);
-            let mut other = vec![0; idle.len()];
-            assert!(painter.draw(&mut panel, map.width, &mut other));
-            assert!(idle[..end] != other[..end]);
-            let row = map.width * 64 * 4;
-            assert!(idle[row..] == other[row..]);
+            for activity in ["idle", "typing", "selecting"] {
+                page.activity = activity;
+                let next = panel.present(&page, 0.21).unwrap();
+                assert_eq!(next.bands, map.bands);
+                let mut other = vec![0; idle.len()];
+                assert!(painter.draw(&mut panel, map.width, &mut other));
+                assert!(idle[..end] != other[..end]);
+                let row = map.width * 64 * 4;
+                assert!(idle[row..] == other[row..]);
+            }
         }
     }
 
@@ -469,6 +508,17 @@ mod tests {
     fn reject_broken_or_missing_stickers() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut bundle = Bundle::load(&root, "whale").unwrap();
+        let mut m: Value = serde_json::from_str(&bundle.manifest).unwrap();
+        for invalid in [
+            json!(["watch-0.png"]),
+            json!(["missing.png"]),
+            json!(vec!["heart-0.png"; 9]),
+        ] {
+            m["commitFrames"] = invalid;
+            let mut bad = bundle.clone();
+            bad.manifest = m.to_string();
+            assert!(bad.compile(None).is_err());
+        }
         bundle.images.get_mut("watch-0.png").unwrap().bytes = (&b"\x89PNG\r\n\x1a\n"[..]).into();
         assert!(matches!(bundle.compile(None), Err(e) if e == "E_PNG"));
         bundle.images.remove("watch-0.png");

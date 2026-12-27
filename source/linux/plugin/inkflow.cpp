@@ -231,7 +231,7 @@ class Engine final : public InputMethodEngineV3 {
     bool workerReady = false, bound = false, bindingNow = false;
     Health health;
     uint64_t lastBind = 0, keyTime = 0, frameTime = 0, lastRestart = 0;
-    uint32_t timedView = 0, backoff = 0;
+    uint32_t timedView = 0, backoff = 0, feedbackView = 0;
     bool recovering = false;
     pid_t pid = -1;
     UnixFD socket, pool;
@@ -256,7 +256,7 @@ class Engine final : public InputMethodEngineV3 {
         timer->setNextInterval(us);
         timer->setOneShot();
     }
-    void hide() {
+    void hide(uint32_t committed = 0) {
         timedView = 0;
         if (!recovering)
             arm(idle.get(), 30000000);
@@ -264,6 +264,13 @@ class Engine final : public InputMethodEngineV3 {
         if (deadline)
             deadline->setEnabled(false);
         if (bound && !shell.empty()) {
+            // Keep Hide unconditional so older extensions also dismiss the page.
+            if (committed && committed == feedbackView) {
+                auto finish = bus->createMethodCall(shell.c_str(), path, iface, "Commit");
+                finish << committed;
+                finish.send();
+            }
+            feedbackView = 0;
             auto m = bus->createMethodCall(shell.c_str(), path, iface, "Hide");
             m.send();
         }
@@ -697,7 +704,8 @@ class Engine final : public InputMethodEngineV3 {
         m << seq << slot << w << boxes;
         anchor(m, ic);
         uploading = seq;
-        frame = m.callAsync(400000, [this, seq](dbus::Message &reply) {
+        const bool feedback = boxes.find("\"finish\":[") != string::npos;
+        frame = m.callAsync(400000, [this, seq, feedback](dbus::Message &reply) {
             uploading = 0;
             if (recovering)
                 return true;
@@ -713,6 +721,7 @@ class Engine final : public InputMethodEngineV3 {
             auto *target = active.get();
             if (valid(target) && seq == state(target)->view && state(target)->custom) {
                 current = seq;
+                feedbackView = feedback ? seq : 0;
                 deadline->setEnabled(false);
                 backoff = 0;
                 if (timedView == seq) {
@@ -743,7 +752,7 @@ class Engine final : public InputMethodEngineV3 {
             ic->updateUserInterface(UserInterfaceComponent::InputPanel);
         }
     }
-    void publish(InputContext *ic) {
+    void publish(InputContext *ic, uint32_t committed = 0) {
         if (!valid(ic))
             return;
         State *s = state(ic);
@@ -810,7 +819,7 @@ class Engine final : public InputMethodEngineV3 {
                 retryBind();
             }
         } else {
-            hide();
+            hide(committed);
             s->custom = s->waiting = false;
         }
         if (trace)
@@ -1052,6 +1061,8 @@ class Engine final : public InputMethodEngineV3 {
             rememberCommit(ic, s, commit);
         if (s->raw.empty() || !commit.empty())
             s->preeditOrigin = Rect();
+        const auto committed = !commit.empty() && !*frame.raw && s->custom && current == s->view
+                                   ? current : 0;
         s->update(frame);
         if (!commit.empty()) {
             s->numeric = std::isdigit(static_cast<unsigned char>(commit.back()));
@@ -1083,7 +1094,7 @@ class Engine final : public InputMethodEngineV3 {
             }
         }
         if (ref.get() && valid(ic) && state(ic)->view == 0 && state(ic)->token == token)
-            publish(ic);
+            publish(ic, committed);
         return frame.handled != 0;
     }
     bool choose(InputContext *ic, uint32_t serial, uint32_t i) {

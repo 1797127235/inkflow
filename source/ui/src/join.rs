@@ -11,9 +11,45 @@ const MARKERS: [&str; 9] = [
     "ime.a", "ime.b", "ime.c", "ime.d", "ime.e", "ime.f", "ime.g", "ime.h", "ime.i",
 ];
 
+pub const COMMIT_BYTES: usize = 64 * 64 * 4;
+
+// Track input changes per composition, never in the shared Windows renderer.
+// Repainting a page must not restart its activity timeout.
+#[derive(Default)]
+pub struct Activity {
+    previous: Option<(String, usize, usize, usize)>,
+    until: f64,
+    selecting: bool,
+}
+
+impl Activity {
+    pub fn observe(&mut self, page: &Page, now: f64) -> &'static str {
+        let kind = match &self.previous {
+            Some((raw, number, selected, count)) if raw == &page.raw => {
+                (*number != page.page || *selected != page.selected || *count != page.words.len())
+                    .then_some(true)
+            }
+            _ => Some(false),
+        };
+        if let Some(selecting) = kind {
+            self.previous = Some((page.raw.clone(), page.page, page.selected, page.words.len()));
+            self.selecting = selecting;
+            self.until = now + if selecting { 0.82 } else { 0.65 };
+        }
+        if now >= self.until {
+            "idle"
+        } else if self.selecting {
+            "selecting"
+        } else {
+            "typing"
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Page {
     pub seq: u32,
+    pub activity: &'static str,
     pub raw: String,
     pub selected: usize,
     pub page: usize,
@@ -23,6 +59,7 @@ impl Page {
     pub fn sample() -> Self {
         Self {
             seq: 0,
+            activity: "idle",
             raw: "shurufa".into(),
             selected: 0,
             page: 1,
@@ -134,6 +171,7 @@ fn payload(p: &Page, labels: &[Label], cfg: &Config, seconds: f64) -> Data {
         ("preedit", Data::String(p.raw.clone())),
         ("page", Data::Integer(p.page as i64)),
         ("seconds", Data::Number(seconds)),
+        ("activity", Data::String(p.activity.into())),
         ("height", Data::Integer(cfg.height as i64)),
         ("maxWidth", Data::Integer(W as i64)),
     ])
@@ -230,6 +268,7 @@ pub struct Panel {
     rt: Runtime<Script>,
     stage: Rc<RefCell<Stage>>,
     pub cfg: Config,
+    pub commit_frames: Vec<u8>,
     cached: Vec<String>,
 }
 impl Panel {
@@ -394,6 +433,7 @@ impl Panel {
             stage: shared,
             cfg,
             cached: vec![],
+            commit_frames: vec![],
         })
     }
     pub fn present(&mut self, p: &Page, seconds: f64) -> Result<Map, String> {
@@ -564,6 +604,27 @@ impl Panel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn activity_expires_without_restarting_on_repaint() {
+        let mut activity = Activity::default();
+        let mut p = Page::sample();
+        assert_eq!(activity.observe(&p, 0.), "typing");
+        p.seq += 1;
+        assert_eq!(activity.observe(&p, 0.55), "typing");
+        assert_eq!(activity.observe(&p, 0.7), "idle");
+        p.selected = 2;
+        assert_eq!(activity.observe(&p, 0.8), "selecting");
+        p.page += 1;
+        assert_eq!(activity.observe(&p, 1.5), "selecting");
+        assert_eq!(activity.observe(&p, 2.1), "selecting");
+        assert_eq!(activity.observe(&p, 2.4), "idle");
+        p.words.pop();
+        assert_eq!(activity.observe(&p, 2.5), "selecting");
+        p.raw.pop();
+        p.selected = 0;
+        assert_eq!(activity.observe(&p, 2.6), "typing");
+    }
+
     #[test]
     fn even_odd_bands_preserve_holes() {
         let outer = [[0., 0.], [31., 0.], [31., 24.], [0., 24.]];

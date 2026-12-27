@@ -243,7 +243,7 @@ codex mcp add inkflow -- "${XDG_DATA_HOME:-$HOME/.local/share}/inkflow/mcp.sh"
 | 竹墨 | bamboo | 宣纸朱印 | 56 px |
 | 终端 | terminal | 暗色方括号 | 46 px |
 | 星河 | dusk | 微光弦月 | 56 px |
-| 鲸鱼娘 | whale | 蓝发鲸鱼娘趴在右上角探头 | 108 px |
+| 鲸鱼娘 | whale | 打字摇尾巴、选词思考、停顿探头、上屏比心 | 108 px |
 
 默认的 F6 只在上表 12 套内置主题间循环。导入的副本和实验主题不参与循环。
 

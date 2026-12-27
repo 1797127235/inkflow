@@ -6,7 +6,8 @@ export type Candidate = Readonly<{
   id:string,ordinal:number,width:number,textWidth:number,height:number,baseline:number,selected:boolean
 }>
 export type Frame = Readonly<{
-  items:readonly Candidate[],preedit:string,page:number,seconds:number,height:number,maxWidth:number
+  items:readonly Candidate[],preedit:string,page:number,seconds:number,height:number,maxWidth:number,
+  activity:"typing"|"selecting"|"idle"
 }>
 export function theme(view:(state:Frame)=>JSX.Element){
   let state:Frame

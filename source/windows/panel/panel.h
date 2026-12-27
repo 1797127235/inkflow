@@ -19,6 +19,7 @@ class Panel {
     using Pick = std::function<void(uint64_t, unsigned)>;
     ~Panel() { hide(); }
     void hide();
+    void commit();
     void show(HWND owner, RECT anchor, const Frame &page,
               HMODULE module = nullptr, Pick pick = {});
 
@@ -32,6 +33,11 @@ class Panel {
     Frame page;
     Pick pick;
     std::vector<Band> bands;
+    std::vector<unsigned char> feedback;
+    bool celebrating{};
+    POINT feedbackPos{};
+    SIZE feedbackSize{};
+    void advanceFeedback();
     uint64_t visible{}, pressed{};
     int pressedIndex = -1;
     int wheel{};

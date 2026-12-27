@@ -1,4 +1,5 @@
 use super::{Page, Render, listener};
+use inkflow_panel::join::Activity;
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -32,6 +33,7 @@ fn page(data: &[u8]) -> Option<Page> {
         selected,
         page: number,
         seq: 0,
+        activity: "idle",
     })
 }
 
@@ -44,6 +46,8 @@ fn serve(mut pipe: File, jobs: SyncSender<Job>) -> io::Result<()> {
     let mut len = [0u8; 4];
     let mut last = Vec::new();
     let mut revision = None;
+    let start = std::time::Instant::now();
+    let mut activity = Activity::default();
     loop {
         pipe.read_exact(&mut len)?;
         let n = u32::from_le_bytes(len) as usize;
@@ -63,7 +67,10 @@ fn serve(mut pipe: File, jobs: SyncSender<Job>) -> io::Result<()> {
         if !theme.is_empty() && !super::theme::safe_name(theme) {
             break;
         }
-        let Some(input) = page(content) else { break };
+        let Some(mut input) = page(content) else {
+            break;
+        };
+        input.activity = activity.observe(&input, start.elapsed().as_secs_f64());
         // A zero-length reply reuses the last full image on this pipe only.
         let cached = revision.filter(|_| last == data[..n]);
         if jobs

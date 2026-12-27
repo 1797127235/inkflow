@@ -207,6 +207,21 @@ static void checkWindow(Client &client, Frame frame) {
     }
     panel.hide();
     CHECK(!IsWindow(popup));
+    // Successful commit removes all clickable rows before playing feedback.
+    Frame mascot = frame;
+    mascot.theme = "whale";
+    panel.show(parent, {100,100,101,122}, mascot);
+    deadline = GetTickCount64() + 6000;
+    while (!findPopup(parent, true) && GetTickCount64() < deadline) pump();
+    popup = findPopup(parent, true);
+    CHECK(popup && GetWindowRect(popup, &rect));
+    panel.commit();
+    CHECK(IsWindowVisible(popup) && GetWindowRect(popup, &rect));
+    CHECK(rect.right - rect.left == rect.bottom - rect.top);
+    CHECK(hit(15,15) == HTTRANSPARENT && GetFocus() == parent);
+    deadline = GetTickCount64() + 1800;
+    while (IsWindow(popup) && GetTickCount64() < deadline) pump();
+    CHECK(!IsWindow(popup));
     Frame invalid = frame;
     invalid.visual.clear();
     panel.show(parent, {100,100,101,122}, invalid);

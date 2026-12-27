@@ -1,7 +1,7 @@
 mod studio;
 use inkflow_panel::{surface, theme};
 mod watch;
-use inkflow_panel::join::{Map, Page, SLOT};
+use inkflow_panel::join::{Activity, COMMIT_BYTES, Map, Page, SLOT};
 use std::{
     fs::File,
     io::ErrorKind,
@@ -77,6 +77,7 @@ fn main() {
     if auto && !staged && want_gpu {
         let _ = sock.send(b"PREFER gpu");
     }
+    let mut activity = Activity::default();
     let mut last: Option<(Page, Map)> = None;
     let mut packet = [0u8; 16384];
 
@@ -88,6 +89,7 @@ fn main() {
             watch = watch::Watch::new(root, &scene);
             if live.check(root, last.as_ref().map(|x| &x.0), &scene) {
                 painter.reset();
+                activity = Activity::default();
                 if auto {
                     want_gpu = live.prefers_gpu();
                     let _ = sock.send(if want_gpu {
@@ -156,6 +158,7 @@ fn main() {
             continue;
         }
         if s == "H" {
+            activity = Activity::default();
             last = None;
             anim_waiting = false;
             live.panel.clear();
@@ -184,7 +187,8 @@ fn main() {
         if n >= 3 {
             break;
         }
-        let page = Page {
+        let mut page = Page {
+            activity: "idle",
             seq,
             raw: v[6].into(),
             selected: v[3].parse().unwrap(),
@@ -192,6 +196,7 @@ fn main() {
             words: v[7..].iter().map(|s| s.to_string()).collect(),
         };
         if scene != v[5] {
+            activity = Activity::default();
             scene = v[5].into();
             watch = watch::Watch::new(root, &scene);
             if live.check(root, Some(&page), &scene) {
@@ -212,6 +217,9 @@ fn main() {
         } else {
             now.duration_since(live.started).as_secs_f64()
         };
+        if !cpu {
+            page.activity = activity.observe(&page, seconds);
+        }
         let ret = live.panel.present(&page, seconds).or_else(|e| {
             painter.reset();
             live.recover(root, &page, &e);
@@ -236,7 +244,13 @@ fn main() {
             continue;
         }
         pool[tail..tail + 4].copy_from_slice(&seq.to_le_bytes());
-        let body = serde_json::json!({"h":height,"center":live.panel.cfg.center,"bands":map.bands});
+        let mut body =
+            serde_json::json!({"h":height,"center":live.panel.cfg.center,"bands":map.bands});
+        let frames = &live.panel.commit_frames;
+        if !cpu && !frames.is_empty() && tail + 4 + frames.len() <= offset + SLOT {
+            pool[tail + 4..tail + 4 + frames.len()].copy_from_slice(frames);
+            body["finish"] = serde_json::json!([live.generation, frames.len() / COMMIT_BYTES]);
+        }
         last = Some((page, map));
         anim_waiting = false;
         tick = now + Duration::from_millis(1000 / u64::from(live.panel.cfg.fps.max(1)));

@@ -237,14 +237,21 @@ impl Render {
             self.fps = self.live.animation_rate();
             self.draw(page)
         })?;
-        let mut output = Vec::with_capacity(16 + 10 * map.bands.len() + pixels.len());
+        // The high byte of the backend word counts optional 64x64 BGRA
+        // decoration frames. Keep the existing pipe's total size bound.
+        let mut frames = self.live.panel.commit_frames.as_slice();
+        if pixels.len() + 10 * map.bands.len() + frames.len() > 1152 * 384 * 4 + 1200 * 10 {
+            frames = &[];
+        }
+        let mut output =
+            Vec::with_capacity(16 + 10 * map.bands.len() + pixels.len() + frames.len());
         // LE u16 words followed by tightly packed premultiplied pixels.
         for n in [
             map.width,
             map.height,
             self.fps as usize,
             self.live.panel.cfg.center as usize,
-            self.gpu as usize,
+            self.gpu as usize | ((frames.len() / inkflow_panel::join::COMMIT_BYTES) << 8),
             map.bands.len(),
         ]
         .into_iter()
@@ -253,6 +260,7 @@ impl Render {
             output.extend_from_slice(&(n as u16).to_le_bytes());
         }
         output.extend_from_slice(&pixels);
+        output.extend_from_slice(frames);
         Ok(output)
     }
 }

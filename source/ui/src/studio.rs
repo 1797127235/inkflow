@@ -1,12 +1,13 @@
 // The editor uses a different process from the live compositor. Each request is one
 // JSON line. The reply is a JSON line followed by tightly packed premultiplied RGBA.
 use crate::theme::Bundle;
-use inkflow_panel::join::{Page, Panel, W};
+use inkflow_panel::join::{Activity, Page, Panel, W};
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
 struct Studio {
+    activity: Activity,
     panel: Option<(Bundle, Panel)>,
     target: Option<(usize, Offscreen)>,
     renderer: Renderer,
@@ -26,7 +27,8 @@ impl Studio {
                     .ok_or("E_LABEL")
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let page = Page {
+        let mut page = Page {
+            activity: "idle",
             words,
             selected: v["selected"].as_u64().unwrap_or(0) as usize,
             seq: 0,
@@ -39,10 +41,13 @@ impl Studio {
                 let mut p = new.compile(Some(&page))?;
                 crate::theme::verify(&mut p)?;
                 self.panel = Some((new, p));
+                self.activity = Activity::default();
             }
         }
         let (_, panel) = self.panel.as_mut().ok_or("E_NO_THEME")?;
-        let map = panel.present(&page, v["time"].as_f64().unwrap_or(0.))?;
+        let now = v["time"].as_f64().unwrap_or(0.);
+        page.activity = self.activity.observe(&page, now);
+        let map = panel.present(&page, now)?;
         let (w, h) = (map.width, map.height);
         if self.target.as_ref().is_none_or(|(prev, _)| *prev != h) {
             self.target = Some((h, Offscreen::new(&self.gpu.device, W as u32, h as u32)));
@@ -64,6 +69,7 @@ pub fn run() {
     let gpu = Gpu::headless();
     let renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let mut studio = Studio {
+        activity: Activity::default(),
         gpu,
         renderer,
         panel: None,

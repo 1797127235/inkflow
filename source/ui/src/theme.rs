@@ -1,11 +1,12 @@
+use crate::assets;
 use crate::join::{Config, H, Page, Panel};
 use rune_psychoscript::Sources;
 use serde_json::{Value, json};
 use std::{fs, io::Read, path::Path, time::Instant};
 const ENTRY: &str = "themes/live/index.tsx";
-const STOCK: [&str; 11] = [
+const STOCK: [&str; 12] = [
     "nocturne", "jade", "paper", "lilac", "blossom", "brass", "tide", "apricot", "bamboo",
-    "terminal", "dusk",
+    "terminal", "dusk", "whale",
 ];
 fn library() -> Sources {
     Sources::new()
@@ -92,22 +93,28 @@ pub struct Bundle {
     pub id: String,
     manifest: String,
     files: Sources,
+    images: assets::Images,
 }
 impl Bundle {
     pub fn draft(files: &Value) -> Result<Self, String> {
         let values = files
             .as_object()
-            .filter(|o| o.len() <= 25)
+            .filter(|o| o.len() <= 25 + assets::MAX_FILES)
             .ok_or("E_PACKAGE_SIZE")?;
         let manifest = files["manifest.json"]
             .as_str()
             .filter(|s| s.len() <= 4096)
             .ok_or("E_MANIFEST")?
             .to_owned();
+        let settings: Value = serde_json::from_str(&manifest).map_err(|_| "E_JSON")?;
+        let images = assets::from_files(files, &settings)?;
+        if values.len() - images.len() > 25 {
+            return Err("E_PACKAGE_SIZE".into());
+        }
         let mut sources = library();
         let mut total = 0;
         for (name, source) in values {
-            if name == "manifest.json" {
+            if name == "manifest.json" || name.starts_with(assets::PREFIX) {
                 continue;
             }
             let (stem, ext) = name.rsplit_once('.').ok_or("E_MODULE_NAME")?;
@@ -128,16 +135,21 @@ impl Bundle {
             id: "draft".into(),
             manifest,
             files: sources,
+            images,
         })
     }
     fn rescue() -> Self {
         Self {
             id: "builtin".into(),
+            images: Default::default(),
             manifest: include_str!("../../../themes/minimal/manifest.json").into(),
             files: library().with(ENTRY, include_str!("../../../themes/minimal/index.tsx")),
         }
     }
     pub fn load(root: &Path, id: &str) -> Result<Self, String> {
+        Self::reload(root, id, None)
+    }
+    fn reload(root: &Path, id: &str, previous: Option<&Self>) -> Result<Self, String> {
         if !safe_name(id) {
             return Err("E_ID".into());
         }
@@ -146,6 +158,12 @@ impl Bundle {
             return Err("E_THEME_DIR".into());
         }
         let manifest = read(&dir.join("manifest.json"), 4096)?;
+        let settings: Value = serde_json::from_str(&manifest).map_err(|_| "E_JSON")?;
+        let images = assets::load(
+            &dir,
+            &settings,
+            previous.filter(|b| b.id == id).map(|b| &b.images),
+        )?;
         let mut files = library();
         let mut count = 0;
         let mut total = 0;
@@ -176,7 +194,11 @@ impl Bundle {
             id: id.to_owned(),
             manifest,
             files,
+            images,
         })
+    }
+    pub fn images(&self) -> &assets::Images {
+        &self.images
     }
     pub fn compile(&self, p: Option<&Page>) -> Result<Panel, String> {
         self.compile_for(p, false)
@@ -204,7 +226,19 @@ impl Bundle {
         {
             cfg.long_lead = Some(true);
         }
-        let mut panel = Panel::new(cfg, self.files.clone())?;
+        let mut pixels = std::collections::BTreeMap::new();
+        let mut limits =
+            rune_codecs::DecodeLimits::new(1024, 1024, 2 * 1024 * 1024, 10 * 1024 * 1024);
+        for (name, image) in &self.images {
+            let png = rune_codecs::png::decode_rgba8(&image.bytes, limits).map_err(|_| "E_PNG")?;
+            if png.info.actl.is_some() {
+                return Err("E_APNG_USE_FRAMES".into());
+            }
+            let (w, h) = (png.info.width, png.info.height);
+            limits.max_pixels -= u64::from(w) * u64::from(h);
+            pixels.insert(name.clone(), rune::Pixels::from_rgba(w, h, png.pixels));
+        }
+        let mut panel = Panel::with_images(cfg, self.files.clone(), pixels)?;
         if cpu {
             panel.static_mode();
         }
@@ -315,7 +349,8 @@ impl Live {
         } else {
             scene
         };
-        let next = Bundle::load(root, id);
+        let previous = self.last.as_ref().and_then(|v| v.as_ref().ok());
+        let next = Bundle::reload(root, id, previous);
         if self.requested == id && self.last.as_ref() == Some(&next) {
             return false;
         }
@@ -393,5 +428,50 @@ mod tests {
         }
         assert!(!safe_name("../foo"));
         assert!(safe_name("local-A_1"));
+    }
+
+    #[test]
+    fn whale_poses_are_transparent_and_keep_hit_regions() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let bundle = Bundle::load(&root, "whale").unwrap();
+        let mut panel = bundle.compile_for(None, true).unwrap();
+        let mut painter = crate::surface::Painter::new(true, panel.cfg.height);
+        let mut page = Page::sample();
+        page.words[0] = "海面上的鲸鱼正在轻轻唱歌的故事".into();
+        page.words
+            .extend(["鲸", "鲸语", "鲸落", "鲸群"].map(String::from));
+        for n in (1..=9).rev() {
+            page.words.truncate(n);
+            page.selected = n - 1;
+            let map = panel.present(&page, 0.).unwrap();
+            assert_eq!(map.selected(map.width as f32 - 42., 35.), None);
+            assert!(map.bands.iter().all(|b| b[1] >= 64));
+            for i in 0..n {
+                let b = map.bands.iter().find(|b| b[4] == i).unwrap();
+                assert_eq!(map.selected(b[0] as f32 + 0.5, b[1] as f32 + 0.5), Some(i));
+            }
+            let mut idle = vec![0; map.width * map.height * 4];
+            assert!(painter.draw(&mut panel, map.width, &mut idle));
+            let end = map.width * 58 * 4;
+            assert_eq!(idle[3], 0);
+            assert!(idle[..end].chunks_exact(4).any(|p| p[3] == 255));
+            let next = panel.present(&page, 0.21).unwrap();
+            assert_eq!(next.bands, map.bands);
+            let mut other = vec![0; idle.len()];
+            assert!(painter.draw(&mut panel, map.width, &mut other));
+            assert!(idle[..end] != other[..end]);
+            let row = map.width * 64 * 4;
+            assert!(idle[row..] == other[row..]);
+        }
+    }
+
+    #[test]
+    fn reject_broken_or_missing_stickers() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut bundle = Bundle::load(&root, "whale").unwrap();
+        bundle.images.get_mut("watch-0.png").unwrap().bytes = (&b"\x89PNG\r\n\x1a\n"[..]).into();
+        assert!(matches!(bundle.compile(None), Err(e) if e == "E_PNG"));
+        bundle.images.remove("watch-0.png");
+        assert!(bundle.compile(None).is_err());
     }
 }

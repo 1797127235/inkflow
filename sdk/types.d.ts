@@ -16,6 +16,7 @@ declare namespace JSX {
   type Child = Element | readonly Child[] | false | null | undefined
   interface IntrinsicElements {
     imeFrame: { frameWidth:number }
+    imeSticker: BoxBase & { assetName: string, imageWidth: number, imageHeight: number }
     imeCandidate: BoxBase & {candidateId:string,tileWidth:number,tileHeight:number,outlinePath:readonly import("./graphics").PathOp[],paint:import("./graphics").Ink,ink:import("./graphics").Ink,numberInk?:import("./graphics").Ink,labelX?:number,labelY?:number}
     box: BoxBase & { center?: boolean, children?: Child, onPress?: () => void }
     text: { key?: string, color?: string, size?: number, children?: string | number | (string|number)[] }

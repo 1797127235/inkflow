@@ -157,7 +157,7 @@ void Preferences::cycle() const {
     if (root.empty())
         return;
     constexpr std::array stock{"nocturne","jade","paper","lilac","blossom","brass","tide","apricot",
-        "bamboo","terminal","dusk","minimal","glass","cyber","orbit","fan","moonrise"};
+        "bamboo","terminal","dusk","minimal","glass","cyber","orbit","fan","whale","moonrise"};
     auto current = read(root + L"active");
     auto it = std::find(stock.begin(), stock.end(), current.empty() ? "nocturne" : current);
     auto next = it == stock.end() || ++it == stock.end() ? stock.front() : *it;

@@ -1,0 +1,29 @@
+{
+  "api": 2,
+  "name": "鲸鱼娘",
+  "height": 108,
+  "fontSize": 17,
+  "weight": 500,
+  "maxChars": 12,
+  "maxTextWidth": 170,
+  "longLead": true,
+  "center": false,
+  "fps": 11,
+  "assets": [
+    "watch-0.png",
+    "watch-1.png",
+    "watch-2.png",
+    "watch-3.png",
+    "watch-4.png",
+    "watch-5.png",
+    "watch-6.png",
+    "watch-7.png"
+  ],
+  "artwork": {
+    "author": "Dejavu Moe",
+    "title": "DeepSeek 鲸鱼娘 · 076 在看",
+    "source": "https://github.com/DejavuMoe/deepseek_wale_girl/blob/2e471f37d66fcc71274946d91f44da09c44fb7ad/gifs/076_watching.gif",
+    "changes": "8 frames extracted, cropped to the upper rim of the picture frame and scaled to 228x162.",
+    "license": "MIT License\n\nCopyright (c) 2026 Dejavu Moe\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n"
+  }
+}

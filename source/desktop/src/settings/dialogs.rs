@@ -179,7 +179,7 @@ impl State {
                 self.dialog = Some(ImportProfile);
             }
             ThemeIn => {
-                let raw = read(&path, 2_000_000)?;
+                let raw = read(&path, inkflow_desktop::assets::PACKAGE_LIMIT)?;
                 let text = raw.trim();
                 let text = if let Some(fence) =
                     text.strip_prefix("```").and_then(|v| v.strip_suffix("```"))

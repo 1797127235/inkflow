@@ -115,11 +115,12 @@ def main():
         themes = stage / "themes"
         for name in ("nocturne", "jade", "paper", "lilac", "blossom", "brass", "tide",
                      "apricot", "bamboo", "terminal", "dusk", "minimal", "glass",
-                     "cyber", "orbit", "fan"):
+                     "cyber", "orbit", "fan", "whale"):
             folder = themes / name
             folder.mkdir(parents=True)
             for filename in ["manifest.json", "index.tsx"] + (["palette.ts"] if name == "glass" else []):
                 shutil.copyfile(ROOT / "themes" / name / filename, folder / filename)
+        shutil.copytree(ROOT / "themes/whale/assets", themes / "whale/assets")
         # The gallery example also serves as a non-rectangular hit test.
         moon = json.loads((ROOT / "docs/moonrise.json").read_text(encoding="utf-8"))
         sample = themes / "moonrise"

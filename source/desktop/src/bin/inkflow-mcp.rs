@@ -43,6 +43,8 @@ struct Design {
     manifest: BTreeMap<String, V>,
     tsx: String,
     modules: Option<BTreeMap<String, String>>,
+    /// PNG filenames declared in manifest.assets, mapped to standard Base64.
+    assets: Option<BTreeMap<String, String>>,
     #[serde(default)]
     validate_only: bool,
 }
@@ -144,7 +146,7 @@ impl Server {
     async fn theme_apply(&self, Parameters(d): Parameters<Design>) -> Reply {
         self.run("themes", move |s| {
             let files =
-                themes::unpack(&json!({"manifest":d.manifest,"tsx":d.tsx,"modules":d.modules}))?;
+                themes::unpack(&json!({"manifest":d.manifest,"tsx":d.tsx,"modules":d.modules,"assets":d.assets}))?;
             s.switch_theme(None, Some(files), true, d.validate_only)
         })
         .await

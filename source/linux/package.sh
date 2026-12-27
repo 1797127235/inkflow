@@ -33,10 +33,11 @@ for cmd in start install theme uninstall mcp; do
     chmod 755 "$dest/$cmd.sh"
 done
 cp docs/{appearance,typing,candidates,settings,ai,nocturne,moonrise}.png docs/input.gif docs/moonrise.json "$dest/docs/"
-for theme in nocturne jade paper lilac blossom brass tide apricot bamboo terminal dusk minimal glass cyber orbit fan; do
+for theme in nocturne jade paper lilac blossom brass tide apricot bamboo terminal dusk minimal glass cyber orbit fan whale; do
     cp --parents "themes/$theme"/{index.tsx,manifest.json} "$dest"
 done
 cp themes/glass/palette.ts "$dest/themes/glass/"
+cp --parents themes/whale/assets/*.png "$dest"
 cp -r resources "$dest/"
 mkdir -p "$dest/licenses"
 cp -r licenses/{Fcitx5-copyright,renderer,sentence-model-Apache-2.0.txt} "$dest/licenses/"

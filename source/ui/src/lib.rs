@@ -282,6 +282,7 @@ mod unit {
     }
 }
 
+pub mod assets;
 pub mod join;
 pub mod surface;
 pub mod theme;

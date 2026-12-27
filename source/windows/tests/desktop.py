@@ -84,8 +84,16 @@ def run(directory):
                 assert smoke.wait(timeout=20) == 0
             call("undo_last")
             assert call("config_export")["settings"]["output_script"] == "simplified"
-            assert len(call("theme_list")["themes"]) == 17
+            assert len(call("theme_list")["themes"]) == 18
             assert "sdk.tsx" in call("theme_sdk")
+            whale = call("theme_read", theme_id="whale")
+            assert set(whale["assets"]) == set(whale["manifest"]["assets"])
+            assert whale["assets"]["watch-0.png"].startswith("iVBORw0KGgo")
+            call("theme_apply", deny=True, **dict(whale, assets={}))
+            assert call("theme_apply", validate_only=True, **whale)["valid"]
+            assert call("theme_apply", **whale)["applied"]
+            assert call("theme_read") == whale
+            call("undo_last")
             theme = call("theme_read", theme_id="glass")
             call("theme_apply", deny=True, manifest=theme["manifest"], tsx="export ???")
             assert call("theme_apply", validate_only=True, **theme)["valid"]

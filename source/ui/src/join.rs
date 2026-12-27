@@ -148,6 +148,7 @@ struct Painted {
 struct Stage {
     labels: Vec<Label>,
     built: Vec<Painted>,
+    stickers: usize,
     width: Option<usize>,
 }
 struct Hit {
@@ -233,7 +234,33 @@ pub struct Panel {
 }
 impl Panel {
     pub fn new(cfg: Config, files: Sources) -> Result<Self, String> {
+        Self::with_images(cfg, files, Default::default())
+    }
+    pub(crate) fn with_images(
+        cfg: Config,
+        files: Sources,
+        images: std::collections::BTreeMap<String, rune::Pixels>,
+    ) -> Result<Self, String> {
         let shared = Rc::new(RefCell::new(Stage::default()));
+        let counter = shared.clone();
+        let sticker = HostNode::new("imeSticker", move |a| {
+            super::leaf(a)?;
+            let mut stage = counter.borrow_mut();
+            stage.stickers += 1;
+            if stage.stickers > 16 {
+                return Err("E_STICKERS".into());
+            }
+            let name = a.string("assetName").ok_or("E_ASSET_NAME")?;
+            let image = images.get(name).ok_or("E_ASSET_MISSING")?;
+            let w = a.number("imageWidth").ok_or("E_WIDTH")?;
+            let h = a.number("imageHeight").ok_or("E_HEIGHT")?;
+            if !(1.0..=W as f64).contains(&w) || !(1.0..=H as f64).contains(&h) {
+                return Err("E_IMAGE_SIZE".into());
+            }
+            // Native pixels participate in Rune paint order but never in candidate hit maps.
+            Ok(rune::el().size(w as f32, h as f32).pixels(image))
+        })
+        .props(|k| matches!(k, "assetName" | "imageWidth" | "imageHeight"));
         let handle = shared.clone();
         let frameref = shared.clone();
         let frame = HostNode::new("imeFrame", move |a| {
@@ -348,6 +375,7 @@ impl Panel {
             files,
             super::options()
                 .node(frame)
+                .node(sticker)
                 .node(candidate)
                 .time_limit(Duration::from_millis(35))
                 .memory_limit(24 << 20),
@@ -416,6 +444,7 @@ impl Panel {
             }
             stage.width = None;
             stage.built.clear();
+            stage.stickers = 0;
             payload(p, &stage.labels, &self.cfg, seconds)
         };
         let mut changed = Ok(());

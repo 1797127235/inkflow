@@ -5,6 +5,8 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+rune-codecs = { path = "../rune/crates/rune-codecs" }
+base64 = "=0.22.1"
 libc.workspace = true
 rune-staging = {path="../rune/crates/rune-staging"}
 memmap2 = "0.9.12"

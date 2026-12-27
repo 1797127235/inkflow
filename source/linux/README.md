@@ -40,7 +40,7 @@
 - IBus 输入时，在更新预编辑前记录当前行的插入位置。横向滚动时不跟随越界的拼音末尾。换行、缩放、切换输入框或结束组词时重新定位。
 - 自动模式先启动 Rune CPU。主题有动画、声明需要 GPU 或 CPU 绘制失败时，渲染进程请求切换。新进程在独立缓冲区完成预热后接管当前页，旧进程退出。手动模式固定后端。
 - ui/src/main.rs 是独立的 Rune 渲染进程。Fcitx5 经 SOCK_SEQPACKET 发送当前页，「Rune 静态」模式用 Rune 的 CpuPainter、Scene 和文字图集直接绘制，转换预乘 BGRA 为 RGBA。「Rune 动画」模式保留 GPU 离屏绘制和回读。两者都使用三个 memfd 槽位。D-Bus 传递文件描述符、帧号、锚点和点击区域。Shell 异步读出本帧并上传纹理。「系统候选」模式不启动渲染进程。
-- [ui/src/theme.rs](../ui/src/theme.rs) 处理磁盘主题、试排、热替换与回退。ui/src/join.rs 负责文字与候选布局，将 Rune 轮廓按奇偶规则转换为水平命中条。ui/src/generated.rs 是本版已生成的绑定快照。[SDK](../../sdk/README.md) 包含 TypeScript 声明与运行时工具。[themes](../../themes/) 下的 11 套横排主题和 5 套实验主题会随程序安装。[docs/themes](../../docs/themes/) 中的 6 个 JSON 是供用户手动导入的示例，打包时随文档复制，不注册为内置主题。构建时嵌入 SDK 与兜底的素笺，正常使用时从安装目录读取主题。
+- [ui/src/theme.rs](../ui/src/theme.rs) 处理磁盘主题、试排、热替换与回退。ui/src/join.rs 负责文字与候选布局，将 Rune 轮廓按奇偶规则转换为水平命中条。ui/src/generated.rs 是本版已生成的绑定快照。[SDK](../../sdk/README.md) 包含 TypeScript 声明与运行时工具。[themes](../../themes/) 下的 12 套横排主题和 5 套实验主题会随程序安装。[docs/themes](../../docs/themes/) 中的 6 个 JSON 是供用户手动导入的示例，打包时随文档复制，不注册为内置主题。构建时嵌入 SDK 与兜底的素笺，正常使用时从安装目录读取主题。
 - extension/ 是正式 GNOME Shell 扩展，只负责展示、定位和转发选词意图。Fcitx5 核对当前输入上下文、视图和引擎修订号后调用 commitString。
 - [水杉原生引擎](https://crates.io/crates/msime-engine/0.2.0) 编入 `libinkflow_core.so`，由插件和命令行查词程序共用。安装包内的 `licenses/rust/SOURCE.txt` 列出锁定的依赖和源码链接。全拼 2.0.41 数据包见 ../../resources/README.md 和 ../../resources/licenses/。来源为 [水杉发布页](https://github.com/metasequoiaime/msime/releases/tag/msime-engine-capi-v0.1.2)。
 - [水杉整句排序模型 model-v1](https://github.com/metasequoiaime/chinese-ime-lm/releases/tag/model-v1) 使用原版 sentence-model.safetensors，SHA-256 见 pins.json，声明见 ../../licenses/sentence-model-Apache-2.0.txt。

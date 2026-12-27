@@ -15,6 +15,8 @@ pub mod collections;
 pub mod health;
 pub mod lexicon;
 pub mod locale;
+#[path = "../../ui/src/assets.rs"]
+pub mod assets;
 pub mod themes;
 #[cfg(windows)]
 #[path = "../../windows/desktop/mod.rs"]

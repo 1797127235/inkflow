@@ -1,6 +1,7 @@
 // The TSF DLL never loads Rune or runs theme scripts. A long-lived worker owns
 // the renderer, and the host's stdin pipe bounds its lifetime.
 use inkflow_panel::{
+    assets,
     join::{Map, Page},
     surface::Painter,
     theme::{self, Bundle, Live},
@@ -68,7 +69,7 @@ impl Themes {
         if !theme::safe_name(id) || dest.exists() || self.stock.join("themes").join(id).exists() {
             return Err("Choose a new theme ID".into());
         }
-        let json = theme::read(path, 1_048_576)?;
+        let json = theme::read(path, assets::PACKAGE_LIMIT)?;
         let value: serde_json::Value =
             serde_json::from_str(json.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
         let mut files = match &value["modules"] {
@@ -82,7 +83,8 @@ impl Themes {
         };
         files.insert("manifest.json".into(), value["manifest"].to_string().into());
         files.insert("index.tsx".into(), value["tsx"].clone());
-        let files = serde_json::Value::Object(files);
+        let mut files = serde_json::Value::Object(files);
+        assets::attach(&mut files, &value["assets"])?;
         let mut bundle = Bundle::draft(&files)?;
         bundle.id = id.into();
         Self::verify(&bundle, false)?;
@@ -90,7 +92,16 @@ impl Themes {
         let tmp = dir.join(format!(".import-{}", std::process::id()));
         fs::create_dir(&tmp).map_err(|e| e.to_string())?;
         let write = || -> io::Result<()> {
+            if !bundle.images().is_empty() {
+                fs::create_dir(tmp.join("assets"))?;
+                for (name, image) in bundle.images() {
+                    fs::write(tmp.join("assets").join(name), &*image.bytes)?;
+                }
+            }
             for (name, text) in files.as_object().unwrap() {
+                if name.starts_with(assets::PREFIX) {
+                    continue;
+                }
                 fs::write(tmp.join(name), text.as_str().unwrap())?;
             }
             fs::rename(&tmp, &dest)

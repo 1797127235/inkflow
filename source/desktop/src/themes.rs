@@ -1,11 +1,12 @@
-//! Only manifest + named TS(X) sources cross the theme boundary.
+//! Theme snapshots hash both source and declared PNG assets.
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
-pub const STOCK: [&str; 16] = [
+pub const STOCK: [&str; 17] = [
     "nocturne", "jade", "paper", "lilac", "blossom", "brass", "tide", "apricot", "bamboo",
-    "terminal", "dusk", "minimal", "glass", "cyber", "orbit", "fan",
+    "terminal", "dusk", "minimal", "glass", "cyber", "orbit", "fan", "whale",
 ];
 pub const STYLES: [(&str, &str); 3] = [("ink", "墨黑"), ("line", "细线"), ("white", "白瓷")];
 pub fn id(s: &str) -> bool {
@@ -17,10 +18,11 @@ fn module(s: &str) -> bool {
     s.rsplit_once('.')
         .is_some_and(|(stem, ext)| id(stem) && matches!(ext, "ts" | "tsx"))
 }
-fn validate(files: &V) -> Result<()> {
+fn validate(files: &V) -> Result<assets::Images> {
     let map = files.as_object().context("主题格式错误")?;
+    let images = assets::from_files(files, &manifest(files)).map_err(anyhow::Error::msg)?;
     ensure!(
-        map.len() <= 25
+        map.len() - images.len() <= 25
             && files["index.tsx"]
                 .as_str()
                 .is_some_and(|v| !v.trim().is_empty()),
@@ -28,6 +30,9 @@ fn validate(files: &V) -> Result<()> {
     );
     let mut bytes = 0;
     for (name, text) in map {
+        if name.starts_with(assets::PREFIX) {
+            continue;
+        }
         let n = text.as_str().context("源码格式错误")?.len();
         if name == "manifest.json" {
             ensure!(n <= 4096, "主题配置过大");
@@ -43,7 +48,7 @@ fn validate(files: &V) -> Result<()> {
             .is_some_and(|n| !n.trim().is_empty()),
         "缺少主题名称"
     );
-    Ok(())
+    Ok(images)
 }
 pub fn manifest(files: &V) -> V {
     serde_json::from_str(files["manifest.json"].as_str().unwrap_or("")).unwrap_or(V::Null)
@@ -60,6 +65,7 @@ pub fn unpack(v: &V) -> Result<V> {
             && files.get("manifest.json").is_none(),
         "无效模块"
     );
+    assets::attach(&mut files, &v["assets"]).map_err(anyhow::Error::msg)?;
     files["index.tsx"] = v["tsx"].clone();
     files["manifest.json"] = json!(dump(&v["manifest"]));
     validate(&files)?;
@@ -70,12 +76,29 @@ pub fn bundle(mut files: V) -> V {
     let map = files.as_object_mut().unwrap();
     map.remove("manifest.json");
     let tsx = map.remove("index.tsx").unwrap_or_default();
-    json!({"manifest":m,"tsx":tsx,"modules":files})
+    let mut images = json!({});
+    map.retain(|path, data| {
+        if let Some(name) = path.strip_prefix(assets::PREFIX) {
+            images[name] = data.take();
+            return false;
+        }
+        true
+    });
+    let mut result = json!({"manifest":m,"tsx":tsx,"modules":files});
+    if images != json!({}) {
+        result["assets"] = images;
+    }
+    result
 }
 fn write_dir(dir: &Path, files: &V) -> Result<()> {
-    validate(files)?;
+    let images = validate(files)?;
+    for (name, image) in images {
+        put(&dir.join("assets").join(name), &*image.bytes)?;
+    }
     for (name, text) in files.as_object().unwrap() {
-        put(&dir.join(name), text.as_str().unwrap())?;
+        if !name.starts_with(assets::PREFIX) {
+            put(&dir.join(name), text.as_str().unwrap())?;
+        }
     }
     Ok(())
 }
@@ -134,7 +157,10 @@ impl Store {
         let dir = self.theme_dir(key);
         let mut files = json!({});
         if !dir.exists() && key.starts_with("studio-") {
-            files = self.load(&format!("themes/{key}.json"));
+            files = serde_json::from_str(&read(
+                &self.home.join(format!("themes/{key}.json")),
+                assets::PACKAGE_LIMIT,
+            )?)?;
         } else {
             ensure!(!dir.is_symlink() && dir.is_dir(), "主题不存在");
             for entry in fs::read_dir(&dir)? {
@@ -144,6 +170,11 @@ impl Store {
                     ensure!(files.as_object().unwrap().len() < 25, "主题模块过多");
                     files[&name] = json!(read(&entry.path(), 65536)?);
                 }
+            }
+            for (name, image) in
+                assets::load(&dir, &manifest(&files), None).map_err(anyhow::Error::msg)?
+            {
+                files[format!("{}{name}", assets::PREFIX)] = json!(STANDARD.encode(&*image.bytes));
             }
         }
         validate(&files)?;
@@ -386,5 +417,50 @@ impl Store {
         m["name"] = json!(key);
         files["manifest.json"] = json!(dump(&m));
         self.publish_files(key, &files)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sticker_package_roundtrip_and_rejections() -> Result<()> {
+        let bytes = include_bytes!("../../../themes/whale/assets/watch-0.png");
+        let data = STANDARD.encode(bytes);
+        let package = json!({
+            "manifest":{"name":"Demo","assets":["blink.png"]},
+            "tsx":"export default 1","modules":{},"assets":{"blink.png":data}
+        });
+        let files = unpack(&package)?;
+        assert_eq!(bundle(files.clone()), package);
+        let dir = tempfile::tempdir()?;
+        write_dir(dir.path(), &files)?;
+        let images = assets::load(dir.path(), &manifest(&files), None).unwrap();
+        assert_eq!(&*images["blink.png"].bytes, bytes);
+        for list in [
+            json!([]),
+            json!(["../blink.png"]),
+            json!(["CON.png"]),
+            json!(["blink.png", "Blink.png"]),
+            json!(["other.png"]),
+        ] {
+            let mut bad = package.clone();
+            bad["manifest"]["assets"] = list;
+            assert!(unpack(&bad).is_err());
+        }
+        let mut bad = package.clone();
+        bad["assets"]["blink.png"] = json!("!invalid");
+        assert!(unpack(&bad).is_err());
+        bad["assets"]["blink.png"] = json!(STANDARD.encode(vec![0; 512 * 1024 + 1]));
+        assert!(unpack(&bad).is_err());
+        #[cfg(unix)]
+        {
+            let file = dir.path().join("assets/blink.png");
+            fs::rename(&file, dir.path().join("outside.png"))?;
+            std::os::unix::fs::symlink("../outside.png", file)?;
+            assert!(assets::load(dir.path(), &manifest(&files), Some(&images)).is_err());
+        }
+        Ok(())
     }
 }

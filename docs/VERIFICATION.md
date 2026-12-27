@@ -32,7 +32,7 @@ Wine 记事本在修复旧接口注册后仍只写入拼音原文，加载日志
 | 检查 | 范围与运行条件 |
 | --- | --- |
 | Rust 库测试 | 有 `source/rune/Cargo.toml` 时，运行 `inkflow-desktop` 和 `inkflow-panel` 的 `--lib` 测试 |
-| 主题校验 | 调用 `lib/inkflow-panel --check` 检查 16 套随包主题，对 1～5 个候选逐项切换高亮。6～9 项的显示需另查 |
+| 主题校验 | 调用 `lib/inkflow-panel --check` 检查 17 套随包主题，对 1～5 个候选逐项切换高亮。6～9 项的显示需另查 |
 | 拼音方案 | 全拼和五种双拼分别输入 `nihao`、`ni`、`nihc`，检查输出包含「你好」且第二行有 3 项 |
 | 核心回放 | 缓存中存在 `release/libinkflow_core.a` 时，编译并运行 [tests/input.cpp](../tests/input.cpp)，检查指定案例的候选与上屏结果。缺少静态库时脚本会提示并跳过 |
 

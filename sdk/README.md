@@ -1,6 +1,6 @@
 # InkFlow UI SDK · 主题协议 API 2（InkFlow 0.18.0）
 
-一个主题由可编辑的 TSX 入口、可选的本地 TypeScript 模块和 manifest.json 组成。每次刷新都在单独的渲染进程中创建新的 PsychoScript 实例，由 Rune 完成实际布局、绘制和文字测量。应用只加载选定的本地主题。这个 SDK 是为输入法打包的一部分 Rune API，未覆盖整个框架。
+一个主题由可编辑的 TSX 入口、manifest.json、可选的本地 TypeScript 模块和 PNG 贴图 组成。每次刷新都在单独的渲染进程中创建新的 PsychoScript 实例，由 Rune 完成实际布局、绘制和文字测量。应用只加载选定的本地主题。这个 SDK 是为输入法打包的一部分 Rune API，未覆盖整个框架。
 
 ## 日常横排
 
@@ -16,7 +16,7 @@
 
 在「个性化 → 视觉主题 → 自定义主题 → 管理 → 导入主题」选择含 `manifest` 对象和 `tsx` 字符串的 JSON。通过隔离校验后应用为副本。渲染方式选择「自动」「Rune 静态」或「Rune 动画」。
 
-通过 MCP 开发时，调用 `theme_sdk` 获取 SDK 与示例，调用 `theme_read` 获取当前主题。保留所需的 modules，编辑 manifest 和 TSX。先传 `validate_only: true` 调用 `theme_apply`，再提交相同内容并去掉该选项。用 `theme_list` 与 `theme_select` 切换，或用 `undo_last` 回到之前的主题。
+通过 MCP 开发时，调用 `theme_sdk` 获取 SDK 与示例，调用 `theme_read` 获取当前主题。保留所需的 modules 和 assets，编辑 manifest 和 TSX。先传 `validate_only: true` 调用 `theme_apply`，再提交相同内容并去掉该选项。用 `theme_list` 与 `theme_select` 切换，或用 `undo_last` 回到之前的主题。
 
 自动模式下，`fps` 大于 0 时使用 Rune GPU。静态主题默认用 Rune CPU，依赖 GPU 特效的主题可在 manifest.json 中设置 `"requiresGpu": true`。手动模式优先。
 
@@ -35,7 +35,7 @@ bash theme.sh check my-theme
 bash theme.sh minimal
 ```
 
-`new` 从已安装的 minimal 复制入口和清单。新目录名可使用 1 至 48 个英文字母、数字、短横线和下划线，请避开命令名 list、new 和 check。自建主题可以用命令选择。使用 Rune 候选窗且场景未指定主题时，组词中按 F6 可循环切换 11 套内置横排主题。不能直接编辑解压目录并期待已安装的实例跟着刷新。
+`new` 从已安装的 minimal 复制入口和清单。新目录名可使用 1 至 48 个英文字母、数字、短横线和下划线，请避开命令名 list、new 和 check。自建主题可以用命令选择。使用 Rune 候选窗且场景未指定主题时，组词中按 F6 可循环切换 12 套内置横排主题。不能直接编辑解压目录并期待已安装的实例跟着刷新。
 
 ## 清单与入口
 
@@ -67,6 +67,23 @@ export default theme(s => {
   </box>
 })
 ```
+
+## 透明 PNG 和帧动画
+
+[鲸鱼娘](../themes/whale/index.tsx) 在候选行上方留出透明区域，角色的双手搭在右上边框。8 帧贴图取自 Dejavu Moe 的 [076 在看](https://github.com/DejavuMoe/deepseek_wale_girl/blob/2e471f37d66fcc71274946d91f44da09c44fb7ad/gifs/076_watching.gif)，保留角色和相框上沿并缩小。原作者的 MIT 许可随 [清单](../themes/whale/manifest.json) 一起导出。贴图跟随 JSX 的绘制顺序，不产生候选点击区域。用 `imeFrame` 的实际宽度定位贴图，避免在只有一个短词时裁掉角色。
+
+把静态 PNG 放入主题目录下的 `assets/`，在 `manifest.json` 声明文件名，如 `"assets":["idle.png","blink.png"]`。从 `../../sdk/sdk` 导入 `sticker` 或 `animation`，在 `<box>` 内按需要选择一种写法。
+
+```tsx
+{sticker("idle.png", width-82, 3, 80, 60)}
+{animation(s.seconds, ["idle.png","idle.png","idle.png","blink.png"], 4, width-82, 3, 80, 60)}
+```
+
+- `sticker(name,x,y,w,h,opacity=1)` 按逻辑像素指定左上角和绘制尺寸，透明度取 0 至 1。图像会缩放到给定尺寸，请保持原图宽高比。
+- `animation(seconds,frames,fps,x,y,w,h,loop=true)` 按时间选帧。重复文件名可延长停留时间，末尾传 `false` 可停在最后一帧。建议清单的刷新率与帧序列的播放速率一致，最高 24 帧/秒。清单 `fps:0` 不连续刷新，Linux 强制静态模式显示首帧。
+- 每个主题最多 32 张静态 PNG，文件合计上限 512 KiB，单张不超过 1024 × 1024，合计不超过 2,097,152 像素。每帧最多绘制 16 个贴图。使用分开的 PNG 帧，不支持 APNG。主题加载时解码，逐帧复用。
+- 只填文件名，主干限 1 至 48 个英文字母、数字、下划线或短横线，后缀为小写 `.png`。避开 Windows 保留设备名，不允许仅大小写不同的重名、子目录或符号链接。
+- 设置中心导出的 JSON 和 MCP 的 `theme_read`、`theme_apply` 使用顶层 `assets` 对象，键为清单中的文件名，值为 PNG 字节的标准 Base64 字符串，无数据 URI 前缀。普通主题可省略此字段。JSON 文件导入上限为 2,000,000 字节。
 
 ## 接口
 

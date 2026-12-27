@@ -37,7 +37,12 @@ fn subscribe(root: &Path, scene: &str) -> Option<File> {
     let name = crate::theme::read(&root.join("active"), 96).unwrap_or_default();
     let name = if scene.is_empty() { &name } else { scene };
     if crate::theme::safe_name(name.trim()) {
-        add(&themes.join(name.trim()))?;
+        let theme = themes.join(name.trim());
+        add(&theme)?;
+        let assets = theme.join("assets");
+        if assets.is_dir() {
+            add(&assets)?;
+        }
     }
     Some(file)
 }

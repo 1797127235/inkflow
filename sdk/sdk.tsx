@@ -34,3 +34,16 @@ export function arc(x:number,y:number,r:number,start:number,end:number,n=28):Poi
   for(let i=0;i<=n;i++)pts.push(point(x,y,r,start+(end-start)*i/n))
   return pts
 }
+
+// Images live in the current theme's assets/ directory. They never create hit regions.
+export function sticker(name:string,x:number,y:number,w:number,h:number,opacity=1){
+  return <imeSticker assetName={name} pin={{left:x,top:y}} imageWidth={w} imageHeight={h} opacity={opacity}/>
+}
+
+// Repeated names hold a pose. Pass elapsed time relative to an event for a one-shot.
+export function animation(seconds:number,frames:readonly string[],fps:number,
+                          x:number,y:number,w:number,h:number,loop=true){
+  if(!frames.length || !(fps>0 && fps<=24)) throw new Error("E_ANIMATION")
+  const tick=Math.floor(Math.max(0,seconds)*fps)
+  return sticker(frames[loop?tick%frames.length:Math.min(tick,frames.length-1)],x,y,w,h)
+}

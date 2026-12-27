@@ -28,7 +28,7 @@ for cmd in start install theme uninstall mcp; do
     printf '%s\n' '#!/bin/sh' 'exec /bin/sh "$(dirname "$0")/scripts/'"$cmd"'.sh" "$@"' > "$dest/$cmd.sh"
     chmod 755 "$dest/$cmd.sh"
 done
-cp docs/{appearance,typing,candidates,settings,ai}.png docs/input.gif "$dest/docs/"
+cp docs/{appearance,typing,candidates,settings,ai,nocturne,moonrise}.png docs/input.gif docs/moonrise.json "$dest/docs/"
 for theme in nocturne jade paper lilac blossom brass tide apricot bamboo terminal dusk minimal glass cyber orbit fan; do
     cp --parents "themes/$theme"/{index.tsx,manifest.json} "$dest"
 done

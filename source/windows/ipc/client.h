@@ -5,7 +5,7 @@
 #include <vector>
 
 struct Frame {
-    bool handled{}, native{};
+    bool handled{}, native{}, hasPrev{}, hasNext{};
     std::string theme;
     uint64_t token{};
     std::vector<unsigned char> visual;

@@ -64,6 +64,7 @@ pub struct Page {
     pub caret: usize,
     pub focus_end: usize,
     pub offset: u32,
+    pub has_next: bool,
     pub selected: u32,
     pub size: u32,
     pub words: Vec<String>,
@@ -998,6 +999,7 @@ impl Active {
         p.actions.fill(0);
         let start = p.offset as usize;
         let visible = self.count().saturating_sub(start).min(p.size as usize);
+        p.has_next = start + visible < self.count();
         p.words.resize_with(visible, String::new);
         for (slot, text) in p.words.iter_mut().enumerate() {
             let index = self.native(start + slot);
@@ -1208,6 +1210,9 @@ impl Session {
         }
     }
     pub fn key(&mut self, key: u32, shift: bool, token: u64, row: u32) -> Result<(KeyResult, u32)> {
+        if matches!(key, PREV | NEXT) && token != 0 && token != self.page.token {
+            return Err(STALE);
+        }
         let pointed = matches!(key, PICK..=LAST | REPLACE);
         if pointed && (token != self.page.token || row as usize >= self.page.words.len()) {
             return Err(STALE);
@@ -1309,19 +1314,23 @@ impl Session {
             p.selected = index % size;
         } else if len > 0 && key == READING {
             a.reading = !a.reading;
-        } else if len > 0 && matches!(key, UP | DOWN) {
-            p.selected = (p.selected + if key == UP { len - 1 } else { 1 }) % len;
-        } else if len > 0 && matches!(key, PREV | NEXT) {
-            if key == NEXT && p.offset == 0 && a.engine.expand_initial_candidates() {
+        } else if len > 0 && matches!(key, UP | DOWN | PREV | NEXT) {
+            // Only widen a lazy initial-letter query when crossing its first page.
+            let forward = key == NEXT || (key == DOWN && p.selected + 1 == len);
+            if forward && p.offset == 0 && a.engine.expand_initial_candidates() {
                 a.refresh();
             }
-            if key == NEXT && ((p.offset + p.size) as usize) < a.count() {
-                p.offset += p.size;
-            }
-            if key == PREV {
-                p.offset = p.offset.saturating_sub(p.size);
-            }
-            p.selected = 0;
+            let last = a.count().saturating_sub(1) as u32;
+            let current = p.offset + p.selected;
+            let target = match key {
+                UP => current.saturating_sub(1),
+                DOWN => (current + 1).min(last),
+                PREV if p.offset > 0 => p.offset - p.size,
+                NEXT if p.offset + p.size <= last => p.offset + p.size,
+                _ => current,
+            };
+            p.offset = target / p.size * p.size;
+            p.selected = target % p.size;
         } else {
             let visible = p.offset + if pointed { row } else { p.selected };
             result = a.dispatch(key, shift, visible as usize, p.offset as usize)?;

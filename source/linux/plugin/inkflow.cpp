@@ -66,6 +66,7 @@ struct State final : InputContextProperty {
     bool numeric = false, url = false, prediction = false, history = false;
     uint64_t token = 0;
     uint32_t view = 0, offset = 0, selected = 0, count = 5, caret = 0, focusEnd = 0;
+    bool hasNext = false;
     string raw, shown, pendingClosers;
     struct Recall {
         string keys, word;
@@ -84,6 +85,11 @@ struct State final : InputContextProperty {
         uint32_t selected;
     };
     std::unique_ptr<SavedPage> emoji;
+    unsigned paging() const {
+        if (emoji || prediction || rows.empty())
+            return 0;
+        return (offset ? 1u : 0u) | (hasNext ? 2u : 0u);
+    }
     void restorePage() {
         if (!emoji)
             return;
@@ -129,6 +135,7 @@ struct State final : InputContextProperty {
         focusEnd = frame.focus_end;
         count = frame.page_size;
         offset = frame.offset;
+        hasNext = frame.has_next;
         selected = frame.selected;
         rows.clear();
         for (uint32_t i = 0; i < frame.count; ++i)
@@ -148,6 +155,7 @@ struct State final : InputContextProperty {
         pendingClosers.clear();
         token = 0;
         offset = selected = view = caret = focusEnd = 0;
+        hasNext = false;
         custom = waiting = false;
         preeditOrigin = Rect();
     }
@@ -159,6 +167,30 @@ struct Entry final : CandidateWord {
     void select(InputContext *ic) const override {
         auto cb = pick;
         cb(ic);
+    }
+};
+// Fcitx owns the native window, but the decoder owns the page and its indices.
+class PageList final : public CommonCandidateList {
+    unsigned directions;
+    std::function<void(unsigned)> turn;
+  public:
+    PageList(unsigned mask, std::function<void(unsigned)> cb)
+        : directions(mask), turn(std::move(cb)) {}
+    bool hasPrev() const override { return directions & 1; }
+    bool hasNext() const override { return directions & 2; }
+    bool usedNextBefore() const override { return hasPrev(); }
+    // Publishing the new list may destroy this one before the callback returns.
+    void prev() override {
+        if (hasPrev()) {
+            auto cb = turn;
+            cb(INK_PREV);
+        }
+    }
+    void next() override {
+        if (hasNext()) {
+            auto cb = turn;
+            cb(INK_NEXT);
+        }
     }
 };
 bool secret(InputContext *ic) {
@@ -661,7 +693,7 @@ class Engine final : public InputMethodEngineV3 {
         for (auto value : state(ic)->actions)
             mask += std::to_string(value) + ",";
         mask.back() = ']';
-        boxes.insert(brace + 1, mask + ",");
+        boxes.insert(brace + 1, mask + ",\"paging\":" + std::to_string(state(ic)->paging()) + ",");
         m << seq << slot << w << boxes;
         anchor(m, ic);
         uploading = seq;
@@ -751,7 +783,11 @@ class Engine final : public InputMethodEngineV3 {
             const bool draw = canDraw(ic);
             timedView = keyTime && draw ? s->view : 0;
             frameTime = keyTime;
-            auto list = std::make_unique<CommonCandidateList>();
+            auto list = std::make_unique<PageList>(s->paging(), [this, v = s->view](unsigned key) {
+                auto *target = active.get();
+                if (valid(target) && state(target)->view == v && !state(target)->custom)
+                    dispatch(target, key);
+            });
             list->setSelectionKey({Key(FcitxKey_1), Key(FcitxKey_2), Key(FcitxKey_3),
                                    Key(FcitxKey_4), Key(FcitxKey_5), Key(FcitxKey_6),
                                    Key(FcitxKey_7), Key(FcitxKey_8), Key(FcitxKey_9)});
@@ -1528,6 +1564,13 @@ class Engine final : public InputMethodEngineV3 {
                     writeWorker("C\t" + std::to_string(id) + "\t" + std::to_string(x) + "\t" +
                                 std::to_string(y) + "\t" + std::to_string(row));
                 }
+            } else if (m.member() == "Turn" && m.signature() == "uu") {
+                uint32_t id, direction;
+                m >> id >> direction;
+                auto *ic = active.get();
+                if (id && id == current && valid(ic) && state(ic)->view == id && state(ic)->custom &&
+                    (direction == 1 || direction == 2) && (state(ic)->paging() & direction))
+                    dispatch(ic, direction == 1 ? INK_PREV : INK_NEXT);
             } else if (m.member() == "Manage" && m.signature() == "uuu") {
                 uint32_t id, row, op;
                 m >> id >> row >> op;

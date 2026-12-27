@@ -2,12 +2,42 @@
 #include <commctrl.h>
 #include <windowsx.h>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 namespace {
+constexpr int pagerWidth = 62, pagerHeight = 32, pagerGap = 5;
+// Paint outside the unmodified theme surface, in the same logical coordinates as hit().
+void paintPager(unsigned char *dst, SIZE size, int w, int h, const Frame &page) {
+    const double sx = double(w) / size.cx, sy = double(h) / size.cy;
+    const int left = w - pagerWidth, top = (h - pagerHeight) / 2;
+    for (int j = int(top / sy); j < size.cy && j * sy < top + pagerHeight; ++j) {
+        for (int i = int(left / sx); i < size.cx; ++i) {
+            double x = (i + .5) * sx - left, y = (j + .5) * sy - top;
+            double dx = std::max(0., std::abs(x - 31) - 19);
+            double dy = std::max(0., std::abs(y - 16) - 4);
+            double edge = std::sqrt(dx*dx + dy*dy) - 12;
+            if (edge >= .5) continue;
+            bool prev = x < 31;
+            double arrow = std::abs((prev ? 16-x : x-46) - 2.5 + std::abs(y-16));
+            double ink = std::clamp(1.9 - std::max(arrow, std::abs(y-16)-4.2), 0., 1.);
+            double alpha = std::clamp(.5-edge, 0., 1.);
+            double fg = (prev ? page.hasPrev : page.hasNext) ? 255 : 108;
+            double bg = 37 + 42 * std::clamp(edge+1.5, 0., 1.);
+            auto p = dst + (j * size.cx + i) * 4;
+            p[0] = static_cast<unsigned char>(((bg+5)*(1-ink)+fg*ink)*alpha);
+            p[1] = p[2] = static_cast<unsigned char>((bg*(1-ink)+fg*ink)*alpha);
+            p[3] = static_cast<unsigned char>(255*alpha);
+        }
+    }
+}
 // Render transparent pixels at the DPI of the editor, without changing its
 // process-wide awareness. Interpolate premultiplied components, including alpha.
-bool upload(HWND hwnd, POINT at, SIZE size, const unsigned char *pixels, int w, int h) {
+bool upload(HWND hwnd, POINT at, SIZE size, const unsigned char *pixels, int width, int h, const Frame &page) {
+    const bool pager = page.hasPrev || page.hasNext;
+    const int w = width - (pager ? pagerGap + pagerWidth : 0);
+    const int body = MulDiv(w, size.cx, width);
+    if (body < 1 || (pager && h < pagerHeight)) return false;
     BITMAPINFO info{};
     auto &header = info.bmiHeader;
     header.biSize = sizeof(header);
@@ -25,15 +55,18 @@ bool upload(HWND hwnd, POINT at, SIZE size, const unsigned char *pixels, int w, 
         DeleteDC(dc);
         return false;
     }
-    if (size.cx == w && size.cy == h) {
-        std::memcpy(bits, pixels, size_t(w) * h * 4);
+    auto dst = static_cast<unsigned char *>(bits);
+    if (pager) std::memset(bits, 0, size_t(size.cx) * size.cy * 4);
+    if (body == w && size.cy == h) {
+        for (int y = 0; y < h; ++y)
+            std::memcpy(dst + y*size.cx*4, pixels + y*w*4, size_t(w)*4);
     } else {
-        auto dst = static_cast<unsigned char *>(bits);
         for (int y = 0; y < size.cy; ++y) {
+            dst = static_cast<unsigned char *>(bits) + y*size.cx*4;
             int sy = std::max(0, (2*y + 1)*h*128 / int(size.cy) - 128);
             int top = sy >> 8, bottom = std::min(top + 1, h - 1), dy = sy & 255;
-            for (int x = 0; x < size.cx; ++x) {
-                int sx = std::max(0, (2*x + 1)*w*128 / int(size.cx) - 128);
+            for (int x = 0; x < body; ++x) {
+                int sx = std::max(0, (2*x + 1)*w*128 / body - 128);
                 int left = sx >> 8, right = std::min(left + 1, w - 1), dx = sx & 255;
                 for (int i = 0; i < 4; ++i) {
                     auto line = [&](int row) {
@@ -44,6 +77,7 @@ bool upload(HWND hwnd, POINT at, SIZE size, const unsigned char *pixels, int w, 
             }
         }
     }
+    if (pager) paintPager(static_cast<unsigned char *>(bits), size, width, h, page);
     auto old = SelectObject(dc, image);
     POINT origin{};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
@@ -60,6 +94,7 @@ void Panel::hide() {
     fallback.hide();
     visible = pressed = 0;
     pressedIndex = -1;
+    wheel = 0;
     page = {};
     pick = {};
     bands.clear();
@@ -173,6 +208,13 @@ bool Panel::draw() {
             return false;
         regions.push_back(area);
     }
+    if (page.hasPrev || page.hasNext) {
+        if (h < pagerHeight) return false;
+        unsigned x = w + pagerGap, y = (h - pagerHeight) / 2;
+        regions.push_back({x, y, x+31, y+pagerHeight, Previous});
+        regions.push_back({x+31, y, x+pagerWidth, y+pagerHeight, Next});
+        w += pagerWidth + pagerGap;
+    }
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
     if (!GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &monitor))
@@ -188,7 +230,7 @@ bool Panel::draw() {
     centered = field(3) != 0;
     POINT pos{};
     if (!position(size, pos)) return false;
-    if (!upload(window, pos, size, data.data()+12+count*10, int(w), int(h)))
+    if (!upload(window, pos, size, data.data()+12+count*10, int(w), int(h), page))
         return false;
     width = w;
     height = h;
@@ -259,6 +301,23 @@ LRESULT CALLBACK Panel::events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_P
     case WM_NCHITTEST:
         ScreenToClient(hwnd, &point);
         return self.hit(point) < 0 ? HTTRANSPARENT : HTCLIENT;
+    case WM_MOUSEWHEEL: {
+        ScreenToClient(hwnd, &point);
+        if (self.hit(point) < 0 || !self.pick) break;
+        self.pressed = 0;
+        int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        if (delta * self.wheel < 0) self.wheel = 0;
+        self.wheel += delta;
+        if (std::abs(self.wheel) >= WHEEL_DELTA) {
+            bool prev = self.wheel > 0;
+            self.wheel %= WHEEL_DELTA;
+            if (prev ? self.page.hasPrev : self.page.hasNext) {
+                auto callback = self.pick;
+                callback(self.visible, prev ? Previous : Next);
+            }
+        }
+        return 0;
+    }
     case WM_LBUTTONDOWN:
         self.pressedIndex = self.hit(point);
         self.pressed = self.visible;
@@ -267,6 +326,8 @@ LRESULT CALLBACK Panel::events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_P
         int row = self.hit(point);
         auto token = self.pressed;
         self.pressed = 0;
+        if ((row == Previous && !self.page.hasPrev) || (row == Next && !self.page.hasNext))
+            return 0;
         if (token && token == self.visible && row >= 0 && row == self.pressedIndex && self.pick) {
             auto callback = self.pick; // the edit session can destroy the window
             callback(token, unsigned(row));

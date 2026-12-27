@@ -343,7 +343,10 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             editing = true;
             HRESULT result = E_FAIL;
             try {
-                result = process(ctx.Get(), ec, INK_PICK, token, row);
+                if (row == Panel::Previous || row == Panel::Next)
+                    result = process(ctx.Get(), ec, row == Panel::Previous ? INK_PREV : INK_NEXT, token);
+                else
+                    result = process(ctx.Get(), ec, INK_PICK, token, row);
             } catch (...) {}
             editing = false;
             if (FAILED(result))

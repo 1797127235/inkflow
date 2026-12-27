@@ -34,6 +34,7 @@ pub fn request(bytes: &[u8; REQUEST]) -> Option<Key> {
         paired: bytes[20] & 4 != 0,
     };
     let valid = match key.code {
+        session::PREV | session::NEXT => key.row == 0,
         session::PICK..=session::LAST => key.row < 9 && key.token != 0,
         32..=126
         | session::UP..=session::EDIT_RIGHT
@@ -78,7 +79,9 @@ pub fn reply(session: &mut Session, key: Key) -> Option<Vec<u8>> {
     bytes.extend_from_slice(MAGIC);
     bytes.extend_from_slice(&[0; 4]);
     bytes.extend_from_slice(&page.token.to_le_bytes());
-    bytes.extend_from_slice(&(result.handled as u16 | trailing << 1).to_le_bytes());
+    // Keep navigation outside the theme payload. The page number supplies has-prev.
+    let flags = result.handled as u16 | trailing << 1 | (page.has_next as u16) << 2;
+    bytes.extend_from_slice(&flags.to_le_bytes());
     bytes.extend_from_slice(&u16::try_from(caret).ok()?.to_le_bytes());
     string(&mut bytes, &page.display)?;
     string(&mut bytes, result.commit.as_deref().unwrap_or(""))?;

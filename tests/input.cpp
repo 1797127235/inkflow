@@ -212,10 +212,34 @@ int main(int argc, char **argv) {
         r.commit(' ', "我用 Linux");
 
         r.type("ni");
+        assert(f.has_next && f.offset == 0);
+        r.key(INK_UP);
+        assert(f.offset == 0 && f.selected == 0);
         auto token = f.token;
         r.key(INK_NEXT);
-        assert(f.offset == 5);
+        assert(f.offset == 5 && f.selected == 0);
+        std::string secondPage = f.words[0];
+        assert(ink_key(r.session, INK_NEXT, 0, token, 0, &f) == 5);
         assert(ink_key(r.session, INK_PICK, 0, token, 0, &f) == 5);
+        r.key(INK_UP);
+        assert(f.offset == 0 && f.selected == 4);
+        r.key(INK_DOWN);
+        assert(f.offset == 5 && f.selected == 0 && f.words[0] == secondPage);
+        while (f.has_next) {
+            auto offset = f.offset;
+            r.key(INK_NEXT);
+            assert(f.offset == offset + f.page_size && f.count);
+        }
+        auto last = f.offset, count = f.count;
+        for (unsigned i = 0; i < count; ++i)
+            r.key(INK_DOWN);
+        r.key(INK_NEXT);
+        assert(f.offset == last && f.selected == count - 1 && !f.has_next);
+        while (f.offset > f.page_size) {
+            auto offset = f.offset;
+            r.key(INK_PREV);
+            assert(f.offset + f.page_size == offset);
+        }
         r.key(INK_PREV);
         assert(f.offset == 0);
         r.first("你");

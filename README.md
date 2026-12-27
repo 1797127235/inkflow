@@ -28,7 +28,7 @@
 
 这两张图截自同一个 GTK 4 文本框。「月岭」由 AI 用 TSX 编写，通过 InkFlow 的 MCP 服务校验并应用。日常输入在本机完成，断开 AI 后主题照常工作。
 
-**试用「月岭」**　保存 [moonrise.json](docs/moonrise.json) 原文件，在「外观 → 自定义主题 → 管理 → 导入主题」中打开。主题脚本能读取正在输入的拼音，请只导入可信代码。
+**试用「月岭」**　保存 [moonrise.json](docs/moonrise.json) 原文件，在「个性化 → 视觉主题 → 自定义主题 → 管理 → 导入主题」中打开。主题脚本能读取正在输入的拼音，请只导入可信代码。
 
 ## 六套横排主题
 
@@ -146,7 +146,7 @@ cd InkFlow-0.18.0-Ubuntu26.04-x86_64
 bash start.sh
 ```
 
-保存工作后，以普通用户点击「安装输入法」。安装器会备份配置并短暂重启 Fcitx5。注销桌面再登录，从 Fcitx5 菜单选择 **InkFlow**。要显示「月岭」，请在「外观 → 渲染方式」选择「自动」，并确保 GNOME 扩展已连接。
+保存工作后，以普通用户点击「安装输入法」。安装器会备份配置并短暂重启 Fcitx5。注销桌面再登录，从 Fcitx5 菜单选择 **InkFlow**。要显示「月岭」，请在「个性化 → 视觉主题 → 渲染方式」选择「自动」，并确保 GNOME 扩展已连接。
 
 [升级](docs/GUIDE.md#安装与试写) · [卸载](docs/GUIDE.md#卸载与恢复) · [候选窗排查](docs/GUIDE.md#如果没看到候选窗) · [架构与构建](source/README.md) · [实测记录](docs/VERIFICATION.md) · [反馈问题](https://github.com/1797127235/inkflow/issues)
 

@@ -139,7 +139,8 @@ static void checkTray() {
     std::cout << "Tray status, focus and dismissal OK\n";
 }
 
-static void checkWindow(Client &client, const Frame &frame) {
+static void checkWindow(Client &client, Frame frame) {
+    frame.hasNext = true;
     HWND parent = CreateWindowExW(0, L"EDIT", L"", WS_OVERLAPPEDWINDOW, 80, 80, 480, 220,
                                   nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
     CHECK(parent);
@@ -180,6 +181,20 @@ static void checkWindow(Client &client, const Frame &frame) {
     while (x < rect.right - rect.left && hit(x,y) != HTCLIENT)
         ++x;
     CHECK(x < rect.right - rect.left);
+    auto wheel = [&](int delta) {
+        SendMessageW(popup, WM_MOUSEWHEEL, MAKEWPARAM(0, delta), MAKELPARAM(rect.left+x,rect.top+y));
+    };
+    wheel(WHEEL_DELTA);
+    wheel(-WHEEL_DELTA/2);
+    CHECK(!clicked);
+    wheel(-WHEEL_DELTA/2);
+    CHECK(clicked == frame.token && row == Panel::Next && GetFocus() == parent);
+    clicked = 0;
+    int next = rect.right - rect.left - MulDiv(16, GetDpiForWindow(parent), 96);
+    SendMessageW(popup, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(next,y));
+    SendMessageW(popup, WM_LBUTTONUP, 0, MAKELPARAM(next,y));
+    CHECK(clicked == frame.token && row == Panel::Next && GetFocus() == parent);
+    clicked = 0;
     SendMessageW(popup, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(x,y));
     SendMessageW(popup, WM_LBUTTONUP, 0, MAKELPARAM(x,y));
     CHECK(clicked == frame.token && row == 0 && GetFocus() == parent);
@@ -322,7 +337,11 @@ int main(int argc, char **argv) try {
     press(a, INK_BACK);
     CHECK(press(a, INK_ENTER).commit == L"nihao");
     page = type(b, "ni");
-    CHECK(press(b, INK_NEXT).words != page.words);
+    CHECK(!page.hasPrev && page.hasNext);
+    Frame turned;
+    CHECK(b.key(nullptr, INK_NEXT, turned, page.token) && turned.handled);
+    CHECK(turned.hasPrev && turned.words != page.words);
+    CHECK(b.key(nullptr, INK_NEXT, stale, page.token) && !stale.handled);
     CHECK(press(b, INK_PREV).words == page.words);
     CHECK(press(b, INK_DOWN).selected == 1);
     CHECK(press(b, ' ').commit == page.words.at(1));

@@ -32,6 +32,15 @@ pub fn glyph(name: &str, size: f32, color: Color) -> El {
             view: 24.,
             body: r#"<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14M5 9h3M16 9h3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
         },
+        "landscape" => &Icon {
+            name: "landscape",
+            view: 36.,
+            body: r##"<rect width="36" height="36" rx="9" fill="#36383e"/>
+<circle cx="24" cy="11" r="5" fill="#fff1d1"/>
+<path d="M0 22 9 12Q10 11 11 12L23 24 30 18 36 22V27Q36 36 27 36H9Q0 36 0 27Z" fill="#878892"/>
+<path d="M0 26 8 21Q10 20 12 21L22 26 36 20V27Q36 36 27 36H9Q0 36 0 27Z" fill="#555861"/>
+<path d="M3 33Q9 32 16 28T36 24V27Q36 36 27 36H9Q5 36 3 33Z" fill="#24262c"/>"##,
+        },
         "look" => &Icon {
             name: "look",
             view: 24.,

@@ -14,7 +14,7 @@
 
 ## 第一个主题
 
-在「外观 → 自定义主题 → 管理 → 导入主题」选择含 `manifest` 对象和 `tsx` 字符串的 JSON。通过隔离校验后应用为副本。渲染方式选择「自动」「Rune 静态」或「Rune 动画」。
+在「个性化 → 视觉主题 → 自定义主题 → 管理 → 导入主题」选择含 `manifest` 对象和 `tsx` 字符串的 JSON。通过隔离校验后应用为副本。渲染方式选择「自动」「Rune 静态」或「Rune 动画」。
 
 通过 MCP 开发时，调用 `theme_sdk` 获取 SDK 与示例，调用 `theme_read` 获取当前主题。保留所需的 modules，编辑 manifest 和 TSX。先传 `validate_only: true` 调用 `theme_apply`，再提交相同内容并去掉该选项。用 `theme_list` 与 `theme_select` 切换，或用 `undo_last` 回到之前的主题。
 
@@ -107,6 +107,8 @@ Rune 通过 inotify 监听安装目录、主题目录和当前生效的主题子
 | E_FRAME / E_FRAME_WIDTH | 最终宽度声明是否存在并在限额内 |
 | E_INCOMPLETE / E_COUNT / E_REPEAT | 每项是否恰好渲染一次 |
 | E_LAYOUT / E_SHAPE / E_LABEL_BOUNDS | 布局是否越界，轮廓能否容纳文字中心与尺寸 |
+
+宿主在主题画布外提供翻页按钮，并处理候选词上的滚轮事件和方向键跨页。主题只需绘制当前页，沿用原有的候选编号和命中区域，无需给按钮留白。
 
 推荐用 `s.items.map` 动态排布，为长词保留宽度。`bash theme.sh check my-theme` 对 1～5 项逐项切换高亮，核对命中条中心与 Rune 几何结果。**6～9 项需要另外检查**。可在编辑器中输入 `shuru` 后按 Tab，检查末项是否可见、可选，长词是否溢出。
 

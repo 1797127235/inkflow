@@ -50,15 +50,20 @@ bool decode(const unsigned char *p, size_t size, Frame &out) {
     p += 8;
     auto handled = read();
     out.handled = (handled & 1) != 0;
-    out.trailing = handled >> 1;
+    out.trailing = (handled >> 1) & 1;
+    out.hasNext = (handled & 4) != 0;
     out.caret = read();
-    if (handled > 3 || !text(out.display) || out.caret > out.display.size() ||
+    if (handled > 7 || !text(out.display) || out.caret > out.display.size() ||
         !text(out.commit) || out.trailing > out.commit.size() || end - p < 10)
         return false;
     out.visual.assign(p, end);
     out.selected = read();
     auto count = read();
-    p += 4; // page number
+    uint32_t number;
+    std::memcpy(&number, p, sizeof(number));
+    p += sizeof(number);
+    if (!number) return false;
+    out.hasPrev = number > 1;
     std::wstring raw;
     if (count > 9 || (count && out.selected >= count) || !text(raw))
         return false;

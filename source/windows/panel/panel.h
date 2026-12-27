@@ -14,6 +14,8 @@ class NativePanel {
 
 class Panel {
   public:
+    // Candidate indices occupy 0..8. The last two targets belong to the host.
+    static constexpr unsigned Previous = 9, Next = 10;
     using Pick = std::function<void(uint64_t, unsigned)>;
     ~Panel() { hide(); }
     void hide();
@@ -32,6 +34,7 @@ class Panel {
     std::vector<Band> bands;
     uint64_t visible{}, pressed{};
     int pressedIndex = -1;
+    int wheel{};
     unsigned width{}, height{}, fps{};
     ULONGLONG since{};
     UINT ownerDpi{};

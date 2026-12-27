@@ -26,15 +26,15 @@ const NAV: [(usize, &str, &str); 8] = [
     (1, "快捷键", "keyboard"),
     (12, "词库管理", "book"),
     (13, "快捷短语", "phrase"),
-    (3, "外观", "look"),
+    (15, "个性化", "look"),
     (4, "隐私与数据", "shield"),
     (5, "AI 连接", "connect"),
 ];
-const PAGES: [&str; 15] = [
+const PAGES: [&str; 16] = [
     "输入习惯",
     "快捷键",
     "个人词库",
-    "外观",
+    "视觉主题",
     "隐私与数据",
     "AI 连接",
     "应用偏好",
@@ -46,6 +46,7 @@ const PAGES: [&str; 15] = [
     "词库管理",
     "快捷短语",
     "编辑场景",
+    "个性化",
 ];
 const STYLE: [(&str, &str); 3] = themes::STYLES;
 const LANG: [(&str, &str); 4] = [
@@ -463,7 +464,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             name,
             path,
             i,
-            matches!((s.page, i), (7, 0) | (2 | 10, 12) | (6 | 14, 11)) || s.page == i,
+            matches!((s.page, i), (7, 0) | (2 | 10, 12) | (6 | 14, 11) | (3, 15)) || s.page == i,
         ));
     }
     sidebar = sidebar.child(el().grow(1.).w_full().window_drag());
@@ -478,16 +479,20 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     sidebar = sidebar.child(nav("帮助", "help", 9, s.page == 9));
     let mut title = row().w_full().h(55.).px(40.).pt(8.).gap(9.).window_drag();
-    if [2, 6, 7, 8, 10, 14].contains(&s.page) {
-        title = title.child(btn("‹", |s, _| {
-            s.page(match s.page {
-                6 | 14 => 11,
-                2 => 12,
-                8 => 9,
-                10 => 2,
-                _ => 0,
+    if [2, 3, 6, 7, 8, 10, 14].contains(&s.page) {
+        title = title.child(
+            btn("‹", |s, _| {
+                s.page(match s.page {
+                    6 | 14 => 11,
+                    2 => 12,
+                    3 => 15,
+                    8 => 9,
+                    10 => 2,
+                    _ => 0,
+                })
             })
-        }));
+            .key("back"),
+        );
     }
     title = title.child(
         text(tr(PAGES[s.page]))

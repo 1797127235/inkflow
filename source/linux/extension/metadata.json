@@ -3,5 +3,5 @@
   "name": "InkFlow 候选窗",
   "description": "Display the local InkFlow Fcitx5 candidate surface on GNOME Wayland.",
   "shell-version": ["50"],
-  "version": 4
+  "version": 5
 }

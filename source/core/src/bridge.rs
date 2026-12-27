@@ -29,6 +29,7 @@ pub struct Frame {
     url: u32,
     prediction: u32,
     tool: u32,
+    has_next: u32,
 }
 pub struct Handle {
     session: Session,
@@ -201,6 +202,7 @@ pub unsafe extern "C" fn ink_key(
                 url: p.url as u32,
                 prediction: p.prediction as u32,
                 tool: p.tool,
+                has_next: p.has_next as u32,
             }
         };
         0

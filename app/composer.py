@@ -232,7 +232,7 @@ class Editor:
             if key in (K.KEY_Return, K.KEY_KP_Enter):
                 self.finish(self.raw)
                 return True
-            if ch in " 12345":
+            if ch and ch in " 123456789":
                 n = w.selected if ch == " " else int(ch) - 1
                 if w.ready:
                     w.choose(n)

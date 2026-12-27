@@ -26,7 +26,7 @@ struct Replay {
     }
     void key(uint32_t code, uint32_t row = 0) {
         auto rc = ink_key(session, code, 0, frame.token, row, &frame);
-        assert(rc == 0 && frame.count <= frame.page_size && frame.page_size <= 5);
+        assert(rc == 0 && frame.count <= frame.page_size && frame.page_size <= 9);
         assert(frame.caret <= frame.focus_end &&
                frame.focus_end <= std::string_view(frame.display).size());
     }
@@ -48,6 +48,27 @@ int main(int argc, char **argv) {
     {
         Replay r(argv[1], argv[2], argv[3]);
         auto &f = r.frame;
+        for (auto [code, text] : {std::pair{"srf", "输入法"}, {"shuruf","输入法"},
+            {"wjtxy","我今天想要"}, {"xi'an","西安"}, {"vscode","VS Code"}, {"wozaixuexiAI","我在学习 AI"}}) {
+            r.type(code);
+            r.first(text);
+            r.commit(' ', text);
+        }
+        r.type("anzhuangpython");
+        r.commit('3',"安装 Python 3");
+        r.type("niho"); r.key(INK_LEFT); r.type("a");
+        r.first("你好"); r.commit(' ', "你好");
+        std::ofstream(settings)<<"count=9\n";
+        r.type("ni");
+        assert(f.count==9);
+        auto ninth=std::string(f.words[8]);
+        r.commit('9',ninth);
+        std::ofstream(settings)<<"vocabulary=srf 私人简拼|rust RUST\n";
+        r.type("srf");r.first("私人简拼");ink_clear(r.session);
+        ink_private(r.session,1);
+        r.type("srf");r.first("输入法");ink_clear(r.session);
+        ink_private(r.session,0);
+        std::ofstream(settings)<<"";
         r.type("python");
         r.commit('3', "python3");
         r.type("hello@example.com");
@@ -61,8 +82,8 @@ int main(int argc, char **argv) {
         r.commit(INK_PICK, "我用 GitHub");
         r.commit(',', "，");
         r.type("jintianxierustdaima");
-        r.first("今天写 rust 代码");
-        r.commit(INK_PICK, "今天写 rust 代码");
+        r.first("今天写 Rust 代码");
+        r.commit(INK_PICK, "今天写 Rust 代码");
         r.type("firefoxliulanqi");
         r.commit(' ', "Firefox 浏览器");
         r.type("nihoa");

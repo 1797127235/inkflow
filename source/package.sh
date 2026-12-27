@@ -10,7 +10,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 dest="$tmp/$name"
 mkdir "$dest"
 cp --parents README.md build.sh scripts/{install,start,theme,try,uninstall}.sh \
-    app/shortcuts.conf app/{center,composer,designer,gallery,library,manage,preview,scenes,studio,theme,trial,visual}.py \
+    app/shortcuts.conf app/vocabulary.txt app/lexicon.py app/dictionaries/*.tsv app/{center,composer,designer,gallery,library,manage,preview,scenes,studio,theme,trial,visual}.py \
     app/assets/{inkflow,lake}.svg sdk/tsconfig.json docs/*.md \
     extension/{extension.js,placement.js,metadata.json} \
     sdk/{README.md,example.tsx.txt,graphics.ts,sdk.tsx,types.d.ts,celadon/index.tsx,celadon/manifest.json} \

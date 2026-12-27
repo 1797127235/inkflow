@@ -1,9 +1,26 @@
+use msime_engine::{BracketMarks, QuickPhraseEntry, QuoteMarks};
 use msime_engine::{
     FrequencyAdjustmentMode, RuntimePaths, SchemeSet, SchemeType, SessionOptions,
     ShuangpinProfileKind, fuzzy_rule as fuzzy, multilingual::Language, prepare_runtime_paths_for,
     request_autocorrect_mask,
 };
-use std::{cell::OnceCell, path::PathBuf};
+use std::{cell::OnceCell, collections::BTreeMap, path::PathBuf};
+
+fn vocabulary(lines: &str) -> BTreeMap<String, String> {
+    lines
+        .lines()
+        .filter_map(|s| {
+            let (key, value) = s.trim().split_once(' ')?;
+            (key.len() <= 32
+                && key.bytes().all(|b| b.is_ascii_lowercase())
+                && !value.trim().is_empty()
+                && value.len() <= 160
+                && !value.chars().any(char::is_control))
+            .then(|| (key.to_owned(), value.trim().to_owned()))
+        })
+        .take(500)
+        .collect()
+}
 
 const SCHEMES: SchemeSet = SchemeSet::EMPTY
     .with(SchemeType::Quanpin)
@@ -19,6 +36,16 @@ pub struct Options {
     pub nasal: bool,
     pub nl: bool,
     pub correct: bool,
+    pub transpose: bool,
+    pub neighbor: bool,
+    pub suffix: bool,
+    pub inline: bool,
+    pub english_rows: usize,
+    pub vocabulary: BTreeMap<String, String>,
+    pub corner: bool,
+    pub hollow: bool,
+    pub paired: bool,
+    pub symbols: bool,
     pub mixed: bool,
     pub neural: bool,
     pub predict: bool,
@@ -38,6 +65,16 @@ impl Default for Options {
             nasal: false,
             nl: false,
             correct: true,
+            transpose: true,
+            neighbor: true,
+            suffix: true,
+            inline: true,
+            english_rows: 1,
+            vocabulary: vocabulary(include_str!("../../../app/vocabulary.txt")),
+            corner: false,
+            hollow: false,
+            paired: true,
+            symbols: false,
             mixed: true,
             neural: true,
             predict: false,
@@ -69,7 +106,9 @@ impl Options {
                     {
                         o.scheme = v.to_owned()
                     }
-                    "count" if matches!(v, "3" | "4" | "5") => o.count = v.parse().unwrap_or(5),
+                    "count" if matches!(v, "3" | "4" | "5" | "6" | "7" | "8" | "9") => {
+                        o.count = v.parse().unwrap_or(5)
+                    }
                     "chinese" => o.chinese = yes,
                     "fuzzy" => o.fuzzy = yes,
                     "nasal" => o.nasal = yes,
@@ -79,6 +118,16 @@ impl Options {
                     "versions" => o.versions = yes,
                     "mixed" => o.mixed = yes,
                     "correct" => o.correct = yes,
+                    "transpose" => o.transpose = yes,
+                    "neighbor" => o.neighbor = yes,
+                    "suffix" => o.suffix = yes,
+                    "inline" => o.inline = yes,
+                    "english_rows" => o.english_rows = v.parse::<usize>().unwrap_or(1).clamp(1, 3),
+                    "vocabulary" => o.vocabulary = vocabulary(&v.replace('|', "\n")),
+                    "corner" => o.corner = yes,
+                    "hollow" => o.hollow = yes,
+                    "paired" => o.paired = yes,
+                    "symbols" => o.symbols = yes,
                     "personal" => o.personal = yes && !preview,
                     "generation" if !preview => o.generation = v.parse().unwrap_or_default(),
                     "learning" => o.learning = yes && !preview,
@@ -125,10 +174,35 @@ impl Options {
         if self.nl {
             opts.fuzzy_pinyin.rules |= fuzzy::N_L;
         }
-        opts.autocorrect_types = request_autocorrect_mask(self.correct, self.correct);
+        opts.autocorrect_types = request_autocorrect_mask(
+            self.correct && self.transpose,
+            self.correct && self.neighbor,
+        );
+        opts.caret_edit_suffix = self.suffix;
+        opts.paired_punctuation = self.paired;
+        if self.corner {
+            opts.punctuation_marks.quotes = QuoteMarks::Corner;
+        }
+        if self.hollow {
+            opts.punctuation_marks.brackets = BracketMarks::Hollow;
+        }
+        opts.expressive.symbol_candidates = self.symbols;
+        opts.quick_phrase_candidates = self.inline;
+        // Native exact matching, merging, de-duplication and paging. No second decoder.
+        if self.inline && self.scheme == "quanpin" {
+            opts.quick_phrase_table = self
+                .vocabulary
+                .iter()
+                .filter(|(_, v)| !v.is_ascii())
+                .map(|(k, v)| QuickPhraseEntry {
+                    key: k.clone(),
+                    text: v.clone(),
+                })
+                .collect();
+        }
         opts.english.mixed_candidates = self.mixed;
         opts.english.minimum_prefix = 4;
-        opts.english.first_page_count = 1;
+        opts.english.first_page_count = self.english_rows;
         if self.mixed && opts.scheme == SchemeType::Quanpin {
             opts.multilingual_languages = vec![Language::Chinese, Language::English];
         }

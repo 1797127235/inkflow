@@ -658,7 +658,7 @@ class Studio:
             lambda i: change("scheme", lib.SCHEMES[i]),
         )
         self.count = dropdown(
-            ["3 个", "4 个", "5 个"],
+            [f"{n} 个" for n in range(3, 10)],
             int(self.opts["count"]) - 3,
             lambda i: change("count", str(3 + i)),
         )

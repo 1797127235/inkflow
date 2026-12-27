@@ -1,5 +1,8 @@
-# InkFlow 0.8 源码与构建
+# InkFlow 0.9 源码与构建
 
+- `core/src/config.rs` 把纠错、光标后编辑、英文候选数量、符号及快捷短语映射到水杉的 `SessionOptions`。简拼使用 `QuickPhraseEntry` 和原生词行。`core/src/session.rs` 只改动首选顺序和显示写法，统一处理点选、按键和上屏。避免依赖上游为自家产品保留的隐藏 host 接口。
+- `core/input.h` 和 Rust 的帧结构支持 9 项。固定位置仍限制在 1～5。插件、查词程序、Rune 面板和 Shell 扩展须一起升级。旧 ABI 不能混用。Fcitx5 支持定位提交时调用 `commitStringWithCursor`，否则用客户端预编辑暂存右符号。失焦、离开输入法、敏感字段和显式取消均需丢弃它。
+- `app/lexicon.py` 仅读取文本数据，词条交给 `inkflow-dict` 按水杉公开接口校验和写入。批量清理先在本地备份，然后再次对比词条内容和权重。无痕模式由插件在当前进程维护，核心切换到基础会话时丢弃正在使用的个人会话。
 - ../app/center.py 是 GTK 4 设置中心。../app/shortcuts.conf 是按键默认值的唯一来源。library.py 将用户更改原子写入 keymap.conf 和 input.conf。plugin/shortcuts.h 调用 Fcitx5 Key 与 GlobalConfig 解析按键，优先保留全局绑定。系统文字输入、模式和候选操作由插件处理。
 - core/src/bin/inkflow-dict.rs 通过标准输入接收本地 JSON 请求，调用水杉的个人词典枚举、校验和编辑接口。新设置或词库更新会改变配置代次，下次组词重新建立原生会话。自动学习与访问个人库分开。预览无个人路径。
 - 系统候选的可用操作由 Rust 基于水杉快照决定，跟随当前页传给 Shell。右键菜单发回视图序号、行号和操作，插件校验调用者、当前焦点与视图，Rust 再校验页面令牌和操作权限，并将显示行映射回水杉行号。

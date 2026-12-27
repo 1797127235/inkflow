@@ -7,7 +7,9 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 pub const W: usize = 1152;
 pub const H: usize = 384;
 pub const SLOT: usize = W * H * 4 + 4096;
-const MARKERS: [&str; 5] = ["ime.a", "ime.b", "ime.c", "ime.d", "ime.e"];
+const MARKERS: [&str; 9] = [
+    "ime.a", "ime.b", "ime.c", "ime.d", "ime.e", "ime.f", "ime.g", "ime.h", "ime.i",
+];
 
 #[derive(Clone)]
 pub struct Page {
@@ -350,16 +352,34 @@ impl Panel {
         })
     }
     pub fn present(&mut self, p: &Page, seconds: f64) -> Result<Map, String> {
+        if p.words.is_empty() || p.words.len() > MARKERS.len() || p.selected >= p.words.len() {
+            return Err("E_PAGE".into());
+        }
         self.rt.set_transparent(true);
         let input = {
             let mut stage = self.stage.borrow_mut();
             if p.words != self.cached {
-                stage.labels = p
+                // Keep the longest available prefix for the lead. Shorten only
+                // rendered labels when several long phrases share a single row.
+                let mut labels: Vec<_> = p
                     .words
                     .iter()
                     .enumerate()
                     .map(|(i, w)| self.cfg.label(w, i))
                     .collect();
+                let mut remaining = W as f32 - 100. - 52. * labels.len() as f32;
+                let mut reserved = labels.iter().map(|l| l.w.min(58.)).sum::<f32>();
+                for (i, label) in labels.iter_mut().enumerate() {
+                    reserved -= label.w.min(58.);
+                    let available = (remaining - reserved).max(58.);
+                    if label.w > available {
+                        let mut measure = self.cfg.clone();
+                        measure.max_text_width = available;
+                        *label = measure.label(&p.words[i], i);
+                    }
+                    remaining -= label.w;
+                }
+                stage.labels = labels;
                 self.cached = p.words.clone();
             }
             stage.width = None;

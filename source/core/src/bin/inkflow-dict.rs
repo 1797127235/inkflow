@@ -60,7 +60,27 @@ fn run() -> Result<Value, String> {
             }
             Ok(Value::Array(rows))
         }
-        Some("import") => {
+        Some("import" | "prune") => {
+            let prune = req["action"] == "prune";
+            // Only clean up explicitly added rows. Recheck the snapshot after the dialog.
+            let mut current = std::collections::HashMap::new();
+            let mut offset = 0;
+            loop {
+                let page = personal_dictionary_entries(paths, offset, 1000, false).map_err(err)?;
+                if page.entries.is_empty() {
+                    break;
+                }
+                offset += page.entries.len();
+                for v in page.entries {
+                    current.insert(
+                        (v.kind.journal_name(), v.key.replace(' ', "'"), v.value),
+                        v.weight,
+                    );
+                }
+                if !page.has_more {
+                    break;
+                }
+            }
             // One process and one prepared runtime. MSIME still validates and
             // journals every change, and an invalid row cannot overwrite a word.
             let rows = req["rows"]
@@ -73,7 +93,25 @@ fn run() -> Result<Value, String> {
                     continue;
                 };
                 new.weight = new.weight.min(100_000_000);
-                if edit_personal_dictionary(paths, None, Some(&new), "").is_ok() {
+                let Ok(new) = validate_personal_dictionary_entry(&new) else {
+                    continue;
+                };
+                let id = (
+                    new.kind.journal_name(),
+                    new.key.replace(' ', "'"),
+                    new.value.clone(),
+                );
+                if prune {
+                    if current.get(&id) == Some(&new.weight)
+                        && edit_personal_dictionary(paths, Some(&new), None, "").is_ok()
+                    {
+                        current.remove(&id);
+                        count += 1;
+                    }
+                } else if !current.contains_key(&id)
+                    && edit_personal_dictionary(paths, None, Some(&new), "").is_ok()
+                {
+                    current.insert(id, new.weight);
                     count += 1;
                 }
             }

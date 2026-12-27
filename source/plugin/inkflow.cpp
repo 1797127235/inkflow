@@ -60,13 +60,14 @@ string basePath() {
 struct State final : InputContextProperty {
     InkSession *core = nullptr;
     Applications::Choice choice;
+    bool pathInput = false, tilde = false;
     bool numeric = false, url = false, prediction = false, history = false;
     uint64_t token = 0;
     uint32_t view = 0, offset = 0, selected = 0, count = 5, caret = 0, focusEnd = 0;
-    string raw, shown;
+    string raw, shown, pendingClosers;
     std::vector<string> rows;
     bool custom = false, standard = false, english = false, chinese = true;
-    std::array<uint32_t, 5> actions{};
+    std::array<uint32_t, 9> actions{};
     KeySym tap = FcitxKey_None;
     uint64_t tapTime = 0, confirmUntil = 0;
     uint32_t confirmView = 0;
@@ -76,7 +77,7 @@ struct State final : InputContextProperty {
         prediction = frame.prediction;
         url = frame.url;
         chinese = frame.chinese;
-        std::copy_n(frame.actions, 5, actions.begin());
+        std::copy_n(frame.actions, actions.size(), actions.begin());
         raw = frame.raw;
         shown = frame.display;
         caret = frame.caret;
@@ -91,11 +92,12 @@ struct State final : InputContextProperty {
     void clear() {
         tap = FcitxKey_None;
         confirmView = 0;
-        numeric = url = prediction = history = false;
+        pathInput = tilde = numeric = url = prediction = history = false;
         ink_clear(core);
         rows.clear();
         raw.clear();
         shown.clear();
+        pendingClosers.clear();
         token = 0;
         offset = selected = view = caret = focusEnd = 0;
         custom = standard = false;
@@ -120,6 +122,7 @@ class Engine final : public InputMethodEngine {
     Shortcuts shortcuts;
     string base = basePath();
     Applications applications{base};
+    bool privateMode = false;
     std::unique_ptr<InkRuntime, decltype(&ink_runtime_free)> runtime{
         ink_runtime_new((base + "/resources").c_str(), base.c_str(), (base + "-user").c_str()),
         ink_runtime_free};
@@ -472,6 +475,8 @@ class Engine final : public InputMethodEngine {
         } else {
             t.append(text, flags);
         }
+        if (!s->pendingClosers.empty())
+            t.append(s->pendingClosers, TextFormatFlag::DontCommit);
         t.setCursor(std::min<size_t>(s->caret, text.size()));
         if (ic->capabilityFlags().test(CapabilityFlag::Preedit))
             p.setClientPreedit(t);
@@ -480,7 +485,8 @@ class Engine final : public InputMethodEngine {
         if (!s->rows.empty()) {
             auto list = std::make_unique<CommonCandidateList>();
             list->setSelectionKey({Key(FcitxKey_1), Key(FcitxKey_2), Key(FcitxKey_3),
-                                   Key(FcitxKey_4), Key(FcitxKey_5)});
+                                   Key(FcitxKey_4), Key(FcitxKey_5), Key(FcitxKey_6),
+                                   Key(FcitxKey_7), Key(FcitxKey_8), Key(FcitxKey_9)});
             list->setPageSize(s->count);
             for (uint32_t i = 0; i < s->rows.size(); ++i) {
                 list->append<Entry>(s->rows[i], [this, v = s->view, i](InputContext *target) {
@@ -523,7 +529,7 @@ class Engine final : public InputMethodEngine {
             return;
         // A widget can reuse one IC for a URL box and a normal text area.
         // Never let pending text, a suggestion or the previous caret cross it.
-        bool shown = !s->raw.empty() || s->prediction;
+        bool shown = !s->raw.empty() || s->prediction || !s->pendingClosers.empty();
         s->choice = std::move(c);
         s->english = s->choice.english;
         if (shown)
@@ -534,7 +540,8 @@ class Engine final : public InputMethodEngine {
             logTest("field=" + std::to_string(int(s->choice.field)) + (s->english ? " EN" : " ZH"));
     }
     void preceding(InputContext *ic, State *s) {
-        if (!applications.context() || s->choice.field != Applications::Field::Text ||
+        if (privateMode || !applications.context() ||
+            s->choice.field != Applications::Field::Text ||
             !ic->capabilityFlags().test(CapabilityFlag::SurroundingText))
             return;
         const auto &near = ic->surroundingText();
@@ -554,12 +561,70 @@ class Engine final : public InputMethodEngine {
             previous.erase(0, line + 1);
         ink_preceding(s->core, previous.c_str());
     }
+    // A client with preedit but no cursor commits gets a provisional closer.
+    // Accept it with Right, Tab or its own key. Never guess the caret position.
+    bool pairField(InputContext *ic, State *s) const {
+        return !privateMode && applications.paired() &&
+               s->choice.field == Applications::Field::Text &&
+               (ic->capabilityFlags().test(CapabilityFlag::CommitStringWithCursor) ||
+                ic->capabilityFlags().test(CapabilityFlag::Preedit));
+    }
+    static string closing(const string &text) {
+        for (auto [open, close] : {std::pair{"（", "）"},
+                                   {"【", "】"},
+                                   {"〖", "〗"},
+                                   {"《", "》"},
+                                   {"〈", "〉"},
+                                   {"“", "”"},
+                                   {"‘", "’"},
+                                   {"「", "」"},
+                                   {"『", "』"}})
+            if (text.ends_with(open))
+                return close;
+        return {};
+    }
+    static bool matchesCloser(uint32_t code, const string &right) {
+        return (code == ')' && right == "）") ||
+               (code == ']' && (right == "】" || right == "〗")) ||
+               (code == '>' && (right == "》" || right == "〉")) ||
+               (code == '"' && (right == "”" || right == "』")) ||
+               ((code == 39 || code == '}') && (right == "’" || right == "」"));
+    }
+    bool stepOver(InputContext *ic, State *s, uint32_t code) {
+        if (!s->chinese || !pairField(ic, s))
+            return false;
+        if (!s->pendingClosers.empty()) {
+            auto close = s->pendingClosers.substr(0, utf8::nextNChar(s->pendingClosers.begin(), 1) -
+                                                         s->pendingClosers.begin());
+            if (code != INK_RIGHT && code != FcitxKey_Tab && !matchesCloser(code, close))
+                return false;
+            s->pendingClosers.erase(0, close.size());
+            auto ref = ic->watch();
+            ic->commitString(close);
+            if (ref.get() && valid(ic))
+                publish(ic);
+            return true;
+        }
+        if (!ic->capabilityFlags().test(CapabilityFlag::CommitStringWithCursor) ||
+            !ic->capabilityFlags().test(CapabilityFlag::SurroundingText))
+            return false;
+        const auto &near = ic->surroundingText();
+        if (!near.isValid() || near.anchor() != near.cursor() || near.text().size() > 32768 ||
+            !utf8::validate(near.text()) || near.cursor() >= utf8::length(near.text()))
+            return false;
+        auto start = utf8::nextNChar(near.text().begin(), near.cursor());
+        if (!matchesCloser(code, string(start, utf8::nextNChar(start, 1))))
+            return false;
+        ic->forwardKey(Key(FcitxKey_Right));
+        return true;
+    }
     bool dispatch(InputContext *ic, uint32_t key, bool shift = false, uint32_t row = 0) {
         auto *s = state(ic);
         if (!s->core)
             s->core = ink_session_new(runtime.get());
         if (!s->core)
             return false;
+        ink_private(s->core, privateMode);
         if (s->raw.empty() && key >= 'a' && key <= 'z')
             preceding(ic, s);
         InkFrame frame{};
@@ -590,7 +655,24 @@ class Engine final : public InputMethodEngine {
         const auto token = s->token;
         if (!commit.empty()) {
             logTest("submitted via InputContext");
-            ic->commitString(commit);
+            auto close =
+                key < 128 &&
+                        std::string_view("([<{\\\"'").find(char(key)) != std::string_view::npos &&
+                        pairField(ic, s) && s->chinese && !s->url
+                    ? closing(commit)
+                    : string{};
+            if (close.empty())
+                ic->commitString(commit);
+            else {
+                ink_pair_closed(s->core, key);
+                if (ic->capabilityFlags().test(CapabilityFlag::CommitStringWithCursor)) {
+                    ic->commitStringWithCursor(commit + close, utf8::length(commit));
+                } else {
+                    if (s->pendingClosers.size() < 48)
+                        s->pendingClosers.insert(0, close);
+                    ic->commitString(commit);
+                }
+            }
         }
         if (ref.get() && valid(ic) && state(ic)->view == 0 && state(ic)->token == token)
             publish(ic);
@@ -608,8 +690,11 @@ class Engine final : public InputMethodEngine {
         auto *s = state(ic);
         auto ref = ic->watch();
         const bool english = !s->english;
-        if (s->prediction)
+        if (s->prediction || (s->raw.empty() && !s->pendingClosers.empty())) {
             cancel(ic);
+            if (!ref.get() || !valid(ic))
+                return;
+        }
         if (!s->raw.empty()) {
             if (shortcuts.pending == "finish") {
                 if (!dispatch(ic, INK_FINISH))
@@ -625,9 +710,9 @@ class Engine final : public InputMethodEngine {
             return;
         auto *next = state(ic);
         next->english = english;
-        next->numeric = next->history = false;
+        next->pathInput = next->tilde = next->numeric = next->history = false;
         ink_clear(next->core);
-        if (!applications.remember(next->choice, english))
+        if (!privateMode && !applications.remember(next->choice, english))
             FCITX_WARN() << "InkFlow cannot persist language choice";
         inst->showCustomInputMethodInformation(ic, english ? "InkFlow · EN" : "InkFlow · 中");
         logTest(english ? "English passthrough" : "Chinese");
@@ -672,8 +757,25 @@ class Engine final : public InputMethodEngine {
             toggle(ic);
             return true;
         }
+        if (op == "private") {
+            privateMode = !privateMode;
+            cancel(ic);
+            ink_private(s->core, privateMode);
+            inst->showCustomInputMethodInformation(ic, privateMode ? "InkFlow · 无痕已开启"
+                                                                   : "InkFlow · 无痕已关闭");
+            return true;
+        }
         if (s->english)
             return false;
+        if (!composing && !s->pendingClosers.empty()) {
+            if (k == FcitxKey_Escape) {
+                cancel(ic);
+                return true;
+            }
+            if (k == FcitxKey_Tab || k == FcitxKey_Right)
+                return stepOver(ic, s,
+                                k == FcitxKey_Tab ? uint32_t(FcitxKey_Tab) : uint32_t(INK_RIGHT));
+        }
         if (op == "punct") {
             if (dispatch(ic, INK_PUNCT) && !composing)
                 inst->showCustomInputMethodInformation(ic, s->chinese ? "中文标点" : "英文标点");
@@ -697,6 +799,14 @@ class Engine final : public InputMethodEngine {
             if (op == "edit_right")
                 return dispatch(ic, INK_EDIT_RIGHT);
             if (!s->rows.empty()) {
+                if (op == "second" || op == "third") {
+                    auto row = op == "second" ? 1u : 2u;
+                    if (row < s->rows.size())
+                        return dispatch(ic, INK_PICK, false, row);
+                    return true;
+                }
+                if (op == "fix" && s->selected >= 5)
+                    return true;
                 if (op == "prev" || op == "next")
                     return dispatch(ic, op == "prev" ? INK_PREV : INK_NEXT);
                 if (op == "remove") {
@@ -725,8 +835,10 @@ class Engine final : public InputMethodEngine {
                 }
             }
         }
-        if (mods.test(KeyState::Ctrl) || mods.test(KeyState::Alt) || mods.test(KeyState::Super))
+        if (mods.test(KeyState::Ctrl) || mods.test(KeyState::Alt) || mods.test(KeyState::Super)) {
+            s->pathInput = s->tilde = false;
             return false;
+        }
         if (!bound)
             bind();
         uint32_t code = Key::keySymToUnicode(k);
@@ -767,6 +879,22 @@ class Engine final : public InputMethodEngine {
                 return false;
         }
         if (!composing) {
+            // Respect explicit Unix path prefixes. Once inside a path, allow
+            // punctuation, upper/lowercase, digits and backspace unchanged.
+            if (applications.paths()) {
+                if (s->pathInput && (code == INK_BACK || (code > 32 && code < 127)))
+                    return false;
+                s->pathInput = code == '/' && (s->tilde || !s->numeric);
+                s->tilde = code == '~';
+                if (s->pathInput || s->tilde) {
+                    s->numeric = false;
+                    return false;
+                }
+            }
+            if ((code == ')' || code == ']' || code == '>' || code == '"' || code == 39 ||
+                 code == '}') &&
+                stepOver(ic, s, code))
+                return true;
             const bool digit = code >= '0' && code <= '9';
             const bool delimiter =
                 s->numeric && applications.numbers() && code < 128 &&
@@ -809,7 +937,7 @@ class Engine final : public InputMethodEngine {
                 double x, y;
                 m >> id >> x >> y >> row;
                 if (id == current && id && valid(active.get()) && state(active.get())->view == id &&
-                    row < 5 && x >= 0 && x < 1152 && y >= 0 && y < 384) {
+                    row < 9 && x >= 0 && x < 1152 && y >= 0 && y < 384) {
                     logTest("pointer request");
                     writeWorker("C\t" + std::to_string(id) + "\t" + std::to_string(x) + "\t" +
                                 std::to_string(y) + "\t" + std::to_string(row));
@@ -959,6 +1087,10 @@ class Engine final : public InputMethodEngine {
             e.filterAndAccept();
         } else if (ref.get() && valid(ic) && state(ic)->raw.empty()) {
             auto *after = state(ic);
+            if (!after->pendingClosers.empty()) {
+                cancel(ic);
+                return;
+            }
             if (after->history) {
                 ink_clear(after->core);
                 after->history = false;

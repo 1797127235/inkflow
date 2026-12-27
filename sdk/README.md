@@ -94,6 +94,6 @@ export default theme(s => {
 | E_INCOMPLETE / E_COUNT / E_REPEAT | 每项是否恰好渲染一次 |
 | E_LAYOUT / E_SHAPE / E_LABEL_BOUNDS | 布局是否越界，轮廓能否容纳文字中心与尺寸 |
 
-命令行检查会为 1 至 5 个候选逐项切换高亮，核对命中条中心与 Rune 几何结果。开发环境有 TypeScript 时，可在包含 sdk 和 themes 的目录运行 `tsc -p sdk/tsconfig.json` 检查类型。PsychoScript 的支持范围仍需运行时验证。
+系统候选页支持 1 至 9 个实际词条。推荐用 `s.items.map` 动态排布，保留长词宽度。命令行检查会为 1 至 5 个候选逐项切换高亮，核对命中条中心与 Rune 几何结果。开发环境有 TypeScript 时，可在包含 sdk 和 themes 的目录运行 `tsc -p sdk/tsconfig.json` 检查类型。PsychoScript 的支持范围仍需运行时验证。
 
 主题能够读取正在输入的拼音。当前宿主保留候选词的显示与提交，限制脚本单次运行时间（35 毫秒）和可达堆内存（24 MiB）。此原型没有为第三方不可信代码建立完整的系统沙箱，只使用自己编写或已审阅的主题。模型服务只在工作台主动发起，候选窗脚本没有模型接口。

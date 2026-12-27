@@ -136,7 +136,7 @@ fn main() {
             }
             continue;
         }
-        if v[0] != "P" || v.len() < 7 || v.len() > 11 {
+        if v[0] != "P" || v.len() < 7 || v.len() > 15 {
             break;
         }
         let n: usize = v[2].parse().unwrap();

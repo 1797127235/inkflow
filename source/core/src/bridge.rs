@@ -23,15 +23,15 @@ pub struct Frame {
     commit: *const c_char,
     raw: *const c_char,
     display: *const c_char,
-    words: [*const c_char; 5],
-    actions: [u32; 5],
+    words: [*const c_char; 9],
+    actions: [u32; 9],
     chinese: u32,
     url: u32,
     prediction: u32,
 }
 pub struct Handle {
     session: Session,
-    strings: [CString; 8],
+    strings: [CString; 12],
 }
 unsafe fn path(p: *const c_char) -> Option<PathBuf> {
     if p.is_null() {
@@ -92,6 +92,18 @@ pub unsafe extern "C" fn ink_preceding(s: *mut Handle, text: *const c_char) {
     }));
 }
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_private(s: *mut Handle, enabled: u32) {
+    if let Some(h) = unsafe { s.as_mut() } {
+        let _ = catch_unwind(AssertUnwindSafe(|| h.session.set_private(enabled != 0)));
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_pair_closed(s: *mut Handle, opening: u32) {
+    if let Some(h) = unsafe { s.as_mut() } {
+        let _ = catch_unwind(AssertUnwindSafe(|| h.session.paired(opening as u8)));
+    }
+}
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn ink_clear(s: *mut Handle) {
     if let Some(h) = unsafe { s.as_mut() } {
         let _ = catch_unwind(AssertUnwindSafe(|| h.session.clear()));
@@ -126,7 +138,7 @@ pub unsafe extern "C" fn ink_key(
             strings[idx] = CString::new(text).unwrap_or_default();
             strings[idx].as_ptr()
         };
-        let mut words = [ptr::null(); 5];
+        let mut words = [ptr::null(); 9];
         for (i, w) in p.words.iter().enumerate() {
             words[i] = save(3 + i, w)
         }

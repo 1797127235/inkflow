@@ -33,8 +33,8 @@ enum InkKey {
 typedef struct InkFrame {
     uint64_t token;
     uint32_t handled, diagnostic, caret, focus_end, offset, selected, page_size, count;
-    const char *commit, *raw, *display, *words[5];
-    uint32_t actions[5], chinese, url, prediction;
+    const char *commit, *raw, *display, *words[9];
+    uint32_t actions[9], chinese, url, prediction;
 } InkFrame;
 // Single event-loop thread. Absolute UTF-8 paths. NULL profile forces read-only preview.
 InkRuntime *ink_runtime_new(const char *resources, const char *work, const char *profile);
@@ -42,6 +42,9 @@ void ink_runtime_free(InkRuntime *);
 InkSession *ink_session_new(const InkRuntime *);
 void ink_session_free(InkSession *);
 void ink_clear(InkSession *);
+// Drops the active engine on transition. No profile, prediction or surrounding context in private mode.
+void ink_private(InkSession *, uint32_t enabled);
+void ink_pair_closed(InkSession *, uint32_t opening);
 // Optional UTF-8 prefix for the next composition only, up to 64 code points.
 void ink_preceding(InkSession *, const char *);
 // ASCII or InkKey. For INK_PICK pass the visible token and zero-based page index.

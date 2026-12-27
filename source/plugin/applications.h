@@ -47,9 +47,10 @@ class Applications {
     }
     static bool terminal(const std::string &name) {
         for (const char *program :
-             {"gnome-terminal-server", "gnome-terminal", "gnome-console", "kgx",
-              "org.gnome.console", "org.gnome.ptyxis", "ptyxis", "kitty", "konsole", "alacritty",
-              "wezterm-gui", "foot", "xterm", "xfce4-terminal", "ghostty", "com.mitchellh.ghostty"})
+             {"org.gnome.terminal", "gnome-terminal-server", "gnome-terminal", "gnome-console",
+              "kgx", "org.gnome.console", "org.gnome.ptyxis", "ptyxis", "kitty", "konsole",
+              "alacritty", "wezterm-gui", "foot", "xterm", "xfce4-terminal", "ghostty",
+              "com.mitchellh.ghostty"})
             if (name == program)
                 return true;
         return false;
@@ -77,6 +78,8 @@ class Applications {
         ++generation;
     }
     bool context() const { return enabled("surrounding", false); }
+    bool paired() const { return enabled("paired"); }
+    bool paths() const { return enabled("paths"); }
     bool numbers() const { return enabled("numbers"); }
     Choice choose(const std::string &app, fcitx::CapabilityFlags flags) const {
         using F = fcitx::CapabilityFlag;

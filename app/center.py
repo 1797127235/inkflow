@@ -7,6 +7,8 @@ import subprocess
 from pathlib import Path
 
 import library as lib
+import lexicon
+import time
 from visual import (
     Gtk,
     Gdk,
@@ -26,6 +28,9 @@ from studio import background, dropdown
 
 TITLES = {
     "switch": "切换中英文",
+    "second": "选择第二候选",
+    "third": "选择第三候选",
+    "private": "切换临时无痕模式",
     "punct": "切换中英文标点",
     "traditional": "切换简繁体",
     "width": "切换全半角",
@@ -152,7 +157,7 @@ class Center:
             box(
                 logo,
                 col(
-                    label("InkFlow", "brand"), label("拼音输入法   0.8", "minor"), gap=1
+                    label("InkFlow", "brand"), label("拼音输入法   0.9", "minor"), gap=1
                 ),
                 gap=12,
             ),
@@ -270,7 +275,15 @@ class Center:
         self.message(
             "已保存，下次组词生效" if lib.installed() else "已保存，安装时应用"
         )
-        if k in ("personal", "learning", "neural", "mixed", "remember", "smart"):
+        if k in (
+            "personal",
+            "learning",
+            "neural",
+            "mixed",
+            "remember",
+            "smart",
+            "correct",
+        ):
             self.show(self.page)
 
     def switch(self, k, title, hint=None, enabled=True):
@@ -360,7 +373,43 @@ class Center:
                     "适用于 192.168.1.1、2026-12-27 和 3.14。",
                 ),
                 self.switch(
-                    "correct", "全拼纠错", "识别邻键和字母错序。回车保留原文。"
+                    "paths",
+                    "保留文件路径",
+                    "以 / 或 ~/ 开头时原样输入，到空格或移动光标为止。",
+                ),
+                self.switch(
+                    "suffix",
+                    "在光标处改词",
+                    "左右键移到拼音中间，保留前半句并重选后面的词。",
+                ),
+            ),
+            label("中文标点", "h"),
+            card(
+                self.switch(
+                    "paired",
+                    "自动配对",
+                    "自动补齐引号、括号和书名号。遇到预览的右符号，按 →、Tab 或对应符号键确认。",
+                ),
+                self.switch(
+                    "corner", "使用直角引号", "输入「」和『』，关闭时使用弯引号。"
+                ),
+                self.switch("hollow", "使用空心方括号", "输入〖〗，关闭时使用【】。"),
+            ),
+            label("纠错", "h"),
+            card(
+                self.switch(
+                    "correct",
+                    "全拼纠错",
+                    "回车保留原文。任一纠错方式开启时，水杉也检查漏键和多键。",
+                ),
+                self.switch(
+                    "transpose",
+                    "字母错序",
+                    "例如 nihoa → 你好。",
+                    self.opts["correct"] == "1",
+                ),
+                self.switch(
+                    "neighbor", "相邻按键误触", enabled=self.opts["correct"] == "1"
                 ),
             ),
             label("模糊音", "h"),
@@ -469,10 +518,24 @@ class Center:
             )
         )
         for title, group in [
-            ("输入模式", ["switch", "punct", "traditional", "width", "quick"]),
+            (
+                "输入模式",
+                ["switch", "punct", "traditional", "width", "quick", "private"],
+            ),
             (
                 "候选与翻页",
-                ["prev", "next", "first", "last", "pin", "fix", "unfix", "remove"],
+                [
+                    "prev",
+                    "next",
+                    "second",
+                    "third",
+                    "first",
+                    "last",
+                    "pin",
+                    "fix",
+                    "unfix",
+                    "remove",
+                ],
             ),
             ("编辑与外观", ["edit", "edit_right", "theme"]),
         ]:
@@ -529,13 +592,27 @@ class Center:
 
     def candidates(self):
         count = dropdown(
-            ["3 个", "4 个", "5 个"],
+            [f"{n} 个" for n in range(3, 10)],
             int(self.opts["count"]) - 3,
             lambda i: self.setting("count", str(i + 3)),
         )
         self.add(
             card(
-                line("每页候选数", count),
+                line("每页候选数", count, "支持 3 至 9 个，固定位置限前五位。"),
+                line(
+                    "首页英文候选上限",
+                    dropdown(
+                        ["1 个", "2 个", "3 个"],
+                        int(self.opts["english_rows"]) - 1,
+                        lambda i: self.setting("english_rows", str(i + 1)),
+                    ),
+                ),
+                self.switch(
+                    "inline",
+                    "简拼与快捷短语混排",
+                    "在普通候选中显示匹配的短语。关闭后仍可用快捷键输入。",
+                ),
+                self.switch("symbols", "拼音输入符号", "按水杉内置符号名匹配。"),
                 self.switch(
                     "personal",
                     "使用个人词库",
@@ -572,6 +649,14 @@ class Center:
                     "上屏后联想",
                     "显示水杉提供的后续词，点击插入。数字和空格仍直接输入。",
                 ),
+            ),
+            label("隐私", "h"),
+            card(
+                line(
+                    "临时无痕模式",
+                    btn("修改快捷键", lambda: self.show(1)),
+                    f"用 {key_name(self.keys['private'])} 切换。暂停个人词库、学习、正文读取与应用记忆写入。再次按键或重启输入法后退出。",
+                )
             ),
             label("管理候选", "h"),
             card(
@@ -762,16 +847,30 @@ class Center:
                 )
             )
         self.word_rows = []
+        self.filtered = []
         self.search = wide(Gtk.SearchEntry(placeholder_text="搜索读音、单词或内容"))
         self.search.connect("search-changed", lambda *_: self.display_words())
         self.listbox = col(gap=10)
         self.word_count = label("正在读取个人词库…", "minor")
         self.add(
+            card(
+                line(
+                    "简拼与英文写法",
+                    btn("编辑词表", self.edit_vocabulary),
+                    "例如 srf → 输入法、vscode → VS Code，可自定义。",
+                ),
+                line(
+                    "专业词库",
+                    btn("选择词库", self.packs),
+                    "按需添加计算机、医学或游戏术语。",
+                ),
+            ),
             box(self.search, btn("添加词条", self.edit_word, "primary")),
             box(
                 wide(self.word_count),
+                btn("清理结果", self.cleanup),
                 btn("导入", lambda: self.exchange(False)),
-                btn("导出", lambda: self.exchange(True)),
+                btn("备份词条", lambda: self.exchange(True)),
             ),
             self.listbox,
         )
@@ -797,6 +896,7 @@ class Center:
             for r in self.word_rows
             if q in (r["key"] + r["value"]).casefold().replace("'", "").replace(" ", "")
         ]
+        self.filtered = rows
         self.word_count.set_text(f"{len(rows)} 条  ·  本机保存")
         if not rows:
             self.listbox.append(
@@ -918,6 +1018,138 @@ class Center:
             self.show(2)
         self.message(message)
 
+    def edit_vocabulary(self):
+        win = self.dialog("简拼与英文写法")
+        view = Gtk.TextView(monospace=True, left_margin=12, top_margin=10)
+        buf = view.get_buffer()
+        buf.set_text(lib.vocabulary())
+        pane = Gtk.ScrolledWindow(min_content_height=315, child=view)
+        info = label(
+            "每行输入小写编码、空格和词条。中文用于全拼简拼，英文用于修正写法。",
+            "minor",
+            wrap=True,
+        )
+
+        def save():
+            try:
+                text = lexicon.vocabulary(buf.get_text(*buf.get_bounds(), True))
+                lib.put(lib.HOME / "vocabulary.txt", text)
+                lib.save_settings(lib.settings())
+            except (ValueError, OSError) as exc:
+                info.set_text(str(exc))
+                return
+            win.destroy()
+            self.message("已更新简拼与英文写法")
+
+        win.set_child(
+            col(
+                info,
+                pane,
+                box(
+                    btn("填入默认词表", lambda: buf.set_text(lib.vocabulary(True))),
+                    wide(box()),
+                    btn("取消", win.destroy),
+                    btn("保存", save, "primary"),
+                ),
+                cls="dialog07",
+            )
+        )
+        win.present()
+
+    def packs(self):
+        win = self.dialog("专业词库")
+
+        def choose(name):
+            win.destroy()
+            self.import_file(lexicon.ROOT / "dictionaries" / (name + ".tsv"))
+
+        win.set_child(
+            col(
+                label("选择一个词表合并到本机个人词库。", "minor"),
+                card(
+                    *(
+                        line(title, btn("查看并导入", lambda n=name: choose(n)))
+                        for title, name in lexicon.PACKS.items()
+                    )
+                ),
+                cls="dialog07",
+            )
+        )
+        win.present()
+
+    def import_file(self, path):
+        try:
+            rows, skipped = lexicon.load_words(path, self.word_rows)
+        except (OSError, ValueError, RecursionError) as exc:
+            self.message(f"无法读取词表。{exc}", True)
+            return
+        if not rows:
+            self.message(
+                "没有新词条。支持 InkFlow JSON、制表符分隔的词表及 Rime 明码词表。"
+            )
+            return
+        self.batch(rows, False, skipped)
+
+    def cleanup(self):
+        if not self.filtered:
+            self.message("没有要清理的词条")
+            return
+        self.batch(list(self.filtered), True)
+
+    def batch(self, rows, remove, skipped=0):
+        win = self.dialog("清理个人词条" if remove else "导入个人词条")
+        preview = "、".join(r["value"][:20] for r in rows[:6])
+        summary = (
+            f"将删除当前筛选的 {len(rows)} 条个人词条。清理前自动备份这些词条，保留自动学习记录。"
+            if remove
+            else f"准备合并 {len(rows)} 条。已跳过重复或格式不符的 {skipped} 条。最终以水杉校验为准。"
+        )
+        backup = lib.HOME / "backups" / f"words-{time.time_ns()}.json"
+
+        def begin():
+            win.destroy()
+
+            def job():
+                if remove:
+                    lib.put(backup, lib.dump(rows))
+                total = 0
+                for i in range(0, len(rows), 500):
+                    total += dictionary(
+                        action="prune" if remove else "import", rows=rows[i : i + 500]
+                    )
+                return total
+
+            def done(n, error):
+                if error:
+                    self.changed_words(f"操作已停止，前面批次可能已保存。{error}")
+                else:
+                    msg = "已清理" if remove else "已导入"
+                    self.changed_words(
+                        f"{msg} {n} 条，跳过 {len(rows) - n + skipped} 条"
+                    )
+
+            self.message("正在处理词库…")
+            background(job, done)
+
+        win.set_child(
+            col(
+                label(summary, wrap=True),
+                label(preview, "minor", wrap=True),
+                label(
+                    f"备份位置  {backup}" if remove else "保留已有词条。",
+                    "minor",
+                    wrap=True,
+                ),
+                box(
+                    wide(box()),
+                    btn("取消", win.destroy),
+                    btn("确认清理" if remove else "开始导入", begin, "primary"),
+                ),
+                cls="dialog07",
+            )
+        )
+        win.present()
+
     def exchange(self, export):
         chooser = Gtk.FileDialog(title="导出个人词条" if export else "导入个人词条")
         if export:
@@ -942,46 +1174,7 @@ class Center:
                     write, lambda _, err: self.message(err or "导出完成", bool(err))
                 )
                 return
-            data = lib.load(path)
-            if (
-                not isinstance(data, list)
-                or not data
-                or len(data) > 1000
-                or any(
-                    not isinstance(row, dict)
-                    or not isinstance(row.get("kind"), str)
-                    or row.get("kind") not in KINDS
-                    or not all(isinstance(row.get(k), str) for k in ("key", "value"))
-                    for row in data
-                )
-            ):
-                self.message("请选择 InkFlow 词库 JSON，单批最多 1000 条。", True)
-                return
-            win = self.dialog("导入个人词条")
-
-            def begin():
-                win.destroy()
-
-                def job():
-                    return dictionary(action="import", rows=data)
-
-                def done(n, err):
-                    if err:
-                        self.message(err, True)
-                    else:
-                        self.changed_words(f"已导入 {n} 条，跳过 {len(data) - n} 条")
-
-                self.message("正在导入…")
-                background(job, done)
-
-            win.set_child(
-                col(
-                    label(f"将导入 {len(data)} 条词条，保留原有词库。"),
-                    box(btn("取消", win.destroy), btn("开始导入", begin, "primary")),
-                    cls="dialog07",
-                )
-            )
-            win.present()
+            self.import_file(path)
 
         if export:
             chooser.save(self.window, None, chosen)

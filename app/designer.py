@@ -16,7 +16,7 @@ def prompt(description):
     example = (lib.HERE / "sdk/example.tsx.txt").read_text()
     return (
         """你是 InkFlow 的界面设计师。请创作一个独立的 PsychoScript TSX 主题，兼顾可读性和创意。只输出有效 JSON 对象，字段为 manifest（对象）和 tsx（完整字符串，转义换行及引号），没有 Markdown。
-manifest 示例 {"api":2,"name":"初雪","height":54,"fontSize":18,"weight":500,"maxChars":6,"center":false,"fps":0,"fontFamily":"Noto Sans CJK SC","tracking":0}。除非用户明确指定其他形状，日常主题采用单行横排，高度 46–56 像素，命中区位置固定，编号清晰，拼音由正文显示。可设置 maxTextWidth 为 170。允许高度 32–384，字号 12–27，字重 300–800，间距 -1 至 4，maxChars 2–12，fps 0–24。可用 Noto Serif CJK SC。画布不超过 1152×384，必须适配 1 至 5 个不等宽的候选。无需预设布局，可用任意路径、分层绘制和 s.seconds 动画。仅允许从 "../../sdk/sdk" 导入下面提供的函数。始终返回单一 box、一个 imeFrame、可选 art 和每个候选唯一的 tile。注意 label 坐标与 outline 坐标相对 tile 左上角。保证候选文字和点击区域不重叠或越界。候选文字由宿主绘制，不可自行构造数据。禁用浏览器、外部模块、文件、网络、eval 或无限循环。
+manifest 示例 {"api":2,"name":"初雪","height":54,"fontSize":18,"weight":500,"maxChars":6,"center":false,"fps":0,"fontFamily":"Noto Sans CJK SC","tracking":0}。除非用户明确指定其他形状，日常主题采用单行横排，高度 46–56 像素，命中区位置固定，编号清晰，拼音由正文显示。可设置 maxTextWidth 为 170。允许高度 32–384，字号 12–27，字重 300–800，间距 -1 至 4，maxChars 2–12，fps 0–24。可用 Noto Serif CJK SC。画布不超过 1152×384，必须适配 1 至 9 个不等宽的候选。无需预设布局，可用任意路径、分层绘制和 s.seconds 动画。仅允许从 "../../sdk/sdk" 导入下面提供的函数。始终返回单一 box、一个 imeFrame、可选 art 和每个候选唯一的 tile。注意 label 坐标与 outline 坐标相对 tile 左上角。保证候选文字和点击区域不重叠或越界。候选文字由宿主绘制，不可自行构造数据。禁用浏览器、外部模块、文件、网络、eval 或无限循环。
 SDK 源码
 """
         + sdk

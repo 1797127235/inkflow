@@ -55,7 +55,7 @@ pub struct Page {
     pub selected: u32,
     pub size: u32,
     pub words: Vec<String>,
-    pub actions: [u32; 5],
+    pub actions: [u32; 9],
     pub chinese: bool,
     pub url: bool,
     pub prediction: bool,
@@ -63,7 +63,7 @@ pub struct Page {
 }
 // The only change to native order is moving one existing row to the front.
 // No extra decoder, synthetic candidates or duplicated dictionary lookups.
-fn preferred(s: &Snapshot, correct: bool) -> usize {
+fn preferred(s: &Snapshot, opt: &Options) -> usize {
     let Some(first) = s.candidates.first() else {
         return 0;
     };
@@ -74,6 +74,23 @@ fn preferred(s: &Snapshot, correct: bool) -> usize {
         || s.candidates.iter().any(|c| c.fixed_position > 0)
     {
         return 0;
+    }
+    // Exact user-selected spellings only move a real MSIME row. A user
+    // dictionary word, a manual position or editing a suffix takes precedence.
+    if s.caret_edit_suffix || first.source == Source::UserDatabase {
+        return 0;
+    }
+    if opt.inline
+        && opt.scheme == "quanpin"
+        && let Some(target) = opt.vocabulary.get(&s.editing_text)
+        && !target.is_ascii()
+        && let Some(index) = s.candidates.iter().enumerate().position(|(i, c)| {
+            (s.candidate_answers_key[i] || c.source == Source::QuickPhrase)
+                && c.word.as_str() == target
+                && c.corrected_from.is_empty()
+        })
+    {
+        return index;
     }
     // A NeuralKeyboard row is MSIME's own rescored winner, not a separate
     // decoder. Only compare the same complete reading. A second segmentation
@@ -92,7 +109,7 @@ fn preferred(s: &Snapshot, correct: bool) -> usize {
     {
         return index;
     }
-    if !correct {
+    if !opt.correct {
         return 0;
     }
     let dict = |i: usize| {
@@ -188,7 +205,7 @@ impl Active {
         if self.view.conversion.is_empty() {
             self.edited = None;
         }
-        self.lead = preferred(&self.view, self.opt.correct);
+        self.lead = preferred(&self.view, &self.opt);
     }
     fn native(&self, visible: usize) -> usize {
         if visible == 0 {
@@ -202,8 +219,24 @@ impl Active {
     fn sentence(&self) -> &str {
         self.edited.as_deref().unwrap_or(&self.view.conversion)
     }
+    fn spelling<'a>(&'a self, word: &'a str) -> &'a str {
+        if self.opt.mixed && word.is_ascii() {
+            if let Some(v) = self
+                .opt
+                .vocabulary
+                .get(&word.to_ascii_lowercase())
+                .filter(|s| s.is_ascii())
+            {
+                return v;
+            }
+        }
+        word
+    }
     fn label(&self, index: usize) -> String {
         let row = &self.view.candidates[index];
+        if self.view.caret_edit_suffix && index == 0 {
+            return format!("{}{}", self.view.caret_edit_prefix, row.word.as_str());
+        }
         if row.source == Source::Multilingual
             && let Some(mixed) = &self.view.multilingual_conversion
         {
@@ -211,11 +244,35 @@ impl Active {
             return mixed
                 .segments
                 .iter()
-                .map(|p| p.text.as_str())
+                .map(|p| {
+                    if p.language == Language::English {
+                        self.spelling(&p.text)
+                    } else {
+                        p.text.as_str()
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join(" ");
         }
-        row.word.as_str().to_owned()
+        let word = row.word.as_str();
+        if row.source == Source::EnglishDictionary && row.fixed_position == 0 {
+            return self.spelling(word).to_owned();
+        }
+        // Uppercase runs may be emitted as part of a native generated sentence.
+        if self.opt.mixed
+            && row.source == Source::Generated
+            && self
+                .view
+                .editing_text
+                .bytes()
+                .any(|b| b.is_ascii_uppercase())
+        {
+            let han = word.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+            if !han.is_empty() && han.len() < word.len() && !han.is_ascii() {
+                return format!("{} {}", han, &word[han.len()..]);
+            }
+        }
+        word.to_owned()
     }
     fn actions(&self, index: usize) -> u32 {
         if self.view.prediction
@@ -267,8 +324,7 @@ impl Active {
         } else {
             self.engine.select(index)
         };
-        if row.source == Source::Multilingual && result.commit.as_deref() == Some(row.word.as_str())
-        {
+        if result.commit.as_deref() == Some(row.word.as_str()) {
             result.commit = Some(self.label(index));
         }
         Ok(result)
@@ -333,7 +389,13 @@ impl Active {
             _ => {}
         }
         let ch = u8::try_from(key).unwrap_or(0);
-        let literal = self.view.spelling_symbols.as_bytes().contains(&ch)
+        let literal = (active
+            && !converting
+            && ch == 39
+            && self.view.local_mode == LocalInputMode::None
+            && self.opt.scheme == "quanpin"
+            && self.view.caret_position > 0)
+            || self.view.spelling_symbols.as_bytes().contains(&ch)
             || (ch == b'\'' && self.engine.takes_local_separator());
         if converting && (key == ENTER || (key == 32 && count == 0)) {
             return Ok(self.commit_edit());
@@ -344,6 +406,38 @@ impl Active {
         if active && ch.is_ascii_digit() && !literal {
             // An exact English lead can start an identifier (python3). Do not
             // reinterpret digits after page navigation, Chinese or corrections.
+            if self.opt.versions
+                && self.opt.mixed
+                && !converting
+                && visible == 0
+                && self.view.local_mode == LocalInputMode::None
+                && self.view.caret_position == self.view.editing_text.len()
+                && self
+                    .view
+                    .candidates
+                    .get(selected)
+                    .is_some_and(|r| r.source == Source::Multilingual)
+                && self
+                    .view
+                    .multilingual_conversion
+                    .as_ref()
+                    .and_then(|m| m.segments.last())
+                    .is_some_and(|p| {
+                        p.language == Language::English
+                            && self
+                                .view
+                                .editing_text
+                                .get(p.input.clone())
+                                .is_some_and(|s| p.text.eq_ignore_ascii_case(s))
+                    })
+            {
+                let mut result = self.pick(selected, true)?;
+                if let Some(text) = result.commit.as_mut() {
+                    text.push(' ');
+                    text.push(ch as char);
+                }
+                return Ok(result);
+            }
             if self.opt.versions
                 && self.opt.mixed
                 && !converting
@@ -381,7 +475,10 @@ impl Active {
                 Some(self.commit_edit())
             } else if active
                 && count > 0
-                && (selected != 0 || self.view.candidates[selected].source == Source::Multilingual)
+                && !(ch == b'\'' && self.opt.scheme == "quanpin")
+                && (selected != 0
+                    || self.view.candidates[selected].source == Source::Multilingual
+                    || self.label(selected) != self.view.candidates[selected].word.as_str())
             {
                 Some(self.pick(selected, true)?)
             } else {
@@ -482,6 +579,7 @@ pub struct Session {
     // Volatile, bounded and local to one input context. Never part of Page.
     history: String,
     preceding: Option<String>,
+    private: bool,
     pub page: Page,
 }
 impl Session {
@@ -491,7 +589,26 @@ impl Session {
             active: None,
             history: String::new(),
             preceding: None,
+            private: false,
             page: Page::default(),
+        }
+    }
+    pub fn set_private(&mut self, value: bool) {
+        if value != self.private {
+            self.clear();
+            self.active = None;
+            self.private = value;
+        }
+    }
+    pub fn paired(&mut self, key: u8) {
+        if let Some(a) = self.active.as_mut() {
+            a.engine.balance_paired_punctuation_after_auto_close(key);
+            // MSIME alternates quote keys even with pairing on. Consume its
+            // closing half only when the frontend inserted both marks.
+            if matches!(key, b'"' | 39) {
+                a.engine.punctuation(key);
+                a.refresh();
+            }
         }
     }
     pub fn preceding(&mut self, text: &str) {
@@ -532,7 +649,15 @@ impl Session {
         }
         let mut fallback = false;
         if self.page.raw.is_empty() && !pointed {
-            let opt = self.rt.options();
+            let mut opt = self.rt.options();
+            if self.private {
+                opt.personal = false;
+                opt.learning = false;
+                opt.context = false;
+                opt.predict = false;
+                opt.vocabulary = Options::default().vocabulary;
+                self.preceding = None;
+            }
             if self.active.as_ref().is_none_or(|a| a.opt != opt) {
                 self.active = Some(match Active::new(opt.clone(), &self.rt) {
                     Ok(engine) => engine,
@@ -591,7 +716,10 @@ impl Session {
             }
         }
         if let Some(text) = &result.commit {
-            if a.opt.neural && text.chars().all(|c| matches!(c, '\u{3400}'..='\u{9fff}')) {
+            if !self.private
+                && a.opt.neural
+                && text.chars().all(|c| matches!(c, '\u{3400}'..='\u{9fff}'))
+            {
                 self.history.push_str(text);
                 self.history = tail(&self.history);
             } else {

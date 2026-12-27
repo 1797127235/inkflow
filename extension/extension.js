@@ -127,7 +127,7 @@ export default class InkFlowExtension extends Extension {
         if(flags&1){
             button('置顶候选',271);
             if(flags&4)button('取消固定',273);
-            else button('固定在第 '+(row+1)+' 位',274+row);
+            else if(row<5)button('固定在第 '+(row+1)+' 位',274+row);
         }
         if(flags&8){button('只取首字',279);button('只取末字',280);}
         if(flags&2)button('移除候选',272,true);
@@ -225,7 +225,7 @@ export default class InkFlowExtension extends Extension {
             guard(Number.isInteger(H)&&H>=32&&H<=384&&typeof center==='boolean','size');
             guard(Array.isArray(bands)&&bands.length<=1200&&bands.length,'bands');
             const boxes=bands.map(([l,t,r,b,id])=>{
-                guard([l,t,r,b,id].every(Number.isInteger)&&id>=0&&id<5&&l>=0&&t>=0&&r>l&&b>t&&r<=width&&b<=H,'bounds');
+                guard([l,t,r,b,id].every(Number.isInteger)&&id>=0&&id<9&&l>=0&&t>=0&&r>l&&b>t&&r<=width&&b<=H,'bounds');
                 return Clutter.ActorBox.new(l,t,r,b);
             });
             const epoch=this._serial,pool=this._pool;

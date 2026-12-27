@@ -16,7 +16,7 @@ impl Studio {
     fn render(&mut self, v: &Value) -> Result<(Value, Vec<u8>), String> {
         let words = v["words"]
             .as_array()
-            .filter(|ws| (1..=5).contains(&ws.len()))
+            .filter(|ws| (1..=9).contains(&ws.len()))
             .ok_or("E_WORDS")?
             .iter()
             .map(|w| {

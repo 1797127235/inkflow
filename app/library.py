@@ -3,6 +3,7 @@
 import ctypes, json, os, re, shutil, tempfile, time, uuid
 from pathlib import Path
 import theme
+import lexicon
 
 HERE = Path(__file__).resolve().parents[1]
 ASSETS = HERE / "app/assets"
@@ -11,7 +12,7 @@ HOME = BASE.parent / "inkflow-studio"
 CACHE = (
     Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "inkflow-studio"
 )
-IDENT = "InkFlow 0.8"
+IDENT = "InkFlow 0.9"
 DAILY = theme.stock
 EXTRAS = theme.extras
 STOCK = DAILY + EXTRAS
@@ -24,6 +25,16 @@ DEFAULTS = dict(
     nasal="0",
     nl="0",
     correct="1",
+    transpose="1",
+    neighbor="1",
+    suffix="1",
+    inline="1",
+    english_rows="1",
+    paired="1",
+    corner="0",
+    hollow="0",
+    paths="1",
+    symbols="0",
     mixed="1",
     versions="1",
     numbers="1",
@@ -77,8 +88,10 @@ def settings():
             if values.get(k) in (
                 SCHEMES
                 if k == "scheme"
-                else ["3", "4", "5"]
+                else list("3456789")
                 if k == "count"
+                else list("123")
+                if k == "english_rows"
                 else ["0", "1"]
             ):
                 result[k] = values[k]
@@ -146,7 +159,10 @@ def save_rules(data):
 
 
 def publish_applications(values, force=False):
-    lines = [f"{k}={values[k]}" for k in ("smart", "remember", "english", "numbers")]
+    lines = [
+        f"{k}={values[k]}"
+        for k in ("smart", "remember", "english", "numbers", "paired", "paths")
+    ]
     lines.append(
         "surrounding="
         + ("1" if values["neural"] == values["surrounding"] == "1" else "0")
@@ -158,6 +174,15 @@ def publish_applications(values, force=False):
         put(path, text)
 
 
+def vocabulary(default=False):
+    if not default:
+        try:
+            return lexicon.vocabulary((HOME / "vocabulary.txt").read_text())
+        except (OSError, ValueError):
+            pass
+    return lexicon.vocabulary((HERE / "app/vocabulary.txt").read_text())
+
+
 def save_settings(values):
     if values["personal"] == "0":
         values["learning"] = "0"
@@ -166,6 +191,7 @@ def save_settings(values):
     put(HOME / "settings.json", dump(values))
     publish_applications(values)
     content = "".join(f"{k}={values[k]}\n" for k in DEFAULTS)
+    content += "vocabulary=" + "|".join(vocabulary().splitlines()) + "\n"
     put(CACHE / "input.conf", content)
     if installed():
         put(BASE / "input.conf", content + f"generation={time.time_ns()}\n")

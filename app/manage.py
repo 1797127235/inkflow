@@ -375,6 +375,7 @@ Exec=/bin/bash "{escaped}/start.sh"
 Icon={base}/app/assets/inkflow.svg
 Terminal=false
 StartupNotify=true
+StartupWMClass=io.github.inkflow.Settings
 Categories=Utility;
 Keywords=InkFlow;Pinyin;水杉;拼音;输入法;
 """,

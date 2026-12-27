@@ -1,15 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <title>InkFlow</title>
-  <defs>
-    <linearGradient id="jade" x1="0" x2=".9" y1="0" y2="1">
-      <stop stop-color="#21896e"/>
-      <stop offset="1" stop-color="#103e3c"/>
-    </linearGradient>
-  </defs>
-  <rect width="64" height="64" rx="16" fill="url(#jade)"/>
-  <path d="M11 52c11-2 15-9 27-7 5 1 10 6 17 1-4 8-11 8-17 6-12-4-16 4-27 0Z" fill="#92e7b6"/>
-  <g transform="rotate(44 32 32)">
-    <path d="M21 15h22v6H21z" fill="#92e7b6"/>
-    <path d="M21 24h22l3 9-12.5 19V37a5 5 0 1 0-3 0v15L18 33z" fill="#f8fff9"/>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100">
+<title>InkFlow-A-IF</title>
+<rect x="0" y="0" width="100" height="100" rx="25" fill="#111111"/>
+<g transform="translate(15 15) scale(0.7)" fill="#ffffff"><circle cx="30" cy="20.5" r="11"/><path d="M16 37H36L28 69C34 69 39 64 41.5 54L46.25 35C50.5 18 59 10 77 10H97L92.5 28H76C71 28 68.5 30.5 67 37H87L82.5 55H62.5L54.25 88H33.75L36.75 76C33.25 84 26.5 88 17 88H3.25Z"/></g>
 </svg>

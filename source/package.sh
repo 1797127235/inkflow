@@ -14,9 +14,10 @@ cp --parents README.md build.sh scripts/{install,start,theme,try,uninstall}.sh \
     app/assets/{inkflow,lake}.svg sdk/tsconfig.json docs/*.md \
     extension/{extension.js,placement.js,metadata.json} \
     sdk/{README.md,example.tsx.txt,graphics.ts,sdk.tsx,types.d.ts,celadon/index.tsx,celadon/manifest.json} \
-    tests/{check.sh,test_themes.py} \
+    tests/{check.sh,test_themes.py,input.cpp} \
     source/{README.md,prepare.py,engine.py,build.sh,package.sh,pins.json,include/msime_engine.h} \
-    source/plugin/{engine.h,inkflow.cpp,lookup.cpp} source/ui/{Cargo.toml,Cargo.lock,src/*.rs} \
+    source/core/{input.h,Cargo.toml,Cargo.lock,src/*.rs} \
+    source/plugin/{inkflow.cpp,lookup.cpp} source/ui/{Cargo.toml,Cargo.lock,src/*.rs} \
     source/bindings/{generate.py,spec/*,generated/*,tools/Cargo.toml,tools/Cargo.lock,tools/src/*.rs} \
     lib/{libinkflow.so,libmsime_engine.so.1,inkflow-lookup,inkflow-panel} "$dest"
 # Keep the documented launch commands available in extracted packages.

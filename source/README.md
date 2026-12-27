@@ -1,8 +1,9 @@
-# InkFlow 0.4 源码与构建
+# InkFlow 0.5 源码与构建
 
 - ../app/studio.py 与 ../app/visual.py 实现 GTK 4 工作台。../app/scenes.py 和 ../app/composer.py 实现三种可编辑场景的光标定位与拼音预编辑，../app/gallery.py 负责实时候选对比。../app/library.py 管理草稿、版本、安装目录原子切换，../app/designer.py 提供模型请求及导入。../app/preview.py 在后台串行调用独立的水杉查询和 Rune 预览进程。
-- plugin/engine.h 在 Fcitx5 和 plugin/lookup.cpp 之间共享方案设置。ui/src/studio.rs 在独立进程中使用相同的 TSX 和真实字体测量，返回 RGBA 和点击区域。
-
+- core/ 是可独立构建的 Rust 静态库。平台提供水杉 ABI 1.1、资源与数据路径。每个输入上下文在同一事件线程持有一个会话。core/input.h 定义抽象键、带版本的选词操作和 UTF-8 预编辑范围。调用方须在下一次调用前复制输出。当前只有 Linux 平台适配器。
+- core/src/config.rs 分开基础与学习数据路径。无个人路径的预览始终关闭学习。session.rs 在组词起始读取设置，合并候选并映射原始行号。可选的辅助查询不学习，合成候选不会被误记为原生首选。整句修改保留未选中的文字。
+- plugin/lookup.cpp 逐行使用同一输入核心，ui/src/studio.rs 使用相同 TSX 和真实字体测量，返回 RGBA 和点击区域。
 - plugin/inkflow.cpp 实现 Fcitx5 输入法引擎、每输入上下文一个水杉会话、候选修订号校验、提交、回退及 Shell 和渲染器之间的协调。
 - ui/src/main.rs 是独立的 Rune 渲染进程。Fcitx5 经 SOCK_SEQPACKET 发送当前页，Rune 在本机 GPU 离屏绘制，回读为预乘 RGBA 后写入三个 memfd 槽位。D-Bus 传递文件描述符、帧号、锚点和点击区域。Shell 异步读出本帧并上传纹理。路径有回读和拷贝。
 - ui/src/theme.rs 处理磁盘主题、试排、热替换与回退。ui/src/join.rs 负责文字与候选布局，将 Rune 轮廓按奇偶规则转换为水平命中条。ui/src/generated.rs 是本版已生成的绑定快照。../sdk 下有 TypeScript 声明、运行时工具及使用指南，../themes 下有十套日常主题和五套实验示例。构建时嵌入 SDK 与兜底的素笺，正常使用时从安装目录读取主题。

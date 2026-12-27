@@ -24,3 +24,5 @@ __pycache__/
 .env.*
 /source/tmp*/
 /source/bindings/tools/target/
+/source/core/target/
+/source/target-core/

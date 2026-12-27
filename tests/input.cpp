@@ -1,0 +1,141 @@
+// Exercise the portable frontend ABI with the pinned MSIME library and disposable data.
+#include "input.h"
+#include <cassert>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <string>
+#include <string_view>
+
+using namespace std::string_view_literals;
+namespace fs = std::filesystem;
+
+struct Replay {
+    InkRuntime *runtime;
+    InkSession *session;
+    InkFrame frame{};
+    Replay(const char *resources, const char *settings, const char *profile)
+        : runtime(ink_runtime_new(resources, settings, profile)),
+          session(ink_session_new(runtime)) {
+        assert(runtime && session);
+    }
+    Replay(const Replay &) = delete;
+    ~Replay() {
+        ink_session_free(session);
+        ink_runtime_free(runtime);
+    }
+    void key(uint32_t code, uint32_t row = 0) {
+        auto rc = ink_key(session, code, 0, frame.token, row, &frame);
+        assert(rc == 0 && frame.count <= frame.page_size && frame.page_size <= 5);
+        assert(frame.caret <= frame.focus_end &&
+               frame.focus_end <= std::string_view(frame.display).size());
+    }
+    void type(std::string_view raw) {
+        for (unsigned char c : raw)
+            key(c);
+    }
+    void first(std::string_view word) { assert(frame.count && frame.words[0] == word); }
+    void commit(uint32_t code, std::string_view text, uint32_t row = 0) {
+        key(code, row);
+        assert(frame.handled && frame.commit == text && !*frame.raw && frame.count == 0);
+    }
+};
+
+int main(int argc, char **argv) {
+    assert(argc == 4);
+    const auto settings = fs::path(argv[2]) / "input.conf";
+    fs::create_directories(settings.parent_path());
+    {
+        Replay r(argv[1], argv[2], argv[3]);
+        auto &f = r.frame;
+        r.type("woyonggithub");
+        r.first("我用 GitHub");
+        r.commit(INK_PICK, "我用 GitHub");
+        r.commit(',', "，");
+        r.type("nihoa");
+        r.first("你好");
+        assert(f.display == "nihoa → ni'hao"sv);
+        r.key(INK_EDIT_LEFT);
+        r.first("你好");
+        r.commit('1', "你好");
+        r.type("nihoa");
+        r.commit(INK_ENTER, "nihoa");
+        r.type("shurfa");
+        r.commit(' ', "输入法");
+        r.type("woyonglinux");
+        r.commit(' ', "我用 Linux");
+
+        r.type("ni");
+        auto token = f.token;
+        r.key(INK_NEXT);
+        assert(f.offset == 5);
+        assert(ink_key(r.session, INK_PICK, 0, token, 0, &f) == 5);
+        r.key(INK_PREV);
+        assert(f.offset == 0);
+        r.first("你");
+        r.key(INK_DOWN);
+        r.commit(' ', "泥");
+
+        r.type("wojiaoxiaoming");
+        r.key(INK_EDIT_LEFT);
+        assert(f.display == "我叫小明"sv && f.caret == 9 && f.focus_end == 12);
+        r.key(INK_PICK, 4);
+        assert(f.display == "我叫小铭"sv);
+        r.commit(INK_ENTER, "我叫小铭");
+        r.type("womingtianzaoshangqugongsi");
+        r.first("我明天早上去公司");
+        r.commit(' ', "我明天早上去公司");
+        std::ofstream(settings) << "correct=0\n";
+        r.type("womingtianzaoshangqugongsi");
+        r.key(INK_EDIT_LEFT);
+        for (int i = 0; i < 6; ++i)
+            r.key(INK_LEFT);
+        r.type("331");
+        r.commit(INK_ENTER, "我明天早上去公司");
+        r.type("wojiaoxiaoming");
+        r.key(INK_EDIT_LEFT);
+        r.key(INK_ESC);
+        assert(f.raw == "wojiaoxiaoming"sv && !*f.commit);
+        r.key(INK_ESC);
+        assert(!*f.raw && !*f.commit);
+        std::ofstream(settings) << "mixed=0\ncorrect=0\ncount=3\n";
+        r.type("nihoa");
+        assert(f.count == 3 && f.words[0] != "你好"sv);
+        ink_clear(r.session);
+        r.type("woyonggithub");
+        assert(!f.count || f.words[0] != "我用 GitHub"sv);
+        ink_clear(r.session);
+        assert(!fs::exists(argv[3]));
+
+        std::ofstream(settings) << "learning=1\n";
+        r.type("xihu");
+        r.first("西湖");
+        r.commit(INK_PICK, "洗护", 1);
+        r.type("xihu");
+        r.commit('2', "洗护");
+        r.type("xihu");
+        r.commit(' ', "洗护");
+        std::ofstream(settings) << "learning=0\n";
+        r.type("xihu");
+        r.commit(' ', "西湖");
+    }
+    std::ofstream(settings) << "learning=1\n";
+    {
+        Replay preview(argv[1], argv[2], nullptr);
+        preview.type("xihu");
+        preview.commit(' ', "西湖");
+        Replay fresh(argv[1], argv[2], argv[3]);
+        fresh.type("xihu");
+        fresh.commit(' ', "洗护");
+    }
+    {
+        // Use a regular file as an invalid profile directory. Keep the current keystroke.
+        Replay broken(argv[1], argv[2], settings.c_str());
+        broken.key('n');
+        assert(broken.frame.diagnostic == INK_PROFILE_UNAVAILABLE);
+        broken.type("ihao");
+        broken.commit(' ', "你好");
+    }
+    ink_shutdown();
+    std::cout << "Input core replay OK\n";
+}

@@ -49,7 +49,7 @@ textview, textview text {font-family: "Noto Sans CJK SC", sans-serif; font-size:
 Gtk.StyleContext.add_provider_for_display(
     Gdk.Display.get_default(), theme, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
 )
-w = Gtk.Window(title="InkFlow    /    主题试写")
+w = Gtk.Window(title="InkFlow    /    系统试打")
 w.set_default_size(980, 640)
 box = css(Gtk.Box(orientation=Gtk.Orientation.VERTICAL), "surface")
 w.set_child(box)
@@ -58,7 +58,7 @@ box.append(row)
 row.append(label("IF", "mark"))
 titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3, hexpand=True)
 titles.append(label("InkFlow", "name"))
-info = label("输入 nihao，按 F6 切换主题，点击候选词或按空格确认。", "info")
+info = label("试试 woyonggithub、nihoa，或在拼音组句时按 F2 改字。", "info")
 titles.append(info)
 row.append(titles)
 button = css(
@@ -128,13 +128,13 @@ for key, title in [
     ("↑ ↓", "移动"),
     ("−  =", "翻页"),
     ("Esc", "取消"),
-    ("F6", "换主题"),
+    ("F2", "改字"),
 ]:
     group = Gtk.Box(spacing=7)
     group.append(label(key, "key"))
     group.append(label(title, "info"))
     keys.append(group)
-note = label("关闭后不保存", "info")
+note = label("关闭后不保留正文", "info")
 note.set_hexpand(True)
 note.set_xalign(1)
 keys.append(note)
@@ -157,7 +157,7 @@ def activate():
     if im("-n") != "inkflow":
         info.set_text("切换失败。请从 Fcitx5 菜单选择“InkFlow”。")
     else:
-        info.set_text("输入 nihao，按 F6 切换主题，点击候选词或按空格确认。")
+        info.set_text("试试 woyonggithub、nihoa，或在拼音组句时按 F2 改字。")
     return False
 
 

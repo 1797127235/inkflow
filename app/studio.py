@@ -672,14 +672,31 @@ class Studio:
         )
         for key, name, desc in [
             ("chinese", "中文标点", "在系统输入时使用中文标点"),
+            ("mixed", "中英文混输", "可试 github、woyonglinux"),
+            ("correct", "全拼智能纠错", "提示字母错序和邻键误触，保留原候选"),
             ("fuzzy", "平翘舌模糊音", "z / zh、c / ch、s / sh"),
-            ("correct", "全拼纠错", "相邻键误触、字母顺序颠倒"),
+            ("nasal", "前后鼻音", "an / ang、en / eng、in / ing 等"),
+            ("nl", "鼻边音", "n / l"),
+            (
+                "learning",
+                "本地词频学习",
+                "选词两次后调频。关闭可恢复基础排序，卸载保留个人词库",
+            ),
+            ("context", "学习词语搭配", "仅在开启词频学习时生效"),
         ]:
             sw = Gtk.Switch(active=self.opts[key] == "1", valign=Gtk.Align.CENTER)
             sw.connect(
                 "notify::active",
                 lambda o, _, k=key: change(k, str(int(o.get_active()))),
             )
+            if key == "learning":
+                learn_switch = sw
+            if key == "context":
+                sw.set_sensitive(learn_switch.get_active())
+                learn_switch.connect(
+                    "notify::active",
+                    lambda obj, _, target=sw: target.set_sensitive(obj.get_active()),
+                )
             b.append(
                 box(wide(col(label(name), label(desc, "fine", wrap=True), gap=4)), sw)
             )
@@ -688,13 +705,16 @@ class Studio:
         for left, right in [
             ("数字或空格", "选词"),
             ("− / =", "候选翻页"),
-            ("Esc", "取消组词"),
+            ("F2", "系统整句改字"),
+            ("← →", "改字时移动"),
+            ("Enter", "确认改句"),
+            ("Esc", "退回拼音或取消"),
             ("F6", "系统切换内置主题"),
         ]:
             b.append(box(wide(label(left)), label(right, "minor")))
         b.append(
             label(
-                "本地查询，未开启词频学习和下词联想。按回车提交拼音原文。",
+                "工作台试打不学习。安装后点“系统试打”体验调频和改字。普通组词时回车提交原文。",
                 "minor",
                 wrap=True,
             )
@@ -871,7 +891,9 @@ class Studio:
 
             def trial():
                 p = subprocess.run(
-                    ["bash", str(lib.BASE / "scripts/try.sh")], capture_output=True, text=True
+                    ["bash", str(lib.BASE / "scripts/try.sh")],
+                    capture_output=True,
+                    text=True,
                 )
                 if p.returncode:
                     raise ValueError(p.stderr[-250:])

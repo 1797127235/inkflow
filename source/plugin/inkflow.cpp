@@ -30,7 +30,7 @@
 #include <string>
 #include <sstream>
 #include <vector>
-#include "engine.h"
+#include "../core/input.h"
 using namespace fcitx;
 using std::string;
 namespace {
@@ -50,76 +50,33 @@ string basePath() {
     return std::filesystem::path(info.dli_fname).parent_path().parent_path().string();
 }
 struct State final : InputContextProperty {
-    msime_engine_session *s = nullptr;
-    uint64_t rev = 0;
-    uint32_t view = 0, total = 0, offset = 0, selected = 0;
-    string raw, shown, symbols;
-    uint32_t flags = 0, caret = 0;
+    InkSession *core = nullptr;
+    uint64_t token = 0;
+    uint32_t view = 0, offset = 0, selected = 0, count = 5, caret = 0, focusEnd = 0;
+    string raw, shown;
     std::vector<string> rows;
     bool custom = false, standard = false;
-    ~State() override {
-        if (s)
-            msime_engine_session_free(s);
-    }
-    Options opt{};
-    bool open(const EnginePaths &paths, const string &base) {
-        if (s && !raw.empty())
-            return true;
-        const auto next = Options::load(base + "/input.conf");
-        if (s && opt == next)
-            return true;
-        if (s)
-            msime_engine_session_free(s);
-        s = nullptr;
-        opt = next;
-        view = selected = offset = 0;
-        auto cfg = paths.config(opt);
-        if (cfg.empty() || msime_engine_session_new(cfg.data(), cfg.size(), &s) != 0) {
-            FCITX_ERROR() << "InkFlow failed to create session: " << msime_engine_last_error();
-            return false;
-        }
-        msime_engine_set_int(s, MSIME_ENGINE_OPTION_FIRST_PAGE_ROWS, opt.count);
-        return true;
-    }
-    bool snapshot() {
-        auto v = init<msime_engine_state>();
-        if (msime_engine_state_get(s, &v) != 0)
-            return false;
-        rev = v.revision;
-        raw = copy(v.editing_text);
-        shown = copy(v.preedit);
-        symbols = copy(v.spelling_symbols);
-        flags = v.flags;
-        caret = v.caret_byte;
-        total = v.candidate_count;
-        if (offset >= total)
-            offset = 0;
+    ~State() override { ink_session_free(core); }
+    void update(const InkFrame &frame) {
+        token = frame.token;
+        raw = frame.raw;
+        shown = frame.display;
+        caret = frame.caret;
+        focusEnd = frame.focus_end;
+        count = frame.page_size;
+        offset = frame.offset;
+        selected = frame.selected;
         rows.clear();
-        for (uint32_t i = offset; i < total && i < offset + opt.count; i++) {
-            auto c = init<msime_engine_candidate>();
-            if (msime_engine_candidate_get(s, rev, i, &c) != 0)
-                return false;
-            rows.push_back(copy(c.word));
-        }
-        if (selected >= rows.size())
-            selected = 0;
-        return true;
+        for (uint32_t i = 0; i < frame.count; ++i)
+            rows.emplace_back(frame.words[i]);
     }
     void clear() {
-        if (s) {
-            auto r = init<msime_engine_result>();
-            msime_engine_command(s, MSIME_ENGINE_COMMAND_CANCEL, &r);
-            msime_engine_reset_context(s);
-            if (!snapshot() || !raw.empty()) {
-                msime_engine_session_free(s);
-                s = nullptr;
-            }
-        }
+        ink_clear(core);
         rows.clear();
         raw.clear();
         shown.clear();
-        symbols.clear();
-        total = flags = offset = selected = view = 0;
+        token = 0;
+        offset = selected = view = caret = focusEnd = 0;
         custom = standard = false;
     }
 };
@@ -140,7 +97,9 @@ bool secret(InputContext *ic) {
 class Engine final : public InputMethodEngine {
     Instance *inst;
     string base = basePath();
-    EnginePaths paths{base, base};
+    std::unique_ptr<InkRuntime, decltype(&ink_runtime_free)> runtime{
+        ink_runtime_new((base + "/resources").c_str(), base.c_str(), (base + "-user").c_str()),
+        ink_runtime_free};
     SimpleInputContextPropertyFactory<State> props;
     TrackableObjectReference<InputContext> active;
     std::vector<std::unique_ptr<HandlerTableEntry<EventHandler>>> watches;
@@ -191,7 +150,8 @@ class Engine final : public InputMethodEngine {
         auto pos = t.cursor();
         for (size_t i = 0; i < s->rows.size(); i++) {
             auto txt = std::to_string(i + 1) + " " + s->rows[i];
-            t.append(i == s->selected ? "  【" + txt + "】" : "  " + txt, TextFormatFlag::DontCommit);
+            t.append(i == s->selected ? "  【" + txt + "】" : "  " + txt,
+                     TextFormatFlag::DontCommit);
         }
         t.setCursor(pos);
         p.setClientPreedit(t);
@@ -241,7 +201,8 @@ class Engine final : public InputMethodEngine {
         if (fd < 0)
             return;
         pool = UnixFD::own(fd);
-        if (ftruncate(fd, slotsize * 3) < 0 || fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) < 0)
+        if (ftruncate(fd, slotsize * 3) < 0 ||
+            fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) < 0)
             return;
         int fds[2];
         if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds) < 0)
@@ -313,7 +274,8 @@ class Engine final : public InputMethodEngine {
     void anchor(dbus::Message &m, InputContext *ic) {
         auto r = ic->cursorRect();
         m << int32_t(r.left()) << int32_t(r.top()) << int32_t(r.width()) << int32_t(r.height())
-          << double(ic->scaleFactor()) << bool(ic->capabilityFlags().test(CapabilityFlag::RelativeRect))
+          << double(ic->scaleFactor())
+          << bool(ic->capabilityFlags().test(CapabilityFlag::RelativeRect))
           << string(ic->frontendName());
     }
     void request(InputContext *ic) {
@@ -348,9 +310,9 @@ class Engine final : public InputMethodEngine {
             fallback();
             return;
         }
-        string cmd = "P\t" + std::to_string(rendering) + "\t" + std::to_string(rendering % 3) + "\t" +
-                     std::to_string(s->selected) + "\t" + std::to_string(s->offset / s->opt.count + 1) +
-                     "\t" + s->raw;
+        string cmd = "P\t" + std::to_string(rendering) + "\t" + std::to_string(rendering % 3) +
+                     "\t" + std::to_string(s->selected) + "\t" +
+                     std::to_string(s->offset / s->count + 1) + "\t" + s->raw;
         for (const auto &w : s->rows) {
             if (w.find_first_of("\t\r\n") != string::npos || w.size() > 2000) {
                 rendering = 0;
@@ -460,31 +422,36 @@ class Engine final : public InputMethodEngine {
         if (!valid(ic))
             return;
         State *s = state(ic);
-        if (!s->snapshot()) {
-            cancel(ic);
-            return;
-        }
         if (++counter == 0)
             ++counter;
         s->view = counter;
         auto &p = ic->inputPanel();
         p.reset();
-        bool atEnd = s->caret == s->raw.size();
-        auto text = atEnd ? s->shown : s->raw;
-        Text t(text, TextFormatFlags{TextFormatFlag::Underline, TextFormatFlag::DontCommit});
-        t.setCursor(atEnd ? text.size() : std::min<size_t>(s->caret, text.size()));
+        const auto &text = s->shown;
+        auto flags = TextFormatFlags{TextFormatFlag::Underline, TextFormatFlag::DontCommit};
+        Text t;
+        if (s->caret < s->focusEnd && s->focusEnd <= text.size()) {
+            t.append(text.substr(0, s->caret), flags);
+            t.append(text.substr(s->caret, s->focusEnd - s->caret),
+                     flags | TextFormatFlag::HighLight);
+            t.append(text.substr(s->focusEnd), flags);
+        } else {
+            t.append(text, flags);
+        }
+        t.setCursor(std::min<size_t>(s->caret, text.size()));
         if (ic->capabilityFlags().test(CapabilityFlag::Preedit))
             p.setClientPreedit(t);
         else
             p.setPreedit(t);
         if (!s->rows.empty()) {
             auto list = std::make_unique<CommonCandidateList>();
-            list->setSelectionKey(
-                {Key(FcitxKey_1), Key(FcitxKey_2), Key(FcitxKey_3), Key(FcitxKey_4), Key(FcitxKey_5)});
-            list->setPageSize(s->opt.count);
+            list->setSelectionKey({Key(FcitxKey_1), Key(FcitxKey_2), Key(FcitxKey_3),
+                                   Key(FcitxKey_4), Key(FcitxKey_5)});
+            list->setPageSize(s->count);
             for (uint32_t i = 0; i < s->rows.size(); ++i) {
-                list->append<Entry>(
-                    s->rows[i], [this, v = s->view, i](InputContext *target) { choose(target, v, i); });
+                list->append<Entry>(s->rows[i], [this, v = s->view, i](InputContext *target) {
+                    choose(target, v, i);
+                });
             }
             list->setGlobalCursorIndex(s->selected);
             p.setCandidateList(std::move(list));
@@ -505,36 +472,46 @@ class Engine final : public InputMethodEngine {
         }
         if (trace)
             logTest("page=" + std::to_string(s->view) + " rows=" + std::to_string(s->rows.size()) +
-                    " custom=" + std::to_string(s->custom) + " frontend=" + string(ic->frontendName()) +
+                    " custom=" + std::to_string(s->custom) +
+                    " frontend=" + string(ic->frontendName()) +
                     " caretHeight=" + std::to_string(ic->cursorRect().height()));
         auto ref = ic->watch();
         ic->updatePreedit();
         if (ref.get() && valid(ic))
             ic->updateUserInterface(UserInterfaceComponent::InputPanel);
     }
-    bool finish(InputContext *ic, int rc, msime_engine_result r) {
-        if (!valid(ic))
+    bool dispatch(InputContext *ic, uint32_t key, bool shift = false, uint32_t row = 0) {
+        auto *s = state(ic);
+        if (!s->core)
+            s->core = ink_session_new(runtime.get());
+        if (!s->core)
             return false;
-        State *s = state(ic);
-        if (rc == MSIME_ENGINE_STALE) {
-            publish(ic);
+        InkFrame frame{};
+        int rc = ink_key(s->core, key, shift, s->token, row, &frame);
+        if (rc == 5)
             return true;
-        }
-        if (rc != MSIME_ENGINE_OK) {
+        if (rc != 0) {
+            FCITX_ERROR() << "InkFlow input error " << rc;
             cancel(ic);
             return false;
         }
-        std::string commit = r.has_commit ? copy(r.commit) : string();
+        if (frame.diagnostic == INK_PROFILE_UNAVAILABLE)
+            FCITX_WARN() << "InkFlow personal profile unavailable, using default dictionary";
+        else if (frame.diagnostic)
+            FCITX_WARN() << "InkFlow engine diagnostic " << frame.diagnostic;
+        const string commit(frame.commit);
+        s->update(frame);
         auto ref = ic->watch();
-        auto old = s->view;
-        s->offset = s->selected = 0;
+        // A synchronous commit can reset or destroy this input context.
+        s->view = current = queued = 0;
+        const auto token = s->token;
         if (!commit.empty()) {
             logTest("submitted via InputContext");
             ic->commitString(commit);
         }
-        if (ref.get() && valid(ic) && state(ic)->view == old)
+        if (ref.get() && valid(ic) && state(ic)->view == 0 && state(ic)->token == token)
             publish(ic);
-        return r.handled;
+        return frame.handled != 0;
     }
     bool choose(InputContext *ic, uint32_t serial, uint32_t i) {
         if (!valid(ic))
@@ -542,129 +519,84 @@ class Engine final : public InputMethodEngine {
         auto *s = state(ic);
         if (!serial || s->view != serial || i >= s->rows.size())
             return false;
-        s->view = 0;
-        current = queued = 0;
-        auto r = init<msime_engine_result>();
-        int rc = msime_engine_select(s->s, s->rev, s->offset + i, &r);
-        return finish(ic, rc, r);
+        return dispatch(ic, INK_PICK, false, i);
     }
     bool handle(InputContext *ic, Key key) {
         if (!valid(ic) || key.isModifier())
             return false;
         auto mods = key.states();
-        if (mods.test(KeyState::Ctrl) || mods.test(KeyState::Alt) || mods.test(KeyState::Super))
-            return false;
-        auto *s = state(ic);
         auto k = key.sym();
-        auto ch = Key::keySymToUnicode(k);
-        bool composing = !s->raw.empty();
-        if (!s->open(paths, base))
+        const bool shift = mods.test(KeyState::Shift);
+        if (mods.test(KeyState::Alt) || mods.test(KeyState::Super))
             return false;
-        if (s->view == 0 && !s->snapshot())
+        const bool composing = !state(ic)->raw.empty();
+        if (mods.test(KeyState::Ctrl)) {
+            if (composing && !shift && (k == FcitxKey_Left || k == FcitxKey_Right))
+                return dispatch(ic, k == FcitxKey_Left ? INK_EDIT_LEFT : INK_EDIT_RIGHT);
             return false;
+        }
         if (!bound)
             bind();
-        if (composing && !s->rows.empty()) {
-            if (k == FcitxKey_F6 && workerReady && !mods.test(KeyState::Shift))
-                return writeWorker("N");
-            if (k == FcitxKey_Down || k == FcitxKey_Up) {
-                s->selected =
-                    (s->selected + (k == FcitxKey_Down ? 1 : s->rows.size() - 1)) % s->rows.size();
-                publish(ic);
-                return true;
-            }
-            bool next = k == FcitxKey_Page_Down || k == FcitxKey_equal;
-            if (next || k == FcitxKey_Page_Up || k == FcitxKey_minus) {
-                if (next && s->offset == 0) {
-                    uint32_t grew = 0;
-                    msime_engine_expand_candidates(s->s, &grew);
-                    s->snapshot();
-                }
-                if (next && s->offset + s->opt.count < s->total)
-                    s->offset += s->opt.count;
-                else if (!next && s->offset >= s->opt.count)
-                    s->offset -= s->opt.count;
-                s->selected = 0;
-                publish(ic);
-                return true;
-            }
-        }
-        bool spell = ch > 0 && ch < 128 &&
-                     (s->symbols.find((char)ch) != string::npos ||
-                      (ch == 39 && (s->flags & MSIME_ENGINE_STATE_TAKES_SEPARATOR)));
-        auto r = init<msime_engine_result>();
-        int rc;
-        if (composing && k == FcitxKey_space && !spell && !s->rows.empty())
-            return choose(ic, s->view, s->selected);
-        if (ch >= '0' && ch <= '9' && composing && !spell) {
-            rc = msime_engine_key_char(s->s, ch, 0, &r);
-            if (!rc && !r.handled && !r.has_commit && ch >= '1' && ch <= '5' &&
-                ch - '1' < s->rows.size() && !(s->flags & MSIME_ENGINE_STATE_PREDICTION)) {
-                s->rev = r.revision;
-                return choose(ic, s->view, ch - '1');
-            }
-        } else if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || spell) {
-            rc = msime_engine_key_char(
-                s->s, ch, mods.test(KeyState::Shift) ? MSIME_ENGINE_KEY_SHIFT_ONLY : 0, &r);
-        } else if (ch > 32 && ch < 127 && !(ch >= '0' && ch <= '9')) {
-            if (composing && !s->rows.empty() && (s->selected || s->offset)) {
-                auto first = init<msime_engine_result>();
-                int ret = msime_engine_finish(s->s, s->rev, s->offset + s->selected, &first);
-                if (ret != MSIME_ENGINE_OK)
-                    return finish(ic, ret, first);
-                string joined = first.has_commit ? copy(first.commit) : string();
-                rc = msime_engine_key_punct(s->s, ch, &r);
-                if (r.has_commit)
-                    joined += copy(r.commit);
-                r.commit = borrow(joined);
-                r.has_commit = !joined.empty();
-                return finish(ic, rc, r);
-            }
-            rc = msime_engine_key_punct(s->s, ch, &r);
-        } else {
+        if (composing && k == FcitxKey_F6 && workerReady && !shift)
+            return writeWorker("N");
+        uint32_t code = Key::keySymToUnicode(k);
+        switch (k) {
+        case FcitxKey_F2:
             if (!composing)
                 return false;
-            uint32_t command;
-            switch (k) {
-            case FcitxKey_Return:
-            case FcitxKey_KP_Enter:
-            case FcitxKey_space:
-                command = MSIME_ENGINE_COMMAND_COMMIT_RAW;
-                break;
-            case FcitxKey_BackSpace:
-                command = MSIME_ENGINE_COMMAND_BACKSPACE;
-                break;
-            case FcitxKey_Delete:
-                command = MSIME_ENGINE_COMMAND_DELETE_FORWARD;
-                break;
-            case FcitxKey_Escape:
-                command = MSIME_ENGINE_COMMAND_CANCEL;
-                break;
-            case FcitxKey_Left:
-                command = MSIME_ENGINE_COMMAND_MOVE_LEFT;
-                break;
-            case FcitxKey_Right:
-                command = MSIME_ENGINE_COMMAND_MOVE_RIGHT;
-                break;
-            case FcitxKey_Home:
-                command = MSIME_ENGINE_COMMAND_MOVE_HOME;
-                break;
-            case FcitxKey_End:
-                command = MSIME_ENGINE_COMMAND_MOVE_END;
-                break;
-            default:
+            code = INK_EDIT_LEFT;
+            break;
+        case FcitxKey_Left:
+            code = INK_LEFT;
+            break;
+        case FcitxKey_Right:
+            code = INK_RIGHT;
+            break;
+        case FcitxKey_Delete:
+            code = INK_DELETE;
+            break;
+        case FcitxKey_BackSpace:
+            code = INK_BACK;
+            break;
+        case FcitxKey_Return:
+        case FcitxKey_KP_Enter:
+            code = INK_ENTER;
+            break;
+        case FcitxKey_Home:
+            code = INK_HOME;
+            break;
+        case FcitxKey_End:
+            code = INK_END;
+            break;
+        case FcitxKey_Escape:
+            code = INK_ESC;
+            break;
+        case FcitxKey_Up:
+            code = INK_UP;
+            break;
+        case FcitxKey_Down:
+            code = INK_DOWN;
+            break;
+        case FcitxKey_Page_Up:
+            code = INK_PREV;
+            break;
+        case FcitxKey_Page_Down:
+            code = INK_NEXT;
+            break;
+        default:
+            if (code < 32 || code > 126)
                 return false;
-            }
-            rc = msime_engine_command(s->s, command, &r);
         }
-        return finish(ic, rc, r);
+        if (!composing && (code >= 256 || code == 32 || (code >= '0' && code <= '9')))
+            return false;
+        return dispatch(ic, code, shift);
     }
 
   public:
     explicit Engine(Instance *i) : inst(i) {
         inst->inputContextManager().registerProperty("inkflowState", &props);
-        deadline = inst->eventLoop().addTimeEvent(CLOCK_MONOTONIC, now(CLOCK_MONOTONIC) + 1000000, 1000,
-                                                  [this](EventSourceTime *, uint64_t) {
+        deadline = inst->eventLoop().addTimeEvent(CLOCK_MONOTONIC, now(CLOCK_MONOTONIC) + 1000000,
+                                                  1000, [this](EventSourceTime *, uint64_t) {
                                                       fallback();
                                                       return true;
                                                   });
@@ -703,20 +635,20 @@ class Engine final : public InputMethodEngine {
             return true;
         });
         watcher = std::make_unique<dbus::ServiceWatcher>(*bus);
-        watchShell = watcher->watchService("org.gnome.Shell",
-                                           [this](const string &, const string &, const string &owner) {
-                                               if (bound)
-                                                   fallback();
-                                               shell = owner;
-                                               bound = false;
-                                               bindingNow = false;
-                                               binding.reset();
-                                               lastBind = 0;
-                                               if (!shell.empty()) {
-                                                   start();
-                                                   bind();
-                                               }
-                                           });
+        watchShell = watcher->watchService(
+            "org.gnome.Shell", [this](const string &, const string &, const string &owner) {
+                if (bound)
+                    fallback();
+                shell = owner;
+                bound = false;
+                bindingNow = false;
+                binding.reset();
+                lastBind = 0;
+                if (!shell.empty()) {
+                    start();
+                    bind();
+                }
+            });
         for (auto type :
              {EventType::InputContextCursorRectChanged, EventType::InputContextCapabilityChanged,
               EventType::InputContextFocusOut, EventType::InputContextDestroyed}) {
@@ -756,6 +688,7 @@ class Engine final : public InputMethodEngine {
     ~Engine() override {
         hide();
         dropWorker();
+        ink_shutdown();
     }
     void activate(const InputMethodEntry &, InputContextEvent &e) override {
         auto *ic = e.inputContext();
@@ -772,7 +705,9 @@ class Engine final : public InputMethodEngine {
         if (active.get() == ic)
             active.unwatch();
     }
-    void reset(const InputMethodEntry &, InputContextEvent &e) override { cancel(e.inputContext()); }
+    void reset(const InputMethodEntry &, InputContextEvent &e) override {
+        cancel(e.inputContext());
+    }
     void keyEvent(const InputMethodEntry &, KeyEvent &e) override {
         if (e.isRelease())
             return;

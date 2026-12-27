@@ -290,7 +290,7 @@ Keywords=InkFlow;Pinyin;水杉;拼音;输入法;
                 + f"""[Addon]
 Name=InkFlow
 Category=InputMethod
-Version=0.4.0
+Version=0.5.0
 Library={base}/lib/libinkflow
 Type=SharedLibrary
 OnDemand=True
@@ -337,7 +337,7 @@ Configurable=False
     print(
         "安装完成。请注销并登录，再从 Fcitx5 切换至“InkFlow”。"
         if install
-        else "卸载完成。重新登录可清除 Shell 中已加载的扩展。"
+        else "卸载完成。个人词库和工作台设置已保留。重新登录可清除已加载的扩展。"
     )
 
 

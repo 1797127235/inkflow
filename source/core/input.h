@@ -1,0 +1,45 @@
+#pragma once
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef struct InkRuntime InkRuntime;
+typedef struct InkSession InkSession;
+enum { INK_PROFILE_UNAVAILABLE = 0x10000 };
+enum InkKey {
+    INK_UP = 256,
+    INK_DOWN,
+    INK_PREV,
+    INK_NEXT,
+    INK_BACK,
+    INK_DELETE,
+    INK_LEFT,
+    INK_RIGHT,
+    INK_HOME,
+    INK_END,
+    INK_ESC,
+    INK_ENTER,
+    INK_EDIT_LEFT,
+    INK_EDIT_RIGHT,
+    INK_PICK
+};
+// UTF-8, borrowed until the session's next key/reset/destruction. Cursor/range are byte offsets.
+typedef struct InkFrame {
+    uint64_t token;
+    uint32_t handled, diagnostic, caret, focus_end, offset, selected, page_size, count;
+    const char *commit, *raw, *display, *words[5];
+} InkFrame;
+// Single event-loop thread. Absolute UTF-8 paths. NULL profile forces read-only preview.
+InkRuntime *ink_runtime_new(const char *resources, const char *work, const char *profile);
+void ink_runtime_free(InkRuntime *);
+InkSession *ink_session_new(const InkRuntime *);
+void ink_session_free(InkSession *);
+void ink_clear(InkSession *);
+// ASCII or InkKey. For INK_PICK pass the visible token and zero-based page index.
+// 0 = success, 5 = stale click (ignore), other = cancel composition.
+int32_t ink_key(InkSession *, uint32_t key, uint32_t shift, uint64_t token, uint32_t row,
+                InkFrame *);
+int32_t ink_shutdown(void);
+#ifdef __cplusplus
+}
+#endif

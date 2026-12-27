@@ -9,15 +9,25 @@ ASSETS = HERE / "app/assets"
 BASE = theme.root
 HOME = BASE.parent / "inkflow-studio"
 CACHE = (
-    Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-    / "inkflow-studio"
+    Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "inkflow-studio"
 )
-IDENT = "InkFlow 0.4"
+IDENT = "InkFlow 0.5"
 DAILY = theme.stock
 EXTRAS = theme.extras
 STOCK = DAILY + EXTRAS
 SCHEMES = ["quanpin", "xiaohe", "ziranma", "microsoft", "shoudao", "smart_abc"]
-DEFAULTS = dict(scheme="quanpin", count="5", chinese="1", fuzzy="0", correct="0")
+DEFAULTS = dict(
+    scheme="quanpin",
+    count="5",
+    chinese="1",
+    fuzzy="0",
+    nasal="0",
+    nl="0",
+    correct="1",
+    mixed="1",
+    learning="0",
+    context="0",
+)
 HEX = re.compile(r"#[a-fA-F0-9]{6}(?![0-9a-fA-F])")
 
 

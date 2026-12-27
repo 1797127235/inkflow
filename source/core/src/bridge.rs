@@ -1,0 +1,139 @@
+//! C ABI for native frontends. Safety contract in input.h: handles are owned, single-threaded.
+//! The host copies a frame before invoking any reentrant UI calls.
+use crate::{config::Runtime, ms, session::Session};
+use std::{
+    ffi::{CStr, CString, c_char},
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
+    ptr,
+    rc::Rc,
+};
+
+#[repr(C)]
+pub struct Frame {
+    token: u64,
+    handled: u32,
+    diagnostic: u32,
+    caret: u32,
+    focus_end: u32,
+    offset: u32,
+    selected: u32,
+    size: u32,
+    count: u32,
+    commit: *const c_char,
+    raw: *const c_char,
+    display: *const c_char,
+    words: [*const c_char; 5],
+}
+pub struct Handle {
+    session: Session,
+    strings: [CString; 8],
+}
+unsafe fn path(p: *const c_char) -> Option<PathBuf> {
+    if p.is_null() {
+        return None;
+    }
+    let path = PathBuf::from(unsafe { CStr::from_ptr(p) }.to_str().ok()?);
+    path.is_absolute().then_some(path)
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_runtime_new(
+    resources: *const c_char,
+    work: *const c_char,
+    profile: *const c_char,
+) -> *mut Rc<Runtime> {
+    catch_unwind(|| unsafe {
+        let user = if profile.is_null() {
+            None
+        } else {
+            Some(path(profile)?)
+        };
+        let rt = Runtime::new(path(resources)?, path(work)?, user).ok()?;
+        Some(Box::into_raw(Box::new(Rc::new(rt))))
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(ptr::null_mut())
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_session_new(rt: *const Rc<Runtime>) -> *mut Handle {
+    if rt.is_null() {
+        return ptr::null_mut();
+    }
+    Box::into_raw(Box::new(Handle {
+        session: Session::new(unsafe { (*rt).clone() }),
+        strings: Default::default(),
+    }))
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_session_free(s: *mut Handle) {
+    if !s.is_null() {
+        drop(unsafe { Box::from_raw(s) })
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_runtime_free(rt: *mut Rc<Runtime>) {
+    if !rt.is_null() {
+        drop(unsafe { Box::from_raw(rt) })
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_clear(s: *mut Handle) {
+    if let Some(h) = unsafe { s.as_mut() } {
+        h.session.clear();
+        h.strings = Default::default()
+    }
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn ink_shutdown() -> i32 {
+    ms::shutdown()
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_key(
+    s: *mut Handle,
+    key: u32,
+    shift: u32,
+    token: u64,
+    row: u32,
+    out: *mut Frame,
+) -> i32 {
+    if s.is_null() || out.is_null() {
+        return 8;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        let h = unsafe { &mut *s };
+        let r = match h.session.key(key, shift != 0, token, row) {
+            Ok(r) => r,
+            Err(e) => return e,
+        };
+        let p = &h.session.page;
+        let strings = &mut h.strings;
+        let mut save = |idx: usize, text: &str| {
+            strings[idx] = CString::new(text).unwrap_or_default();
+            strings[idx].as_ptr()
+        };
+        let mut words = [ptr::null(); 5];
+        for (i, w) in p.words.iter().enumerate() {
+            words[i] = save(3 + i, w)
+        }
+        unsafe {
+            *out = Frame {
+                token: p.token,
+                handled: r.handled as u32,
+                diagnostic: r.diagnostic,
+                caret: p.caret as u32,
+                focus_end: p.focus_end as u32,
+                offset: p.offset,
+                selected: p.selected,
+                size: p.size,
+                count: p.words.len() as u32,
+                commit: save(0, &r.text),
+                raw: save(1, &p.raw),
+                display: save(2, &p.display),
+                words,
+            }
+        };
+        0
+    }))
+    .unwrap_or(7)
+}

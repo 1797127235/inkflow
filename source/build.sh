@@ -7,7 +7,15 @@ case "${1:-both}" in
   plugin|both)
     cargo +1.99.1 build --manifest-path core/Cargo.toml --target-dir "$PWD/target-core" --release --locked
     strip -o build/inkflow-dict target-core/release/inkflow-dict; chmod 755 build/inkflow-dict
-    core=("$PWD/target-core/release/libinkflow_core.a" -Wl,--exclude-libs,ALL,--gc-sections -s -lpthread -ldl -lm)
+    # Same pinned MSIME code and model. glibc chooses the vectorized build only on
+    # compatible CPUs. An explicit target keeps Cargo's host build scripts portable.
+    caps=glibc-hwcaps/x86-64-v3
+    mkdir -p "build/$caps"
+    strip -o build/libinkflow_core.so target-core/release/libinkflow_core.so
+    RUSTFLAGS="-Ctarget-cpu=x86-64-v3" cargo +1.99.1 build --manifest-path core/Cargo.toml \
+      --target x86_64-unknown-linux-gnu --target-dir "$PWD/target-core" --lib --release --locked
+    strip -o "build/$caps/libinkflow_core.so" target-core/x86_64-unknown-linux-gnu/release/libinkflow_core.so
+    core=(-L"$PWD/build" -linkflow_core '-Wl,-z,origin,--enable-new-dtags,-rpath,$ORIGIN' -s)
     c++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -fvisibility=hidden -Wl,-z,defs \
       -I"$inc/Core" -I"$inc/Config" -I"$inc/Utils" -I"$inc/Module" plugin/inkflow.cpp \
       -o build/libinkflow.so "${core[@]}" \

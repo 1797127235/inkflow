@@ -329,6 +329,14 @@ impl Active {
         }
         Ok(result)
     }
+    fn punctuation(&mut self, chinese: bool) -> Result<()> {
+        self.engine.set_chinese_punctuation_enabled(chinese);
+        self.engine
+            .set_punctuation_lock(if chinese { 1 } else { 2 })
+            .map_err(|_| 2)?;
+        self.chinese = chinese;
+        Ok(())
+    }
     fn cancel(&mut self) {
         if !self.view.conversion.is_empty() {
             self.engine.command(Command::Cancel);
@@ -379,11 +387,7 @@ impl Active {
             FINISH => return Ok(self.engine.command(Command::CommitRawWithoutLearning)),
             QUICK if !active => return Ok(self.engine.character(b'K', true)),
             PUNCT => {
-                self.chinese = !self.chinese;
-                self.engine.set_chinese_punctuation_enabled(self.chinese);
-                self.engine
-                    .set_punctuation_lock(if self.chinese { 1 } else { 2 })
-                    .map_err(|_| 2)?;
+                self.punctuation(!self.chinese)?;
                 return Ok(KeyResult::handled());
             }
             _ => {}
@@ -576,6 +580,9 @@ fn tail(text: &str) -> String {
 pub struct Session {
     rt: Rc<Runtime>,
     active: Option<Active>,
+    // Preserve the user's in-session punctuation switch across idle eviction,
+    // but never restore it against a newer settings generation.
+    parked_punctuation: Option<(u64, bool)>,
     // Volatile, bounded and local to one input context. Never part of Page.
     history: String,
     preceding: Option<String>,
@@ -587,6 +594,7 @@ impl Session {
         Self {
             rt,
             active: None,
+            parked_punctuation: None,
             history: String::new(),
             preceding: None,
             private: false,
@@ -597,8 +605,23 @@ impl Session {
         if value != self.private {
             self.clear();
             self.active = None;
+            self.parked_punctuation = None;
             self.private = value;
         }
+    }
+    pub fn idle(&mut self) {
+        if !self.page.raw.is_empty() || self.page.prediction {
+            return;
+        }
+        if let Some(mut a) = self.active.take() {
+            self.parked_punctuation = Some((a.opt.generation, a.chinese));
+            a.engine.reset_cache();
+        }
+        self.clear();
+        msime_engine::release_idle_personal_models();
+    }
+    pub fn personal_active(&self) -> bool {
+        self.active.as_ref().is_some_and(|a| a.opt.personal)
     }
     pub fn paired(&mut self, key: u8) {
         if let Some(a) = self.active.as_mut() {
@@ -678,6 +701,12 @@ impl Session {
             }
         }
         let a = self.active.as_mut().ok_or(2)?;
+        if let Some((generation, mode)) = self.parked_punctuation.take()
+            && a.opt.generation == generation
+            && a.chinese != mode
+        {
+            a.punctuation(mode)?;
+        }
         if self.page.raw.is_empty() && !pointed {
             let before = self.preceding.take();
             a.engine.set_rescoring_context(if a.opt.neural {

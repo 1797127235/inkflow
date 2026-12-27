@@ -2,7 +2,7 @@
 //! The host copies a frame before invoking any reentrant UI calls.
 use crate::{config::Runtime, session::Session};
 use std::{
-    ffi::{CStr, CString, c_char},
+    ffi::{CStr, c_char},
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     ptr,
@@ -31,7 +31,7 @@ pub struct Frame {
 }
 pub struct Handle {
     session: Session,
-    strings: [CString; 12],
+    strings: [Vec<u8>; 12],
 }
 unsafe fn path(p: *const c_char) -> Option<PathBuf> {
     if p.is_null() {
@@ -58,6 +58,18 @@ pub unsafe extern "C" fn ink_runtime_new(
     .ok()
     .flatten()
     .unwrap_or(ptr::null_mut())
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_prepare(rt: *const Rc<Runtime>, personal_allowed: u32) {
+    if let Some(rt) = unsafe { rt.as_ref() } {
+        let _ = catch_unwind(AssertUnwindSafe(|| rt.prepare(personal_allowed != 0)));
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_finish_preparation(rt: *const Rc<Runtime>) {
+    if let Some(rt) = unsafe { rt.as_ref() } {
+        let _ = catch_unwind(AssertUnwindSafe(|| rt.finish()));
+    }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ink_session_new(rt: *const Rc<Runtime>) -> *mut Handle {
@@ -90,6 +102,17 @@ pub unsafe extern "C" fn ink_preceding(s: *mut Handle, text: *const c_char) {
         (*s).session
             .preceding(CStr::from_ptr(text).to_str().unwrap_or_default());
     }));
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_idle(s: *mut Handle) {
+    if let Some(h) = unsafe { s.as_mut() } {
+        let _ = catch_unwind(AssertUnwindSafe(|| h.session.idle()));
+        h.strings = Default::default();
+    }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_personal_active(s: *const Handle) -> u32 {
+    unsafe { s.as_ref() }.is_some_and(|h| h.session.personal_active()) as u32
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ink_private(s: *mut Handle, enabled: u32) {
@@ -135,8 +158,13 @@ pub unsafe extern "C" fn ink_key(
         let p = &h.session.page;
         let strings = &mut h.strings;
         let mut save = |idx: usize, text: &str| {
-            strings[idx] = CString::new(text).unwrap_or_default();
-            strings[idx].as_ptr()
+            let buf = &mut strings[idx];
+            buf.clear();
+            if !text.as_bytes().contains(&0) {
+                buf.extend_from_slice(text.as_bytes());
+            }
+            buf.push(0);
+            buf.as_ptr().cast()
         };
         let mut words = [ptr::null(); 9];
         for (i, w) in p.words.iter().enumerate() {

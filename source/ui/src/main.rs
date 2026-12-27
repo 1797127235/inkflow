@@ -1,7 +1,9 @@
 mod studio;
+mod surface;
 mod theme;
-use inkflow_panel::join::{Map, Page, SLOT, W};
-use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
+mod watch;
+use inkflow_panel::join::{Map, Page, SLOT};
+use rune::render::{Gpu, OFFSCREEN_FORMAT, Renderer};
 use std::{
     fs::File,
     io::ErrorKind,
@@ -47,25 +49,32 @@ fn main() {
     drop(f);
     let gpu = Gpu::headless();
     let mut live = Live::new();
+    let mut watch = watch::Watch::new(root);
     live.check(root, None);
     let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
     let mut target_h = live.panel.cfg.height;
-    let mut target = Offscreen::new(&gpu.device, W as u32, target_h as u32);
-    live.panel.present(&Page::sample(), 0.).unwrap();
-    live.panel.draw(&gpu, &mut renderer, &target);
-    drop(target.read(&gpu.device));
+    let mut target = surface::Surface::new(&gpu, target_h);
+    let warm = live.panel.present(&Page::sample(), 0.).unwrap();
+    target.draw(
+        &gpu,
+        &mut renderer,
+        &mut live.panel,
+        warm.width,
+        &mut pool[..warm.width * target_h * 4],
+    );
+    live.panel.clear();
     if sock.send(b"READY").is_err() {
         return;
     }
     let mut last: Option<(Page, Map)> = None;
     let mut packet = [0u8; 16384];
-    let mut watch = Instant::now() + Duration::from_millis(180);
+
     let mut tick = Instant::now();
     let mut anim_waiting = false;
     loop {
         let now = Instant::now();
-        if now >= watch {
-            watch = now + Duration::from_millis(if last.is_some() { 180 } else { 400 });
+        if watch.due.is_some_and(|deadline| now >= deadline) {
+            watch = watch::Watch::new(root);
             if live.check(root, last.as_ref().map(|x| &x.0)) {
                 let visible = last.take().is_some();
                 anim_waiting = false;
@@ -75,7 +84,7 @@ fn main() {
             }
         }
         let fps = live.panel.cfg.fps;
-        let mut due = watch;
+        let mut due = watch.due;
         if fps > 0
             && !anim_waiting
             && let Some((page, _)) = &last
@@ -86,13 +95,14 @@ fn main() {
                 }
                 anim_waiting = true;
             } else {
-                due = due.min(tick)
+                due = Some(due.map_or(tick, |d| d.min(tick)))
             }
         }
-        let _ = sock.set_read_timeout(Some(
-            due.saturating_duration_since(Instant::now())
-                .max(Duration::from_millis(1)),
-        ));
+        match watch.wait(&sock, due) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(_) => break,
+        }
         let size = match sock.recv(&mut packet) {
             Ok(0) => break,
             Ok(n) => n,
@@ -111,7 +121,7 @@ fn main() {
         };
         if s == "N" {
             live.cycle(root);
-            watch = Instant::now();
+            watch.due = Some(Instant::now());
             continue;
         }
         if s == "H" {
@@ -150,10 +160,6 @@ fn main() {
             page: v[4].parse().unwrap(),
             words: v[6..].iter().map(|s| s.to_string()).collect(),
         };
-        if last.is_none() {
-            live.check(root, Some(&page));
-            watch = Instant::now() + Duration::from_millis(180);
-        }
         let now = Instant::now();
         let seconds = now.duration_since(live.started).as_secs_f64();
         let ret = live.panel.present(&page, seconds).or_else(|e| {
@@ -167,16 +173,17 @@ fn main() {
         let (width, height) = (map.width, map.height);
         if target_h != height {
             target_h = height;
-            target = Offscreen::new(&gpu.device, W as u32, height as u32);
+            target = surface::Surface::new(&gpu, height);
         }
-        live.panel.draw(&gpu, &mut renderer, &target);
-        let pixels = target.read(&gpu.device);
         let offset = n * SLOT;
-        for y in 0..height {
-            let start = offset + y * width * 4;
-            pool[start..start + width * 4].copy_from_slice(&pixels[y * W * 4..(y * W + width) * 4]);
-        }
         let tail = offset + height * width * 4;
+        target.draw(
+            &gpu,
+            &mut renderer,
+            &mut live.panel,
+            width,
+            &mut pool[offset..tail],
+        );
         pool[tail..tail + 4].copy_from_slice(&seq.to_le_bytes());
         let body = serde_json::json!({"h":height,"center":live.panel.cfg.center,"bands":map.bands});
         last = Some((page, map));

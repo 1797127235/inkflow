@@ -199,7 +199,9 @@ def main():
             found and tuple(map(int, found.groups())) >= (5, 1, 19),
             "需要 Fcitx5 5.1.19 或更新版本。",
         )
-        for f in (root / "lib").iterdir():
+        for f in (root / "lib").rglob("*"):
+            if not f.is_file():
+                continue
             ld = subprocess.run(
                 ["ldd", str(f)],
                 capture_output=True,
@@ -290,7 +292,7 @@ Keywords=InkFlow;Pinyin;水杉;拼音;输入法;
                 + f"""[Addon]
 Name=InkFlow
 Category=InputMethod
-Version=0.9.0
+Version=0.10.0
 Library={base}/lib/libinkflow
 Type=SharedLibrary
 OnDemand=True

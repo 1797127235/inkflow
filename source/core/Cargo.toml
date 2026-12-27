@@ -1,11 +1,11 @@
 [package]
 name = "inkflow-core"
-version = "0.9.0"
+version = "0.10.0"
 edition = "2024"
 publish = false
 
 [lib]
-crate-type = ["staticlib","rlib"]
+crate-type = ["staticlib","rlib","cdylib"]
 
 [dependencies]
 msime-engine = "=0.2.0"

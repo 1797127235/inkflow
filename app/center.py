@@ -8,6 +8,7 @@ from pathlib import Path
 
 import library as lib
 import lexicon
+import diagnostics
 import time
 from visual import (
     Gtk,
@@ -157,7 +158,9 @@ class Center:
             box(
                 logo,
                 col(
-                    label("InkFlow", "brand"), label("拼音输入法   0.9", "minor"), gap=1
+                    label("InkFlow", "brand"),
+                    label("拼音输入法   0.10", "minor"),
+                    gap=1,
                 ),
                 gap=12,
             ),
@@ -178,6 +181,7 @@ class Center:
             ("候选与学习", "view-list-symbolic", self.candidates),
             ("应用偏好", "preferences-system-symbolic", self.applications),
             ("外观与主题", "applications-graphics-symbolic", self.appearance),
+            ("运行状态", "utilities-system-monitor-symbolic", self.health),
         ]
         self.nav = []
         for i, (title, icon, _) in enumerate(self.pages):
@@ -823,6 +827,128 @@ class Center:
                 wrap=True,
             )
         )
+
+    def health(self):
+        epoch = self.epoch
+        status = label("正在连接…", "green")
+        counts = label("本次 Fcitx5 会话", "minor")
+        memory = label("—")
+        keys, frames = label("—", "h"), label("—", "h")
+        key_title, frame_title = label("水杉按键处理"), label("候选画面确认")
+        model = label("—", "minor")
+        reload_button = btn("重启候选窗", lambda: run(True))
+        refresh = btn("刷新", lambda: run(False), "primary")
+
+        def done(data, error):
+            if epoch != self.epoch:
+                return
+            refresh.set_sensitive(True)
+            reload_button.set_sensitive(bool(data and not data["recovering"]))
+            if error:
+                status.set_text("未连接")
+                model.set_text("请切换到 InkFlow 后刷新")
+                self.message(error, True)
+                for field in (memory, keys, frames, counts):
+                    field.set_text("—")
+                key_title.set_text("水杉按键处理")
+                frame_title.set_text("候选画面确认")
+                return
+            status.set_text(diagnostics.state(data))
+            profile = (
+                "临时无痕"
+                if data["private"]
+                else "个人词库已加载"
+                if data["personal"]
+                else "个人词库未加载"
+            )
+            model.set_text(f"Fcitx5 在线   ·   {profile}")
+            memory.set_text(
+                f"Fcitx5  {data['fcitx_memory']}      Rune  {data['panel_memory']}"
+            )
+            for title, value, name, kind in (
+                (key_title, keys, "水杉按键处理", "keys"),
+                (frame_title, frames, "候选画面确认", "frames"),
+            ):
+                title.set_text(f"{name}    ·    {data[kind]['n']} 次")
+                value.set_text(diagnostics.timing(data[kind]))
+            counts.set_text(
+                f"合并 {data['skipped']}    回退 {data['fallback']}    渲染故障 {data['failures']}    重启 {data['retries']}    引擎告警 {data['errors']}"
+            )
+
+        def restarted(_, error):
+            if epoch != self.epoch:
+                return
+            self.message(error or "已请求重启候选窗，输入可以继续", bool(error))
+
+            def refresh_later():
+                if epoch == self.epoch:
+                    run(False)
+                return False
+
+            GLib.timeout_add(1200, refresh_later)
+
+        def run(reload):
+            reload_button.set_sensitive(False)
+            refresh.set_sensitive(False)
+            if reload:
+                background(diagnostics.restart, restarted)
+            else:
+                background(diagnostics.snapshot, done)
+
+        self.add(
+            card(
+                box(wide(col(status, model, gap=4)), reload_button, refresh),
+                box(wide(label("进程内存  ·  PSS")), memory),
+            ),
+            card(
+                box(
+                    wide(label("输入延迟", "h")),
+                    label("中位数  /  P95  /  最大值", "minor"),
+                ),
+                box(wide(key_title), keys),
+                box(wide(frame_title), frames),
+            ),
+            card(
+                box(wide(label("本次会话")), counts),
+                line(
+                    "恢复输入设置与快捷键",
+                    btn("恢复默认…", self.reset_input),
+                    "保留个人词库、应用规则和主题。",
+                ),
+            ),
+            label(
+                "仅在本机统计最近 128 次耗时，不记录输入内容。画面确认以 GNOME 扩展回执为准。",
+                "minor",
+            ),
+        )
+        run(False)
+
+    def reset_input(self):
+        win = self.dialog("恢复默认输入设置")
+
+        def reset():
+            try:
+                lib.save_settings(lib.DEFAULTS.copy())
+                lib.save_keys(lib.default_keys())
+            except OSError:
+                self.message("部分设置未保存，请检查配置目录写入权限", True)
+                return
+            win.destroy()
+            self.show(self.page)
+            self.message("已恢复默认输入设置与快捷键")
+
+        win.set_child(
+            col(
+                label("恢复输入、学习选项和所有快捷键？", "h"),
+                label(
+                    "将启用个人词库，关闭自动学习。保留已有词条、应用规则和主题。",
+                    wrap=True,
+                ),
+                box(btn("取消", win.destroy), btn("恢复默认", reset, "primary")),
+                cls="dialog07",
+            )
+        )
+        win.present()
 
     def appearance(self):
         self.add(

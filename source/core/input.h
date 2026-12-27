@@ -38,10 +38,16 @@ typedef struct InkFrame {
 } InkFrame;
 // Single event-loop thread. Absolute UTF-8 paths. NULL profile forces read-only preview.
 InkRuntime *ink_runtime_new(const char *resources, const char *work, const char *profile);
+// Start dictionary preparation on activation. Finish before shutting down the engine.
+void ink_prepare(const InkRuntime *, uint32_t personal_allowed);
+void ink_finish_preparation(const InkRuntime *);
 void ink_runtime_free(InkRuntime *);
 InkSession *ink_session_new(const InkRuntime *);
 void ink_session_free(InkSession *);
 void ink_clear(InkSession *);
+// Call only after an idle composition has ended. Releases native candidate caches.
+void ink_idle(InkSession *);
+uint32_t ink_personal_active(const InkSession *);
 // Drops the active engine on transition. No profile, prediction or surrounding context in private mode.
 void ink_private(InkSession *, uint32_t enabled);
 void ink_pair_closed(InkSession *, uint32_t opening);

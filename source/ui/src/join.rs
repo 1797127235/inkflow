@@ -446,6 +446,21 @@ impl Panel {
         self.cached.clear();
         self.stage.borrow_mut().labels.clear();
     }
+    pub fn draw_band(
+        &mut self,
+        gpu: &rune::render::Gpu,
+        renderer: &mut rune::render::Renderer,
+        target: &rune::render::Offscreen,
+        bank: &rune_staging::Readback,
+    ) {
+        renderer.render_runtime_to_offscreen_with(
+            &gpu.device,
+            &gpu.queue,
+            target,
+            &mut self.rt,
+            |encoder| bank.copy_from(encoder, target.texture()),
+        );
+    }
     pub fn draw(
         &mut self,
         gpu: &rune::render::Gpu,

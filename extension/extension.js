@@ -19,7 +19,7 @@ const xml=`<node><interface name="${iface}">
 <method name="Bind">${input('h')}</method>
 <method name="Present">${input('uuusiiiidbs')}</method>
 <method name="Move">${input('uiiiidbs')}</method>
-<method name="Hide"/></interface></node>`;
+<method name="Hide"/><method name="Release"/></interface></node>`;
 const Surface=GObject.registerClass(class InkFlowCandidateSurface extends Clutter.Actor {
     vfunc_pick(pc) {
         if(this.should_pick(pc))
@@ -94,7 +94,7 @@ export default class InkFlowExtension extends Extension {
     }
     _unhookWindow(){
         for(const [o,i] of this._windowSignals)o.disconnect(i);
-        this._windowSignals=[];this._win=null;
+        this._windowSignals=[];this._win=null;this._lastCaret=null;
     }
     _closeMenu(){
         if(!this._menu)return;
@@ -187,9 +187,22 @@ export default class InkFlowExtension extends Extension {
         guard(monitor>=0,'no display');
         const box=Main.layoutManager.getWorkAreaForMonitor(monitor);
         this._workArea=box;
-        const p=place(r,box,{width,height:this._height},3);
+        const size={width,height:this._height};
+        let caret=r,p=place(r,box,size,3);
+        const now=GLib.get_monotonic_time(),last=this._lastCaret;
+        // GTK can report a caret outside the monitor for one frame while a
+        // long preedit scrolls. Reuse only the same window, monitor and line.
+        // An invalid report must never renew the grace period.
+        if(p)this._lastCaret={r,monitor,now};
+        else if(this._shown&&last&&monitor===last.monitor&&now-last.now<180000&&
+            Math.abs(last.r.y-r.y)<=r.height&&Math.abs(last.r.x-r.x)<=box.width&&
+            (r.x>=box.x+box.width||r.x+r.width<box.x)){
+            caret=last.r;
+            p=place(caret,box,size,3);
+            if(p)debug('using recent caret');
+        }
         guard(p,'no room');
-        if(this._center)p.x=Math.max(box.x,Math.min(r.x-Math.round(width/2),box.x+box.width-width));
+        if(this._center)p.x=Math.max(box.x,Math.min(caret.x-Math.round(width/2),box.x+box.width-width));
         if(this._panel.x!==p.x||this._panel.y!==p.y)this._press=0;
         this._panel.set_position(Math.round(p.x),Math.round(p.y));
     }
@@ -209,6 +222,7 @@ export default class InkFlowExtension extends Extension {
                 guard(this._input.can_seek()&&this._input.query_info('standard::size',null).get_size()===slotSize*3,'pool size');
                 this._cancel=new Gio.Cancellable();this._pool={};debug('bind');done();return;
             }
+            if(m==='Release'){this._reset();done();return;}
             if(m==='Hide'){this._hide();done();return;}
             guard(this._pool,'no pool');
             if(m==='Move'){

@@ -4,7 +4,12 @@ use msime_engine::{
     ShuangpinProfileKind, fuzzy_rule as fuzzy, multilingual::Language, prepare_runtime_paths_for,
     request_autocorrect_mask,
 };
-use std::{cell::OnceCell, collections::BTreeMap, path::PathBuf};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::BTreeMap,
+    path::PathBuf,
+    rc::Rc,
+};
 
 fn vocabulary(lines: &str) -> BTreeMap<String, String> {
     lines
@@ -41,7 +46,7 @@ pub struct Options {
     pub suffix: bool,
     pub inline: bool,
     pub english_rows: usize,
-    pub vocabulary: BTreeMap<String, String>,
+    pub vocabulary: Rc<BTreeMap<String, String>>,
     pub corner: bool,
     pub hollow: bool,
     pub paired: bool,
@@ -70,7 +75,7 @@ impl Default for Options {
             suffix: true,
             inline: true,
             english_rows: 1,
-            vocabulary: vocabulary(include_str!("../../../app/vocabulary.txt")),
+            vocabulary: Rc::new(vocabulary(include_str!("../../../app/vocabulary.txt"))),
             corner: false,
             hollow: false,
             paired: true,
@@ -123,7 +128,7 @@ impl Options {
                     "suffix" => o.suffix = yes,
                     "inline" => o.inline = yes,
                     "english_rows" => o.english_rows = v.parse::<usize>().unwrap_or(1).clamp(1, 3),
-                    "vocabulary" => o.vocabulary = vocabulary(&v.replace('|', "\n")),
+                    "vocabulary" => o.vocabulary = Rc::new(vocabulary(&v.replace('|', "\n"))),
                     "corner" => o.corner = yes,
                     "hollow" => o.hollow = yes,
                     "paired" => o.paired = yes,
@@ -218,13 +223,71 @@ impl Options {
     }
 }
 
+// Settings are atomically renamed by the desktop. Share a parsed vocabulary
+// across contexts and never cache text from a composition in the runtime.
+#[derive(PartialEq)]
+struct FileStamp {
+    modified: std::time::SystemTime,
+    size: u64,
+    #[cfg(unix)]
+    inode: u64,
+}
+impl FileStamp {
+    fn read(path: &std::path::Path) -> Option<Self> {
+        let meta = path.symlink_metadata().ok()?;
+        if !meta.is_file() || meta.len() > 256 * 1024 {
+            return None;
+        }
+        Some(Self {
+            modified: meta.modified().ok()?,
+            size: meta.len(),
+            #[cfg(unix)]
+            inode: std::os::unix::fs::MetadataExt::ino(&meta),
+        })
+    }
+}
+// Build the first native dictionary generation outside the Fcitx loop. The
+// worker only sees paths and settings. Input, context and learning stay on
+// the owning thread. Never let it outlive the plugin.
+type Job = std::thread::JoinHandle<Result<RuntimePaths>>;
+#[derive(Default)]
+struct Preparation {
+    ready: OnceCell<RuntimePaths>,
+    pending: RefCell<Option<Job>>,
+}
+impl Preparation {
+    fn start(&self, resources: &std::path::Path, dir: &std::path::Path) {
+        if self.ready.get().is_some() || self.pending.borrow().is_some() {
+            return;
+        }
+        let resources = resources.to_owned();
+        let dir = dir.to_owned();
+        *self.pending.borrow_mut() = std::thread::Builder::new()
+            .name("inkflow-dict".into())
+            .spawn(move || prepare(&resources, &dir))
+            .ok();
+    }
+    fn finish(&self) {
+        if let Some(job) = self.pending.borrow_mut().take()
+            && let Ok(Ok(paths)) = job.join()
+        {
+            let _ = self.ready.set(paths);
+        }
+    }
+}
+impl Drop for Preparation {
+    fn drop(&mut self) {
+        self.finish()
+    }
+}
 /// The platform provides paths. Base-only and preview sessions never open the personal journal.
 pub struct Runtime {
     resources: PathBuf,
     work: PathBuf,
     personal: Option<PathBuf>,
-    plain: OnceCell<RuntimePaths>,
-    learned: OnceCell<RuntimePaths>,
+    settings: RefCell<Option<(FileStamp, Options)>>,
+    plain: Preparation,
+    learned: Preparation,
 }
 impl Runtime {
     pub fn personal_only(resources: PathBuf, profile: PathBuf) -> Self {
@@ -232,8 +295,9 @@ impl Runtime {
             resources,
             work: PathBuf::new(),
             personal: Some(profile),
-            plain: OnceCell::new(),
-            learned: OnceCell::new(),
+            settings: RefCell::new(None),
+            plain: Preparation::default(),
+            learned: Preparation::default(),
         }
     }
     pub fn new(resources: PathBuf, work: PathBuf, personal: Option<PathBuf>) -> Result<Self> {
@@ -241,17 +305,49 @@ impl Runtime {
             resources,
             work,
             personal,
-            plain: OnceCell::new(),
-            learned: OnceCell::new(),
+            settings: RefCell::new(None),
+            plain: Preparation::default(),
+            learned: Preparation::default(),
         };
-        rt.paths(false)?;
+        if rt.personal.is_none() {
+            rt.paths(false)?;
+        }
         Ok(rt)
     }
     pub fn options(&self) -> Options {
-        Options::parse(
-            &std::fs::read_to_string(self.work.join("input.conf")).unwrap_or_default(),
-            self.personal.is_none(),
-        )
+        let path = self.work.join("input.conf");
+        let Some(stamp) = FileStamp::read(&path) else {
+            return Options::default();
+        };
+        let mut cache = self.settings.borrow_mut();
+        if let Some((previous, value)) = cache.as_ref()
+            && *previous == stamp
+        {
+            return value.clone();
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            return Options::default();
+        };
+        if text.lines().any(|s| !s.is_empty() && !s.contains('=')) {
+            return Options::default();
+        }
+        let next = Options::parse(&text, self.personal.is_none());
+        *cache = Some((stamp, next.clone()));
+        next
+    }
+    pub fn prepare(&self, personal_allowed: bool) {
+        if personal_allowed
+            && self.options().personal
+            && let Some(dir) = &self.personal
+        {
+            self.learned.start(&self.resources, dir);
+        } else {
+            self.plain.start(&self.resources, &self.work);
+        }
+    }
+    pub fn finish(&self) {
+        self.learned.finish();
+        self.plain.finish();
     }
     pub fn paths(&self, learning: bool) -> Result<&RuntimePaths> {
         let (cell, path) = if learning {
@@ -259,28 +355,31 @@ impl Runtime {
         } else {
             (&self.plain, &self.work)
         };
-        if let Some(v) = cell.get() {
+        cell.finish();
+        if let Some(v) = cell.ready.get() {
             return Ok(v);
         }
-        let data = path.join("state");
-        let cache = path.join("cache");
-        for dir in [path, &data, &cache] {
-            if !dir.is_absolute() || dir.is_symlink() {
-                return Err(3);
-            }
-            let mut builder = std::fs::DirBuilder::new();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                builder.mode(0o700);
-            }
-            builder.recursive(true).create(dir).map_err(|_| 3)?;
-        }
-        // Keep the generation used by 0.5. A version change without new data
-        // must not replace a user's working dictionary.
-        let value =
-            prepare_runtime_paths_for(&self.resources, &data, &cache, "quanpin-2_0_41", SCHEMES)
-                .map_err(|e| e.code().value() as i32)?;
-        Ok(cell.get_or_init(|| value))
+        let paths = prepare(&self.resources, path)?;
+        Ok(cell.ready.get_or_init(|| paths))
     }
+}
+fn prepare(resources: &std::path::Path, path: &std::path::Path) -> Result<RuntimePaths> {
+    let data = path.join("state");
+    let cache = path.join("cache");
+    for dir in [path, data.as_path(), cache.as_path()] {
+        if !dir.is_absolute() || dir.is_symlink() {
+            return Err(3);
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder.recursive(true).create(dir).map_err(|_| 3)?;
+    }
+    // Keep the generation used by 0.5. A version change without new data
+    // must not replace a user's working dictionary.
+    prepare_runtime_paths_for(resources, &data, &cache, "quanpin-2_0_41", SCHEMES)
+        .map_err(|e| e.code().value() as i32)
 }

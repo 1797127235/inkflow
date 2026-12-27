@@ -56,7 +56,7 @@ int main(int argc, char **argv) {
         }
         r.type("anzhuangpython");
         r.commit('3',"安装 Python 3");
-        r.type("niho"); r.key(INK_LEFT); r.type("a");
+        r.type("niho"); ink_idle(r.session); r.key(INK_LEFT); r.type("a");
         r.first("你好"); r.commit(' ', "你好");
         std::ofstream(settings)<<"count=9\n";
         r.type("ni");
@@ -182,6 +182,7 @@ int main(int argc, char **argv) {
     {
         const auto profile = fs::path(argv[2]) / "manual";
         Replay r(argv[1], argv[2], profile.c_str());
+        ink_prepare(r.runtime,1);
         auto &f = r.frame;
         r.type("xihu");
         assert(f.count >= 2 && (f.actions[1] & INK_CAN_PIN));
@@ -194,6 +195,7 @@ int main(int argc, char **argv) {
         r.key(INK_PIN, 1);
         r.first("洗护");
         r.commit(INK_LAST, "护");
+        ink_idle(r.session);
         r.type("xihu");
         r.first("洗护");
         r.key(INK_REMOVE, 0);
@@ -203,6 +205,10 @@ int main(int argc, char **argv) {
         assert(!(f.actions[0] & INK_CAN_REMOVE));
         r.key(INK_PUNCT);
         assert(!f.chinese && f.raw == "ni"sv);
+        r.commit(INK_FINISH, "你");
+        ink_idle(r.session);
+        r.type("ni");
+        assert(!f.chinese);
         r.commit(INK_FINISH, "你");
     }
     ink_shutdown();

@@ -33,6 +33,7 @@
 #include "../core/input.h"
 #include "shortcuts.h"
 #include "applications.h"
+#include "health.h"
 #include <fcitx/surroundingtext.h>
 #include <fcitx-utils/utf8.h>
 #include <fcitx/action.h>
@@ -71,6 +72,23 @@ struct State final : InputContextProperty {
     KeySym tap = FcitxKey_None;
     uint64_t tapTime = 0, confirmUntil = 0;
     uint32_t confirmView = 0;
+    std::unique_ptr<EventSourceTime> retire;
+    void retireLater(Instance *inst) {
+        if (!core)
+            return;
+        if (!retire)
+            retire = inst->eventLoop().addTimeEvent(CLOCK_MONOTONIC, now(CLOCK_MONOTONIC), 1000,
+                                                    [this](EventSourceTime *, uint64_t) {
+                                                        ink_idle(core);
+                                                        return true;
+                                                    });
+        retire->setNextInterval(30000000);
+        retire->setOneShot();
+    }
+    void keep() {
+        if (retire)
+            retire->setEnabled(false);
+    }
     ~State() override { ink_session_free(core); }
     void update(const InkFrame &frame) {
         token = frame.token;
@@ -136,11 +154,15 @@ class Engine final : public InputMethodEngine {
     string shell;
     uint32_t counter = 0, rendering = 0, uploading = 0, current = 0, queued = 0, lastRequested = 0;
     bool workerReady = false, bound = false, bindingNow = false;
-    uint64_t lastBind = 0, testKeyTime = 0;
+    Health health;
+    uint64_t lastBind = 0, keyTime = 0, frameTime = 0, lastRestart = 0;
+    uint32_t timedView = 0, backoff = 0;
+    bool asleep = false, recovering = false;
     pid_t pid = -1;
     UnixFD socket, pool;
     std::unique_ptr<EventSourceIO> io;
-    std::unique_ptr<EventSourceTime> deadline;
+    std::unique_ptr<EventSourceTime> deadline, idle, retry, startup, reap;
+    std::vector<pid_t> exiting;
     State *state(InputContext *ic) { return ic->propertyFor(&props); }
     bool valid(InputContext *ic) {
         return ic && active.get() == ic && ic->hasFocus() && !secret(ic) &&
@@ -154,7 +176,14 @@ class Engine final : public InputMethodEngine {
         return socket.fd() >= 0 && send(socket.fd(), str.data(), str.size(),
                                         MSG_NOSIGNAL | MSG_DONTWAIT) == (ssize_t)str.size();
     }
+    static void arm(EventSourceTime *timer, uint64_t us) {
+        timer->setNextInterval(us);
+        timer->setOneShot();
+    }
     void hide() {
+        timedView = 0;
+        if (!asleep && !recovering)
+            arm(idle.get(), 30000000);
         queued = current = lastRequested = 0;
         if (deadline)
             deadline->setEnabled(false);
@@ -200,9 +229,48 @@ class Engine final : public InputMethodEngine {
         if (!ref.get() || !valid(ic))
             return;
         ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+        health.fallback++;
         logTest("standard fallback");
     }
-    void dropWorker() {
+    // Disable the source inside its callback, destroy it on the next event-loop turn.
+    void recover(bool manual = false) {
+        if (recovering)
+            return;
+        recovering = true;
+        asleep = false;
+        if (io)
+            io->setEnabled(false);
+        startup->setEnabled(false);
+        fallback();
+        bound = workerReady = false;
+        if (!manual)
+            ++health.failures;
+        unsigned delay = manual ? 1u : (250000u << std::min(5u, backoff++));
+        arm(retry.get(), delay);
+    }
+    void rest() {
+        auto *ic = active.get();
+        if (ic) {
+            auto *s = state(ic);
+            if (!s->raw.empty() || s->prediction || !s->pendingClosers.empty() || s->custom)
+                return;
+            ink_idle(s->core);
+        }
+        asleep = true;
+        retry->setEnabled(false);
+        recovering = false;
+        dropWorker(true);
+        logTest("panel asleep");
+    }
+    void dropWorker(bool idleExit = false) {
+        if (bound && !shell.empty()) {
+            auto release = bus->createMethodCall(shell.c_str(), path, iface, "Release");
+            release.send();
+        }
+        // A healthy idle panel exits on socket EOF; only force termination on
+        // a fault, a pending GPU command, or plugin unload.
+        const bool graceful = idleExit && workerReady && !rendering;
+        startup->setEnabled(false);
         io.reset();
         socket.give(-1);
         pool.give(-1);
@@ -214,25 +282,32 @@ class Engine final : public InputMethodEngine {
         frame.reset();
         binding.reset();
         if (pid > 0) {
-            // Fcitx reaps exited children. Never wait for a GPU driver on the UI thread.
-            if (waitpid(pid, nullptr, WNOHANG) == 0)
-                kill(pid, SIGKILL);
+            // A socket hangup may precede child exit. Collect only this plugin's
+            // children without blocking the input loop or relying on SIGCHLD.
+            if (waitpid(pid, nullptr, WNOHANG) == 0) {
+                if (!graceful)
+                    kill(pid, SIGKILL);
+                exiting.push_back(pid);
+                arm(reap.get(), 100000);
+            }
             pid = -1;
         }
     }
     void start() {
-        if (pid > 0 || !bus || shell.empty())
+        if (asleep || recovering || pid > 0 || !bus || shell.empty())
             return;
+        if (!idle->isEnabled())
+            arm(idle.get(), 30000000);
         int fd = memfd_create("inkflow", MFD_CLOEXEC | MFD_ALLOW_SEALING);
         if (fd < 0)
-            return;
+            return recover();
         pool = UnixFD::own(fd);
         if (ftruncate(fd, slotsize * 3) < 0 ||
             fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) < 0)
-            return;
+            return recover();
         int fds[2];
         if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds) < 0)
-            return;
+            return recover();
         socket = UnixFD::own(fds[0]);
         UnixFD child = UnixFD::own(fds[1]);
         UnixFD ipc(child.fd(), 10), buf(fd, 10);
@@ -247,28 +322,19 @@ class Engine final : public InputMethodEngine {
         posix_spawn_file_actions_destroy(&actions);
         if (result) {
             pid = -1;
-            return;
+            return recover();
         }
+        arm(startup.get(), 8000000);
         logTest("worker spawned");
         io = inst->eventLoop().addIOEvent(
             socket.fd(), IOEventFlags{IOEventFlag::In, IOEventFlag::Hup, IOEventFlag::Err},
-            [this](EventSourceIO *event, int fd, IOEventFlags) {
+            [this](EventSourceIO *, int fd, IOEventFlags) {
                 char data[32768];
                 ssize_t n = recv(fd, data, sizeof data, MSG_DONTWAIT);
                 if (n <= 0) {
                     if (n < 0 && (errno == EINTR || errno == EAGAIN))
                         return true;
-                    event->setEnabled(false);
-                    fallback();
-                    bound = workerReady = bindingNow = false;
-                    rendering = uploading = 0;
-                    binding.reset();
-                    frame.reset();
-                    lastBind = 0;
-                    if (pid > 0) {
-                        waitpid(pid, nullptr, WNOHANG);
-                        pid = -1;
-                    }
+                    recover();
                     return true;
                 }
                 receive(string(data, n));
@@ -314,10 +380,12 @@ class Engine final : public InputMethodEngine {
             fallback();
             return;
         }
+        // One in flight plus the newest composition. A stream of newer pages must
+        // not keep pushing out the timeout of a stalled renderer.
         queued = lastRequested = s->view;
         current = 0;
-        deadline->setNextInterval(220000);
-        deadline->setOneShot();
+        if (!deadline->isEnabled())
+            arm(deadline.get(), 220000);
         pump();
     }
     void pump() {
@@ -331,6 +399,8 @@ class Engine final : public InputMethodEngine {
             return;
         rendering = queued;
         queued = 0;
+        if (!deadline->isEnabled())
+            arm(deadline.get(), 220000);
         if (s->raw.size() > 2000 || s->raw.find_first_of("\t\r\n") != string::npos) {
             rendering = 0;
             fallback();
@@ -349,13 +419,14 @@ class Engine final : public InputMethodEngine {
         }
         if (!writeWorker(cmd)) {
             rendering = 0;
-            fallback();
+            recover();
         }
     }
     void receive(const string &data) {
         if (data == "READY") {
             if (fcntl(pool.fd(), F_ADD_SEALS, F_SEAL_FUTURE_WRITE | F_SEAL_SEAL) < 0)
-                return;
+                return recover();
+            startup->setEnabled(false);
             workerReady = true;
             logTest("renderer ready");
             bind();
@@ -389,9 +460,11 @@ class Engine final : public InputMethodEngine {
                 choose(ic, seq, i);
             return;
         }
-        if (rendering != seq)
+        if (recovering || rendering != seq)
             return;
         rendering = 0;
+        if (queued)
+            arm(deadline.get(), 220000);
         if (!valid(ic) || !bound || !state(ic)->custom || state(ic)->view != seq) {
             pump();
             return;
@@ -420,6 +493,10 @@ class Engine final : public InputMethodEngine {
         uploading = seq;
         frame = m.callAsync(400000, [this, seq](dbus::Message &reply) {
             uploading = 0;
+            if (recovering)
+                return true;
+            if (queued)
+                arm(deadline.get(), 220000);
             if (reply.isError() || reply.sender() != shell) {
                 logTest("frame failure " + reply.errorName());
                 fallback();
@@ -430,10 +507,14 @@ class Engine final : public InputMethodEngine {
             if (valid(target) && seq == state(target)->view && state(target)->custom) {
                 current = seq;
                 deadline->setEnabled(false);
-                if (trace && testKeyTime) {
-                    logTest("frame accepted " + std::to_string(seq) + " microseconds " +
-                            std::to_string(now(CLOCK_MONOTONIC) - testKeyTime));
-                    testKeyTime = 0;
+                backoff = 0;
+                if (timedView == seq) {
+                    auto elapsed = now(CLOCK_MONOTONIC) - frameTime;
+                    health.frames.add(elapsed);
+                    if (trace)
+                        logTest("frame accepted " + std::to_string(seq) + " microseconds " +
+                                std::to_string(elapsed));
+                    timedView = 0;
                 }
             }
             pump();
@@ -483,6 +564,10 @@ class Engine final : public InputMethodEngine {
         else
             p.setPreedit(t);
         if (!s->rows.empty()) {
+            if (timedView)
+                ++health.skipped;
+            timedView = keyTime && !s->standard && canDraw(ic) ? s->view : 0;
+            frameTime = keyTime;
             auto list = std::make_unique<CommonCandidateList>();
             list->setSelectionKey({Key(FcitxKey_1), Key(FcitxKey_2), Key(FcitxKey_3),
                                    Key(FcitxKey_4), Key(FcitxKey_5), Key(FcitxKey_6),
@@ -627,8 +712,19 @@ class Engine final : public InputMethodEngine {
         ink_private(s->core, privateMode);
         if (s->raw.empty() && key >= 'a' && key <= 'z')
             preceding(ic, s);
+        if ((key >= 'a' && key <= 'z') || key == INK_QUICK) {
+            arm(idle.get(), 30000000);
+            asleep = false;
+            start();
+        }
         InkFrame frame{};
+        const auto begin = now(CLOCK_MONOTONIC);
         int rc = ink_key(s->core, key, shift, s->token, row, &frame);
+        health.keys.add(now(CLOCK_MONOTONIC) - begin);
+        if (rc && rc != 5)
+            ++health.errors;
+        if (!rc && frame.diagnostic)
+            ++health.errors;
         if (rc == 5)
             return true;
         if (rc != 0) {
@@ -911,12 +1007,39 @@ class Engine final : public InputMethodEngine {
   public:
     explicit Engine(Instance *i) : inst(i) {
         inst->inputContextManager().registerProperty("inkflowState", &props);
-        deadline = inst->eventLoop().addTimeEvent(CLOCK_MONOTONIC, now(CLOCK_MONOTONIC) + 1000000,
-                                                  1000, [this](EventSourceTime *, uint64_t) {
-                                                      fallback();
-                                                      return true;
-                                                  });
-        deadline->setEnabled(false);
+        auto timer = [this](auto fn) {
+            auto t = inst->eventLoop().addTimeEvent(CLOCK_MONOTONIC, now(CLOCK_MONOTONIC) + 1000000,
+                                                    1000, [fn](EventSourceTime *, uint64_t) {
+                                                        fn();
+                                                        return true;
+                                                    });
+            t->setEnabled(false);
+            return t;
+        };
+        deadline = timer([this] {
+            if (rendering)
+                recover();
+            else
+                fallback();
+        });
+        reap = timer([this] {
+            std::erase_if(exiting, [](pid_t child) {
+                const auto result = waitpid(child, nullptr, WNOHANG);
+                return result == child || (result < 0 && errno == ECHILD);
+            });
+            if (!exiting.empty())
+                arm(reap.get(), 250000);
+        });
+        idle = timer([this] { rest(); });
+        startup = timer([this] { recover(); });
+        retry = timer([this] {
+            dropWorker();
+            recovering = false;
+            if (!shell.empty()) {
+                ++health.retries;
+                start();
+            }
+        });
         watches.push_back(inst->watchEvent(
             EventType::InputContextKeyEvent, EventWatcherPhase::PreInputMethod, [this](Event &ev) {
                 auto &key = static_cast<KeyEvent &>(ev);
@@ -930,6 +1053,26 @@ class Engine final : public InputMethodEngine {
         if (!bus)
             return;
         object = bus->addObject(control, [this](dbus::Message &m) {
+            if (m.interface() == "org.inkflow.Diagnostics" && m.signature().empty()) {
+                auto reply = m.createReply();
+                if (m.member() == "Status") {
+                    auto *ic = active.get();
+                    reply << health.status(getpid(), pid, workerReady, bound, asleep, recovering,
+                                           valid(ic) && ink_personal_active(state(ic)->core),
+                                           privateMode);
+                } else if (m.member() == "RestartPanel") {
+                    auto stamp = now(CLOCK_MONOTONIC);
+                    bool ok = !recovering && !shell.empty() && stamp - lastRestart > 2000000;
+                    if (ok) {
+                        lastRestart = stamp;
+                        recover(true);
+                    }
+                    reply << ok;
+                } else
+                    return false;
+                reply.send();
+                return true;
+            }
             if (m.interface() != iface || shell.empty() || m.sender() != shell)
                 return false;
             if (m.member() == "Pick" && m.signature() == "uddu") {
@@ -989,6 +1132,7 @@ class Engine final : public InputMethodEngine {
                         type == EventType::InputContextDestroyed) {
                         if (type == EventType::InputContextFocusOut) {
                             state(ic)->clear();
+                            state(ic)->retireLater(inst);
                             ic->inputPanel().reset();
                         }
                         hide();
@@ -1020,6 +1164,7 @@ class Engine final : public InputMethodEngine {
     ~Engine() override {
         hide();
         dropWorker();
+        ink_finish_preparation(runtime.get());
         ink_shutdown();
     }
     void activate(const InputMethodEntry &, InputContextEvent &e) override {
@@ -1027,7 +1172,10 @@ class Engine final : public InputMethodEngine {
         if (active.get() != ic)
             hide();
         active = ic->watch();
+        state(ic)->keep();
         applyMode(ic, true);
+        if (valid(ic) && !state(ic)->english)
+            ink_prepare(runtime.get(), !privateMode);
         start();
         bind();
         for (const auto *name : {"chttrans", "fullwidth"}) {
@@ -1039,7 +1187,10 @@ class Engine final : public InputMethodEngine {
     }
     void deactivate(const InputMethodEntry &, InputContextEvent &e) override {
         auto *ic = e.inputContext();
+        auto ref = ic->watch();
         cancel(ic);
+        if (ref.get())
+            state(ic)->retireLater(inst);
         if (active.get() == ic)
             active.unwatch();
     }
@@ -1050,6 +1201,7 @@ class Engine final : public InputMethodEngine {
         auto *ic = e.inputContext();
         if (!active.get() && ic->hasFocus()) {
             active = ic->watch();
+            state(ic)->keep();
             applyMode(ic, true);
         }
         if (!valid(ic))
@@ -1080,10 +1232,11 @@ class Engine final : public InputMethodEngine {
             }
             return;
         }
-        if (trace)
-            testKeyTime = now(CLOCK_MONOTONIC);
+        keyTime = now(CLOCK_MONOTONIC);
         auto ref = ic->watch();
-        if (handle(ic, e.key(), e.rawKey())) {
+        bool handled = handle(ic, e.key(), e.rawKey());
+        keyTime = 0;
+        if (handled) {
             e.filterAndAccept();
         } else if (ref.get() && valid(ic) && state(ic)->raw.empty()) {
             auto *after = state(ic);

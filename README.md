@@ -2,11 +2,17 @@
 
 InkFlow 是一款本地运行的中文拼音输入法，支持全拼、五种双拼、个人词频学习、按应用记忆中英文、离线整句排序、全拼纠错和上屏前整句修改。Rust 输入核心直接调用水杉原生 API，Rune 负责绘制可定制的候选条。
 
-**v0.9.0 · Linux 试用版** 目前验证的平台是 Ubuntu 26.04 x86_64、GNOME Shell 50 Wayland、Fcitx5 5.1.19。尚未提供 Windows 或 macOS 版本。
+**v0.10.0 · Linux 试用版** 目前验证的平台是 Ubuntu 26.04 x86_64、GNOME Shell 50 Wayland、Fcitx5 5.1.19。尚未提供 Windows 或 macOS 版本。
 
 ![InkFlow 在文档光标下方显示青岚候选条](docs/preview.png)
 
-## v0.9 日常输入
+## v0.10 输入响应与恢复
+
+- 激活时在后台准备词库。系统根据处理器能力选择同一套水杉引擎的通用版或 x86-64-v3 版，保留本地整句模型。
+- 连续输入时只绘制仍然有效的候选页。结束组词、停打约 30 秒后释放 Rune 进程。唤醒或重启期间可用原生候选继续输入。
+- 打开 **设置中心 → 运行状态** 查看延迟、内存和回退次数，也可以单独重启候选窗。[实测结果与口径](docs/VERIFICATION.md)
+
+## 日常输入
 
 - 全拼支持混合简拼、单引号分隔和中途改词。试试 `shuruf` → 输入法、`xi'an` → 西安。`srf`、`wjtxy` 等缩写在“个人词库 → 编辑词表”中可修改。
 - 中英文混输时能按词表保留技术名词的写法。试试 `jintianxierustdaima`、`anzhuangpython3.13`。回车仍可提交正在组词的原文。
@@ -15,7 +21,7 @@ InkFlow 是一款本地运行的中文拼音输入法，支持全拼、五种双
 
 ## 先体验
 
-如果你已有打包好的 `InkFlow-0.9.0-Ubuntu26.04-x86_64.tar.gz`，完整解压，在解压后的目录执行 `bash start.sh`。打开设置中心。点击“主题工作台”可以独立试打，启动时不会自动安装插件或修改系统输入法。
+如果你已有打包好的 `InkFlow-0.10.0-Ubuntu26.04-x86_64.tar.gz`，完整解压，在解压后的目录执行 `bash start.sh`。打开设置中心。点击“主题工作台”可以独立试打，启动时不会自动安装插件或修改系统输入法。
 
 - **输入与语言** 可选左 Shift、右 Shift、两侧 Shift、Ctrl、录制组合键或禁用。Fcitx5 默认占用左 Shift，建议用右 Shift 体验 InkFlow 内部中英文切换。
 - **应用偏好** 记住每个应用上次手动选择的中英文，也可单独指定默认语言。终端、邮箱、网址和数值框默认使用英文，识别取决于应用向 Fcitx5 提供的信息。
@@ -46,8 +52,8 @@ git clone https://github.com/1797127235/inkflow.git
 cd inkflow
 rustup toolchain install 1.99.1 --profile minimal --component rustfmt
 bash build.sh
-tar -xzf build/InkFlow-0.9.0-Ubuntu26.04-x86_64.tar.gz -C build/
-cd build/InkFlow-0.9.0-Ubuntu26.04-x86_64
+tar -xzf build/InkFlow-0.10.0-Ubuntu26.04-x86_64.tar.gz -C build/
+cd build/InkFlow-0.10.0-Ubuntu26.04-x86_64
 bash start.sh
 ```
 

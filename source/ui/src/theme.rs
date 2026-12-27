@@ -57,13 +57,13 @@ fn config(s: &str) -> Result<Config, String> {
         fps: integer("fps", 0, 24)? as u32,
     })
 }
-fn safe_name(s: &str) -> bool {
+pub(crate) fn safe_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 48
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
-fn read(p: &Path, limit: u64) -> Result<String, String> {
+pub(crate) fn read(p: &Path, limit: u64) -> Result<String, String> {
     let m = p.symlink_metadata().map_err(|_| "E_MISSING")?;
     if !m.is_file() || m.len() > limit {
         return Err("E_FILE".into());

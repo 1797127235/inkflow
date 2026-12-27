@@ -12,7 +12,7 @@ HOME = BASE.parent / "inkflow-studio"
 CACHE = (
     Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "inkflow-studio"
 )
-IDENT = "InkFlow 0.9"
+IDENT = "InkFlow 0.10"
 DAILY = theme.stock
 EXTRAS = theme.extras
 STOCK = DAILY + EXTRAS

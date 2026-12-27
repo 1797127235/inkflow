@@ -1,4 +1,4 @@
-# InkFlow 0.9 源码与构建
+# InkFlow 0.10 源码与构建
 
 - `core/src/config.rs` 把纠错、光标后编辑、英文候选数量、符号及快捷短语映射到水杉的 `SessionOptions`。简拼使用 `QuickPhraseEntry` 和原生词行。`core/src/session.rs` 只改动首选顺序和显示写法，统一处理点选、按键和上屏。避免依赖上游为自家产品保留的隐藏 host 接口。
 - `core/input.h` 和 Rust 的帧结构支持 9 项。固定位置仍限制在 1～5。插件、查词程序、Rune 面板和 Shell 扩展须一起升级。旧 ABI 不能混用。Fcitx5 支持定位提交时调用 `commitStringWithCursor`，否则用客户端预编辑暂存右符号。失焦、离开输入法、敏感字段和显式取消均需丢弃它。
@@ -7,7 +7,7 @@
 - core/src/bin/inkflow-dict.rs 通过标准输入接收本地 JSON 请求，调用水杉的个人词典枚举、校验和编辑接口。新设置或词库更新会改变配置代次，下次组词重新建立原生会话。自动学习与访问个人库分开。预览无个人路径。
 - 系统候选的可用操作由 Rust 基于水杉快照决定，跟随当前页传给 Shell。右键菜单发回视图序号、行号和操作，插件校验调用者、当前焦点与视图，Rust 再校验页面令牌和操作权限，并将显示行映射回水杉行号。
 - ../app/studio.py 与 ../app/visual.py 实现 GTK 4 工作台。../app/scenes.py 和 ../app/composer.py 实现三种可编辑场景的光标定位与拼音预编辑，../app/gallery.py 负责实时候选对比。../app/library.py 管理草稿、版本、安装目录原子切换，../app/designer.py 提供模型请求及导入。../app/preview.py 在后台串行调用独立的水杉查询和 Rune 预览进程。
-- core/ 是可独立构建的 Rust 静态库。通过 Cargo 直接依赖 `msime-engine = 0.2.0`。平台提供资源与数据路径，每个输入上下文在同一事件线程持有一个水杉 `Session`。core/input.h 定义抽象键、带版本的选词操作和 UTF-8 预编辑范围。调用方须在下一次调用前复制输出。当前只有 Linux 平台适配器。
+- core/ 是可独立构建的 Rust 库，同时生成静态库和动态库。通过 Cargo 直接依赖 `msime-engine = 0.2.0`。平台提供资源与数据路径，每个输入上下文在同一事件线程持有一个水杉 `Session`。core/input.h 定义抽象键、带版本的选词操作和 UTF-8 预编辑范围。调用方须在下一次调用前复制输出。当前只有 Linux 平台适配器。
 - core/src/config.rs 分开基础与学习数据路径。无个人路径的预览始终关闭学习。组词起始读取设置，映射到 `SessionOptions`。水杉负责拼音、组句、混输、纠错、改句和学习。
 - core/src/session.rs 读取 `display_snapshot` 和 `candidate_revision`。只在个别歧义下将现有候选提到首位，显示行和引擎下标一一对应。选词调用 `select` 或 `finish`，改句从高亮候选进入 `conversion_left_from`。如引擎同时改动邻字，保留用户未选中的文字，放弃该次整句学习。
 - plugin/lookup.cpp 逐行使用同一输入核心，ui/src/studio.rs 使用相同 TSX 和真实字体测量，返回 RGBA 和点击区域。
@@ -17,9 +17,25 @@
 - ui/src/main.rs 是独立的 Rune 渲染进程。Fcitx5 经 SOCK_SEQPACKET 发送当前页，Rune 在本机 GPU 离屏绘制，回读为预乘 RGBA 后写入三个 memfd 槽位。D-Bus 传递文件描述符、帧号、锚点和点击区域。Shell 异步读出本帧并上传纹理。路径有回读和拷贝。
 - ui/src/theme.rs 处理磁盘主题、试排、热替换与回退。ui/src/join.rs 负责文字与候选布局，将 Rune 轮廓按奇偶规则转换为水平命中条。ui/src/generated.rs 是本版已生成的绑定快照。../sdk 下有 TypeScript 声明、运行时工具及使用指南，../themes 下有十套日常主题和五套实验示例。构建时嵌入 SDK 与兜底的素笺，正常使用时从安装目录读取主题。
 - ../extension/ 是正式 GNOME Shell 扩展，只负责展示、定位和转发选词意图。Fcitx5 核对当前输入上下文、视图和引擎修订号后调用 commitString。../app/trial.py 是普通 GTK 4 文本框，不实现拼音解码或候选绘制。
-- [水杉原生引擎](https://crates.io/crates/msime-engine/0.2.0) 静态链接到插件和工作台查词程序。安装包内的 ../licenses/input/SOURCE.txt 列出锁定的依赖和源码链接。全拼 2.0.41 数据包见 ../resources/README.md 和 ../resources/licenses/。来源为 [水杉发布页](https://github.com/metasequoiaime/msime/releases/tag/msime-engine-capi-v0.1.2)。
+- [水杉原生引擎](https://crates.io/crates/msime-engine/0.2.0) 编入 `libinkflow_core.so`，由插件和工作台查词程序共用。安装包内的 ../licenses/input/SOURCE.txt 列出锁定的依赖和源码链接。全拼 2.0.41 数据包见 ../resources/README.md 和 ../resources/licenses/。来源为 [水杉发布页](https://github.com/metasequoiaime/msime/releases/tag/msime-engine-capi-v0.1.2)。
 - [水杉整句排序模型 model-v1](https://github.com/metasequoiaime/chinese-ime-lm/releases/tag/model-v1) 使用原版 sentence-model.safetensors，SHA-256 见 pins.json，声明见 ../licenses/sentence-model-Apache-2.0.txt。
 - Rune 与 PsychoScript 使用 pins.json 指定的提交。prepare.py 取对应 GitHub 源码归档，校验 Git 提交标识，将 Rune 清单中的 PsychoScript 依赖改为本地路径。仓库为 [Rune](https://github.com/anomalyco/rune) 与 [PsychoScript](https://github.com/anomalyco/psychoscript)。
+
+## 性能与故障处理
+
+- `source/build.sh` 将同一 Cargo.lock 和同一组功能分别编译为基础版和 `glibc-hwcaps/x86-64-v3/libinkflow_core.so`。两个入口的 RUNPATH 都是 `$ORIGIN`，随包保留整个 lib 目录。处理器不具备 v3 指令时由 glibc 使用基础版。安装包不依赖构建机的 CPU 型号。
+- 普通输入框激活时发起 `prepare_runtime_paths_for`，准备范围取决于个人词库及无痕状态。若按键提前到达会等待同一任务。停用时先收回后台任务，再关闭水杉。输入中的引擎不跨线程。按设置文件元数据复用解析结果，词表跨会话共享，C ABI 缓冲复用至清理。
+- Fcitx5 事件循环只允许一帧处于绘制或提交状态，并保留最新待绘页。用视图序号丢弃过期结果。绘制停滞 220 ms 或工作进程启动超出 8 秒后回退，自动重启间隔从 250 ms 递增到 8 秒。扩展不可用时保留原生候选。结束组词并空闲约 30 秒后释放水杉查询缓存，空闲退出的面板通过套接字 EOF 结束，Shell 关闭旧的共享内存句柄。
+- `ui/src/surface.rs` 在 Rune 的 `render_runtime_to_offscreen_with` 中按 384、768 或 1152 的宽度复用 `rune_staging::Readback`，映射后逐行写入共享内存。`ui/src/watch.rs` 用 inotify 和套接字共同等待，发生变化后合并 50 ms 内的通知。订阅不可用时每秒检查一次。
+- `plugin/health.h` 保存两个 128 项耗时环形缓冲和计数器。`app/diagnostics.py` 通过会话 D-Bus 的 `org.inkflow.Diagnostics` 调用 `Status` 和 `RestartPanel`。百分位和进程 PSS 按需计算。点击和选词仍只接受已绑定的 GNOME Shell 发送的请求。
+- 复测纯输入核心时，可从构建后的仓库根目录运行下列命令。工作目录须为空，勿使用真实个人目录。
+
+```bash
+tmp=$(mktemp -d)
+mkdir "$tmp/profile"
+c++ -std=c++20 -O2 -Isource/core tests/latency.cpp -Llib -linkflow_core -Wl,-rpath,"$PWD/lib" -o "$tmp/measure"
+HOME="$tmp" "$tmp/measure" "$PWD/resources" "$tmp/profile"
+```
 
 ## 从源码重新构建
 

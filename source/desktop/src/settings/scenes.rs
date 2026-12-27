@@ -18,7 +18,7 @@ impl State {
         self.a = TextEdit::new(key);
         self.b = TextEdit::new(&apps);
         self.pending = json!({"key":key,"draft":draft,"before":self.p["scenes"][key]});
-        self.styles = self.db.theme_list();
+        self.styles = self.theme_choices();
     }
     fn save_scene(&mut self) -> Result<()> {
         let name = self.a.text.trim();
@@ -111,7 +111,7 @@ impl State {
             } else {
                 format!("{name}    ·    {}", apps.join("、"))
             };
-            body = body.child(compact(
+            body = body.child(data_row(
                 &caption,
                 bar()
                     .child(btn("编辑", move |s, _| s.edit_scene(&key)))
@@ -161,9 +161,9 @@ impl State {
                 dropdown("scene:theme", d["theme"].as_str().unwrap_or(""), styles),
             ));
         for k in collections::FLAGS {
-            let mut options = pairs(&[("", "跟随全局"), ("0", "关闭")]);
+            let mut options = pairs(&[("", "跟随全局"), ("0", "停用")]);
             if k != "learning" {
-                options.push(("1".into(), "开启".into()));
+                options.push(("1".into(), tr("开启").into()));
             }
             let selected = match d["settings"][k].as_bool() {
                 None => "",
@@ -199,7 +199,7 @@ impl State {
             for name in self.p["packs"].as_object().unwrap().keys() {
                 let key = name.clone();
                 let enabled = d["packs"].as_array().unwrap().iter().any(|x| x == name);
-                body = body.child(compact(
+                body = body.child(data_row(
                     name,
                     toggle(&format!("use-{name}"), true, enabled, move |s| {
                         let list = s.pending["draft"]["packs"].as_array_mut().unwrap();
@@ -326,7 +326,7 @@ impl State {
                 continue;
             }
             let name = key.clone();
-            body = body.child(compact(
+            body = body.child(data_row(
                 &format!("{key}    ·    {text}"),
                 bar()
                     .child(btn("编辑", move |s, _| s.phrase(&name)))

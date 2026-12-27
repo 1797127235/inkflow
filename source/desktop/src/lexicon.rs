@@ -18,7 +18,7 @@ pub fn vocabulary(text: &str) -> Result<String> {
         if line.trim().is_empty() {
             continue;
         }
-        let err = format!("请检查词表第 {} 行", i + 1);
+        let err = locale::message("请检查词表第 {} 行", &[&(i + 1)]);
         let (k, v) = line
             .trim()
             .split_once(char::is_whitespace)
@@ -149,7 +149,7 @@ impl Store {
             let actual = &current["phrases"][key];
             ensure!(
                 *actual == before[key] || actual == desired,
-                "短语 {key} 已在别处修改，请保留草稿并重新打开"
+                locale::message("短语 {} 已在别处修改，请保留草稿并重新打开", &[&key])
             );
         }
         self.patch(&json!({"phrases":delta}), false, false, false)?;
@@ -184,8 +184,10 @@ impl Store {
         let out = proc.wait_with_output()?;
         ensure!(
             out.status.success(),
-            "词库操作失败 {}",
-            String::from_utf8_lossy(&out.stderr).trim()
+            locale::message(
+                "词库操作失败 {}",
+                &[&String::from_utf8_lossy(&out.stderr).trim()]
+            )
         );
         Ok(serde_json::from_slice(&out.stdout)?)
     }

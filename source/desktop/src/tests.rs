@@ -283,3 +283,39 @@ fn windows_uses_supported_profile_fields() -> Result<()> {
     assert!(db.import_profile(&profile).is_err());
     Ok(())
 }
+
+#[test]
+fn language_and_script_are_independent() -> Result<()> {
+    let (_tmp, db) = fixture();
+    let mut old = db.profile();
+    for key in ["ui_language", "output_script"] {
+        old["settings"].as_object_mut().unwrap().remove(key);
+    }
+    db.import_profile(&old)?;
+    assert_eq!(db.prefs()["settings"]["ui_language"], "auto");
+    db.change(
+        json!({"settings":{"ui_language":"en","output_script":"traditional"}}),
+        false,
+        false,
+    )?;
+    assert_eq!(
+        db.prefs()["settings"]["english"],
+        DEFAULT["settings"]["english"]
+    );
+    assert!(read(&db.input_path(), 100000)?.contains("output_script=traditional\n"));
+    assert!(read(&db.home.join("applications.conf"), 100000)?.contains("ui_language=en\n"));
+    for key in ["enabled", "settings"] {
+        db.grant(key, true)?;
+    }
+    assert!(
+        db.change(json!({"settings":{"ui_language":"zh-TW"}}), true, false)
+            .is_err()
+    );
+    assert!(
+        db.change(json!({"settings":{"output_script":"other"}}), false, false)
+            .is_err()
+    );
+    db.change(json!({"settings":{"ui_language":"zh-TW"}}), false, false)?;
+    assert_eq!(db.prefs()["settings"]["output_script"], "traditional");
+    Ok(())
+}

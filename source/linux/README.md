@@ -2,6 +2,12 @@
 
 [构建入口](#从源码重新构建) · [缓存与隔离测试](#构建缓存与隔离测试) · [离线构建和绑定](#仓库构建与绑定维护) · [配置与 MCP](../README.md#配置与-mcp)
 
+## Language · 语言 · 語言
+
+- 输入习惯 → 界面语言、中文输出。使用内置繁体输出时请关闭 Fcitx5 额外的简繁过滤器，以免二次转换。
+- 輸入習慣 → 介面語言、中文輸出。選擇「繁體」後重新輸入拼音即可看到繁體候選。
+- Input → Interface language or Chinese output. Select Traditional to show and commit traditional characters. English mode is unchanged.
+
 ## 一次按键如何上屏
 
 1. [Fcitx5 插件](plugin/inkflow.cpp) 根据输入框、应用规则和快捷键处理按键，向 [Rust 核心](../core/src/session.rs) 发送输入事件。

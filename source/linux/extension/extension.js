@@ -36,6 +36,28 @@ export default class InkFlowExtension extends Extension {
         this._panel.boxes=[];
         this._panel.connect("destroy",()=>{this._panel=null;});
         Main.layoutManager.addChrome(this._panel,{affectsStruts:false,trackFullscreen:false});
+        // Read only on activation and preference changes, never while rendering a frame.
+        const settings=Gio.File.new_for_path(GLib.build_filenamev(
+            [GLib.get_user_data_dir(),'inkflow-studio','applications.conf']));
+        const reload=()=>{
+            const serial=++this._localeSerial;
+            settings.load_contents_async(null,(file,result)=>{
+                let code;
+                try {
+                    const [,bytes]=file.load_contents_finish(result);
+                    code=/^ui_language=(zh-CN|zh-TW|en)$/m.exec(new TextDecoder().decode(bytes))?.[1];
+                } catch {}
+                if(!this._alive||serial!==this._localeSerial)return;
+                this._language=code||this._systemLanguage();
+            });
+        };
+        this._language=this._systemLanguage();
+        this._localeSerial=this._localeSerial??0;
+        try {
+            this._localeMonitor=settings.monitor_file(Gio.FileMonitorFlags.NONE,null);
+            this._on(this._localeMonitor,'changed',reload);
+        } catch { this._localeMonitor=null; }
+        reload();
         this._on(this._panel,'button-press-event',(a,e)=>{
             const [ok,x,y]=a.transform_stage_point(...e.get_coords());
             this._down=ok?this._row(x,y):-1;
@@ -74,6 +96,12 @@ export default class InkFlowExtension extends Extension {
             ()=>{this._owner=null;this._reset();});
         debug('enabled');
     }
+    _systemLanguage(){
+        const code=GLib.get_language_names()[0].toLowerCase().replaceAll('_','-').split(/[.@]/)[0];
+        if(/^zh-(hant|tw|hk|mo)(-|$)/.test(code))return 'zh-TW';
+        return /^zh(-|$)/.test(code)?'zh-CN':'en';
+    }
+    _tr(cn,tw,en){return this._language==='zh-CN'?cn:this._language==='zh-TW'?tw:en;}
     _on(a,s,cb){this._signals.push([a,a.connect(s,cb)]);}
     _send(method,args=null){
         if(!this._owner)return;
@@ -116,7 +144,7 @@ export default class InkFlowExtension extends Extension {
             const paint=()=>b.set_style('font-size: 14px; padding: 7px 10px; border-radius: 7px; color: '+color+'; background-color: '+(b.hover?'#e0f2ea':'transparent')+';');
             b.connect('notify::hover',paint);paint();
             b.connect('clicked',()=>{
-                if(danger && b.label===text){b.label='再次点击确认移除';return;}
+                if(danger && b.label===text){b.label=this._tr('再次点击确认移除','再次點擊確認移除','Click again to remove');return;}
                 this._closeMenu();
                 if(action && this._shown===view && this._latest===view && this._usable())
                     this._send('Manage',new GLib.Variant('(uuu)',[view,row,action]));
@@ -125,15 +153,15 @@ export default class InkFlowExtension extends Extension {
         };
         // Operation codes from core/input.h. Fixed slots use 274..278.
         if(flags&1){
-            button('置顶候选',271);
-            if(flags&4)button('取消固定',273);
-            else if(row<5)button('固定在第 '+(row+1)+' 位',274+row);
+            button(this._tr('置顶候选','置頂候選','Pin to top'),271);
+            if(flags&4)button(this._tr('取消固定','取消固定','Unpin'),273);
+            else if(row<5)button(this._tr('固定在第 ','固定在第 ','Pin at position ')+(row+1)+this._tr(' 位',' 位',''),274+row);
         }
-        if(flags&8){button('只取首字',279);button('只取末字',280);}
-        if(flags&2)button('移除候选',272,true);
-        button('关闭',0);
+        if(flags&8){button(this._tr('只取首字','只取首字','First character'),279);button(this._tr('只取末字','只取末字','Last character'),280);}
+        if(flags&2)button(this._tr('移除候选','移除候選','Remove candidate'),272,true);
+        button(this._tr('关闭','關閉','Close'),0);
         Main.layoutManager.addChrome(menu,{affectsStruts:false,trackFullscreen:false});
-        const width=178;
+        const width=this._language==='en'?215:178;
         menu.set_width(width);
         const height=menu.get_preferred_height(width)[1];
         const area=this._workArea;
@@ -280,6 +308,7 @@ export default class InkFlowExtension extends Extension {
     }
     disable(){
         this._alive=false;this._send('Disconnected');this._reset();
+        this._localeMonitor?.cancel();
         if(this._watch)Gio.bus_unwatch_name(this._watch);
         if(this._key)this._bus.unregister_object(this._key);
         for(const [obj,id] of this._signals)obj.disconnect(id);

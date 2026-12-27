@@ -2,6 +2,12 @@
 
 第五阶段修复部分 TSF 实现中配置未启用的问题，改进编辑器滚动、不可见光标和粘贴后的处理，增加性能测量、签名及发布核验流程。支持全拼、五种双拼、鼠标选词、TSX 候选窗、Rune 设置中心和本地 MCP 服务。**默认预览包未签名，尚未通过 Windows 11 实机验收。** 建议在可还原的测试环境中使用。
 
+## Language · 语言 · 語言
+
+- 输入习惯 → 界面语言、中文输出。Windows 仍注册在中文（简体，中国）TSF 配置下，输出繁体无需更换键盘。
+- 輸入習慣 → 介面語言、中文輸出。選擇「繁體」後重新輸入拼音即可看到繁體候選。
+- Input → Interface language or Chinese output. Select Traditional to show and commit traditional characters. English mode is unchanged.
+
 ## 安装与启动
 
 系统需要 Windows 11 x64 和中文（简体，中国）语言。安装需要管理员权限。先卸载旧版，两种安装方式任选其一。安装位置为 `%ProgramFiles%\InkFlow-Preview`，不会更改默认输入法。
@@ -35,7 +41,7 @@
 | 隐私与数据 | 个人词库和自动学习默认关闭。可以导出设置、恢复默认或导入配置。导入会替换应用规则，主题代码要单独导入 |
 | 帮助 → 诊断 | 查看当前 Windows 会话的输入服务、候选窗服务是否可用，以及全局渲染偏好 |
 
-设置中心和命令行沿用上一阶段的主题目录。Windows 导入 Linux 设置备份时跳过暂不支持的字段。Windows 暂不提供 Fcitx5 的简繁切换、全半角和表情扩展，也未移植上屏重选、读取光标周边文本、路径及数字连续输入的专用规则。系统占用的快捷键可能无法生效。
+设置中心和命令行沿用上一阶段的主题目录。Windows 导入 Linux 设置备份时跳过暂不支持的字段。Windows 使用内置简繁转换，暂不提供 Fcitx5 的全半角和表情扩展，也未移植上屏重选、读取光标周边文本、路径及数字连续输入的专用规则。系统占用的快捷键可能无法生效。
 
 ## 连接 MCP 客户端
 
@@ -99,9 +105,11 @@ MCP 通过本地标准输入输出通信，无需启动网络监听。每次调�
 ./Check-Apps.ps1 -App Browser
 ```
 
+测试繁体输出时，先在设置中心选择「中文输出 → 繁体」。记事本和 VS Code 命令加上 `-Traditional`，浏览器页面在多行框上方选择「繁體」。这些选项只指定预期结果，不会修改输入法配置。
+
 | 环境 | 通过条件 |
 | --- | --- |
-| 记事本、VS Code | 连续输入 `nihao` 空格和 `zhongguo` 数字 1，文件中只有“你好中国”。撤销、复制、粘贴仍由编辑器处理 |
+| 记事本、VS Code | 连续输入 `nihao` 空格和 `zhongguo` 数字 1，按所选模式严格匹配“你好中国”或“你好中國”。撤销、复制、粘贴仍由编辑器处理 |
 | Edge、Chrome | 用 `Check-Browser.html` 验证输入框、多行文本和富文本组合事件与结果。另行观察密码和只读框，勿用真实密码 |
 | Word x64 | 在空白文档选中一段文字，用“你好”替换。滚动、切换文档和移走光标时不遗留候选或误提交 |
 | 多屏、系统会话 | 在不同 DPI 屏幕间移动编辑器，检查候选锚点。开启登录启动后重新登录确认只有一个托盘，关闭后再登录确认未自动启动 |
@@ -116,7 +124,7 @@ MCP 通过本地标准输入输出通信，无需启动网络监听。每次调�
 
 ## 从源码构建
 
-使用 Windows 11 x64、Visual Studio 2022 的“使用 C++ 的桌面开发”及 Windows 11 SDK、CMake 3.21+、Rustup、Python 3.12+ 和 NSIS 3.10+（含简体中文语言包）。确保 `python`、`cmake`、`cargo` 在 PATH 中，`makensis.exe` 在 PATH 或 NSIS 默认安装目录。从仓库根目录执行以下命令。
+使用 Windows 11 x64、Visual Studio 2022 的“使用 C++ 的桌面开发”及 Windows 11 SDK、CMake 3.21+、Rustup、Python 3.12+ 和 NSIS 3.10+（含英文、简体中文和繁体中文语言包）。确保 `python`、`cmake`、`cargo` 在 PATH 中，`makensis.exe` 在 PATH 或 NSIS 默认安装目录。从仓库根目录执行以下命令。
 
 ```powershell
 rustup toolchain install 1.99.1-x86_64-pc-windows-msvc --profile minimal

@@ -79,6 +79,26 @@ Preferences::Preferences() {
         app.resize(app.size() - 4);
 }
 
+std::string Preferences::uiLanguage() {
+    if (!root.empty()) {
+        // The tray polls once per second. Only parse a new configuration.
+        auto path = root + L"studio\\applications.conf";
+        WIN32_FILE_ATTRIBUTE_DATA attrs{};
+        if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attrs)) {
+            if (CompareFileTime(&attrs.ftLastWriteTime, &uiStamp) != 0) {
+                uiCode = load(path)["ui_language"];
+                uiStamp = attrs.ftLastWriteTime;
+            }
+            if (uiCode == "zh-CN" || uiCode == "zh-TW" || uiCode == "en") return uiCode;
+        }
+    }
+    switch (GetUserDefaultUILanguage()) {
+    case 0x0404: case 0x0c04: case 0x1404: case 0x7c04: return "zh-TW";
+    case 0x0804: case 0x1004: case 0x0004: return "zh-CN";
+    default: return "en";
+    }
+}
+
 void Preferences::refresh(bool &chinese) {
     auto now = GetTickCount64();
     if (now < checkAt || root.empty())

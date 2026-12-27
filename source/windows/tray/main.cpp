@@ -21,6 +21,11 @@ NOTIFYICONDATAW icon{};
 bool registered{};
 ULONGLONG retryAt{};
 unsigned failures{};
+std::string uiLanguage;
+
+const wchar_t *tr(const wchar_t *cn, const wchar_t *tw, const wchar_t *en) {
+    return uiLanguage == "zh-CN" ? cn : uiLanguage == "zh-TW" ? tw : en;
+}
 
 std::wstring startupCommand() { return L"\"" + exe + L"\" --login"; }
 bool startupEnabled() {
@@ -66,7 +71,7 @@ void settings() {
     if (HANDLE p = launch(L"InkFlow-Settings.exe", L""))
         CloseHandle(p);
     else
-        MessageBoxW(nullptr, L"无法打开设置中心，请检查安装目录。", L"InkFlow", MB_ICONERROR);
+        MessageBoxW(nullptr, tr(L"无法打开设置中心，请检查安装目录。", L"無法開啟設定中心，請檢查安裝目錄。", L"Cannot open Settings. Check your InkFlow installation."), L"InkFlow", MB_ICONERROR);
 }
 
 void stop() {
@@ -94,12 +99,12 @@ void start() {
 
 const wchar_t *label(Mode value) {
     switch (value) {
-    case Chinese: return L"中文";
-    case English: return L"英文";
-    case PrivateChinese: return L"中文 · 无痕";
-    case PrivateEnglish: return L"英文 · 无痕";
-    case Offline: return L"输入服务未连接";
-    default: return L"待命";
+    case Chinese: return tr(L"中文", L"中文", L"Chinese");
+    case English: return tr(L"英文", L"英文", L"English");
+    case PrivateChinese: return tr(L"中文 · 无痕", L"中文 · 無痕", L"Chinese · Private");
+    case PrivateEnglish: return tr(L"英文 · 无痕", L"英文 · 無痕", L"English · Private");
+    case Offline: return tr(L"输入服务未连接", L"輸入服務未連線", L"Service offline");
+    default: return tr(L"待命", L"待命", L"Standby");
     }
 }
 
@@ -142,7 +147,9 @@ HICON glyph(Mode value) {
 }
 
 void update(Mode next) {
-    if (registered && mode == next) return;
+    static std::string shownLanguage;
+    if (registered && mode == next && shownLanguage == uiLanguage) return;
+    shownLanguage = uiLanguage;
     mode = next;
     auto previous = icon.hIcon;
     icon.hIcon = glyph(mode);
@@ -159,7 +166,7 @@ void notify(const wchar_t *text) {
         return;
     UINT dpi = foreground ? GetDpiForWindow(foreground) : 96;
     auto px = [dpi](int i) { return MulDiv(i, dpi ? dpi : 96, 96); };
-    int w = px(196), h = px(46);
+    int w = px(uiLanguage == "en" ? 260 : 196), h = px(46);
     SetWindowTextW(badge, text);
     auto face = CreateFontW(-px(17),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,
                             ANTIALIASED_QUALITY,0,L"Microsoft YaHei UI");
@@ -174,17 +181,18 @@ void notify(const wchar_t *text) {
 }
 
 void menu() {
+    uiLanguage = Preferences().uiLanguage();
     enum { Open = 1, Theme, Login, Restart, Quit };
     HMENU m = CreatePopupMenu();
     auto caption = std::wstring(L"InkFlow    ") + label(mode);
     AppendMenuW(m, MF_GRAYED, 0, caption.c_str());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, 0, Open, L"设置中心");
-    AppendMenuW(m, 0, Theme, L"切换下一个主题");
-    AppendMenuW(m, startupEnabled() ? MF_CHECKED : 0, Login, L"登录时自动启动");
-    AppendMenuW(m, 0, Restart, L"重启输入服务");
+    AppendMenuW(m, 0, Open, tr(L"设置中心", L"設定中心", L"Settings"));
+    AppendMenuW(m, 0, Theme, tr(L"切换下一个主题", L"切換至下一個主題", L"Next theme"));
+    AppendMenuW(m, startupEnabled() ? MF_CHECKED : 0, Login, tr(L"登录时自动启动", L"登入時自動啟動", L"Start at sign-in"));
+    AppendMenuW(m, 0, Restart, tr(L"重启输入服务", L"重新啟動輸入服務", L"Restart input service"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(m, 0, Quit, L"退出 InkFlow");
+    AppendMenuW(m, 0, Quit, tr(L"退出 InkFlow", L"結束 InkFlow", L"Quit InkFlow"));
     SetMenuDefaultItem(m, Open, FALSE);
     POINT p{};
     GetCursorPos(&p);
@@ -195,15 +203,15 @@ void menu() {
     DestroyMenu(m);
     switch (choice) {
     case Open: settings(); break;
-    case Theme: Preferences().cycle(); notify(L"已切换全局主题"); break;
+    case Theme: Preferences().cycle(); notify(tr(L"已切换全局主题", L"已切換全域主題", L"Global theme changed")); break;
     case Login:
         if (startup(!startupEnabled()))
-            notify(startupEnabled() ? L"已开启登录启动" : L"已关闭登录启动");
-        else notify(L"无法修改登录启动");
+            notify(startupEnabled() ? tr(L"已开启登录启动", L"已啟用登入時啟動", L"Start at sign-in enabled") : tr(L"已关闭登录启动", L"已停用登入時啟動", L"Start at sign-in disabled"));
+        else notify(tr(L"无法修改登录启动", L"無法變更登入時啟動", L"Cannot change startup"));
         break;
     case Restart:
         stop(); failures = 0; start(); update(host ? Idle : Offline);
-        notify(host ? L"正在重启输入服务" : L"重启失败");
+        notify(host ? tr(L"正在重启输入服务", L"正在重新啟動輸入服務", L"Restarting input service") : tr(L"重启失败", L"重新啟動失敗", L"Restart failed"));
         break;
     case Quit: PostMessageW(window, WM_CLOSE, 0, 0); break;
     }
@@ -256,7 +264,9 @@ LRESULT CALLBACK events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 ownerThread = 0;
                 if (host) update(Idle);
             }
-            if (!registered) update(mode);
+            static Preferences preferences;
+            uiLanguage = preferences.uiLanguage();
+            update(mode);
         }
         return 0;
     case WM_CTLCOLORSTATIC:
@@ -304,6 +314,7 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR args, int) {
     if (!wcscmp(args, L"--quit")) return quit();
     if (!wcscmp(args, L"--startup-off")) return startup(false) ? 0 : 1;
     if (!wcscmp(args, L"--startup-on")) return startup(true) ? 0 : 1;
+    uiLanguage = Preferences().uiLanguage();
     bool login = !wcscmp(args, L"--login");
     HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\InkFlow.Tray.4");
     if (!mutex) return 1;
@@ -332,7 +343,7 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR args, int) {
                  GetExitCodeProcess(init, &code) && !code;
     if (init) CloseHandle(init);
     if (!ready) {
-        if (!login) MessageBoxW(nullptr, L"请检查安装文件和用户配置目录。", L"InkFlow", MB_ICONERROR);
+        if (!login) MessageBoxW(nullptr, tr(L"请检查安装文件和用户配置目录。", L"請檢查安裝檔案和使用者設定目錄。", L"Check the installation and user settings folder."), L"InkFlow", MB_ICONERROR);
         return 1;
     }
     start();
@@ -342,7 +353,7 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR args, int) {
     icon.uFlags = NIF_ICON|NIF_TIP|NIF_MESSAGE;
     icon.uCallbackMessage = iconMsg;
     update(host ? Idle : Offline);
-    if (!login) notify(host ? L"InkFlow 已启动" : label(Offline));
+    if (!login) notify(host ? tr(L"InkFlow 已启动", L"InkFlow 已啟動", L"InkFlow started") : label(Offline));
     SetTimer(window, refresh, 1000, nullptr);
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

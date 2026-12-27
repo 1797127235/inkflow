@@ -269,11 +269,13 @@ impl Store {
             .output()?;
         ensure!(
             result.status.success(),
-            "Rune 校验失败 {}",
-            String::from_utf8_lossy(&result.stderr)
-                .chars()
-                .take(380)
-                .collect::<String>()
+            locale::message(
+                "Rune 校验失败 {}",
+                &[&String::from_utf8_lossy(&result.stderr)
+                    .chars()
+                    .take(380)
+                    .collect::<String>()]
+            )
         );
         Ok(())
     }

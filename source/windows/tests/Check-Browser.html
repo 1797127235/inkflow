@@ -16,6 +16,8 @@ input,textarea,[contenteditable]{display:block;width:100%;padding:10px 14px;back
 <section data-result="你好"><h2>单行输入框 · 输入 nihao，按空格</h2>
 <input aria-label="单行输入框" autocomplete="off"><output>等待输入</output></section>
 <section data-result="中国"><h2>多行输入框 · 输入 zhongguo，按数字 1</h2>
+<label>预期输出 / Expected output
+<select><option value="中国">简体 · 中国</option><option value="中國">繁體 · 中國</option></select></label>
 <textarea aria-label="多行输入框" rows="3" autocomplete="off"></textarea><output>等待输入</output></section>
 <section data-result="你好"><h2>富文本 · 输入 nihao，滚动页面后点击“你好”</h2>
 <div contenteditable="true" role="textbox" aria-label="富文本"></div><output>等待输入</output></section>
@@ -28,9 +30,10 @@ input,textarea,[contenteditable]{display:block;width:100%;padding:10px 14px;back
 for (const row of document.querySelectorAll('section')) {
     const field = row.querySelector('input,textarea,[contenteditable]')
     const result = row.querySelector('output')
-    const expected = row.dataset.result
+    const script = row.querySelector('select')
     let starts = 0, ends = 0
     function check() {
+        const expected = script ? script.value : row.dataset.result
         if (expected) {
             const text = field.isContentEditable ? field.textContent : field.value
             const ok = starts > 0 && starts === ends && text === expected
@@ -40,6 +43,7 @@ for (const row of document.querySelectorAll('section')) {
             result.textContent = starts || ends ? '检测到组合事件，请检查' : '未检测到组合事件，请手动确认候选窗未出现'
         }
     }
+    if (script) script.addEventListener('change', check)
     field.addEventListener('compositionstart', () => { starts++; check() })
     field.addEventListener('compositionend', () => { ends++; check() })
     field.addEventListener('input', check)

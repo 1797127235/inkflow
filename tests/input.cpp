@@ -48,6 +48,31 @@ int main(int argc, char **argv) {
     const auto settings = fs::path(argv[2]) / "input.conf";
     fs::create_directories(settings.parent_path());
     {
+        std::ofstream(settings) << "output_script=traditional\n";
+        Replay r(argv[1], argv[2], argv[3]);
+        r.type("shurufa");
+        r.first("輸入法");
+        r.commit(INK_PICK, "輸入法");
+        r.type("wozaixuexiAI");
+        r.first("我在學習 AI");
+        r.commit('1', "我在學習 AI");
+        r.type("inkflow");
+        r.commit(' ', "InkFlow");
+        r.key(INK_UNICODE);
+        r.type("+6c49");
+        r.commit(' ', "汉");
+        r.type("zhongguo");
+        r.first("中國");
+        r.key(INK_NEXT);
+        r.key(INK_PREV);
+        r.first("中國");
+        std::ofstream(settings) << "output_script=simplified\n";
+        r.commit(' ', "中國");
+        r.type("zhongguo");
+        r.commit(' ', "中国");
+        fs::remove(settings);
+    }
+    {
         Replay r(argv[1], argv[2], argv[3]);
         auto &f = r.frame;
         for (auto [code, text] : {std::pair{"srf", "输入法"}, {"shuruf","输入法"},

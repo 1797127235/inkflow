@@ -171,6 +171,9 @@ class Engine final : public InputMethodEngineV3 {
     Shortcuts shortcuts;
     string base = basePath();
     Applications applications{base};
+    const char *tr(const char *cn, const char *tw, const char *en) const {
+        return applications.tr(cn, tw, en);
+    }
     bool privateMode = false;
     std::unique_ptr<InkRuntime, decltype(&ink_runtime_free)> runtime{
         ink_runtime_new((base + "/resources").c_str(), base.c_str(), (base + "-user").c_str()),
@@ -862,7 +865,7 @@ class Engine final : public InputMethodEngineV3 {
     bool reopen(InputContext *ic, State *s) {
         if (!matchesCommit(ic, s)) {
             s->recall = {};
-            inst->showCustomInputMethodInformation(ic, "当前无法重选");
+            inst->showCustomInputMethodInformation(ic, tr("当前无法重选", "目前無法重選", "Cannot reselect here"));
             return true;
         }
         // Rebuild through the same native decoder. Publish only the final page.
@@ -973,7 +976,7 @@ class Engine final : public InputMethodEngineV3 {
             ++health.errors;
         if (rc == 5) {
             if (key == INK_REPLACE)
-                inst->showCustomInputMethodInformation(ic, "请选择完整候选");
+                inst->showCustomInputMethodInformation(ic, tr("请选择完整候选", "請選擇完整候選", "Select a complete candidate"));
             return true;
         }
         if (rc != 0) {
@@ -1102,7 +1105,7 @@ class Engine final : public InputMethodEngineV3 {
         ink_clear(next->core);
         if (!privateMode && !applications.remember(next->choice, english))
             FCITX_WARN() << "InkFlow cannot persist language choice";
-        inst->showCustomInputMethodInformation(ic, english ? "InkFlow · EN" : "InkFlow · 中");
+        inst->showCustomInputMethodInformation(ic, english ? "InkFlow · EN" : tr("InkFlow · 中", "InkFlow · 中", "InkFlow · ZH"));
         logTest(english ? "English passthrough" : "Chinese");
     }
     bool manage(InputContext *ic, uint32_t action, uint32_t row) {
@@ -1123,7 +1126,7 @@ class Engine final : public InputMethodEngineV3 {
         // ranking cost on normal keystrokes, and no emoji learning as Hanzi.
         auto *provider = inst->addonManager().addon("emoji", true);
         if (!provider) {
-            inst->showCustomInputMethodInformation(ic, "请安装或启用 Fcitx5 Emoji 模块");
+            inst->showCustomInputMethodInformation(ic, tr("请安装或启用 Fcitx5 Emoji 模块", "請安裝或啟用 Fcitx5 Emoji 模組", "Install or enable the Fcitx5 Emoji module"));
             return true;
         }
         std::vector<string> matches;
@@ -1139,7 +1142,7 @@ class Engine final : public InputMethodEngineV3 {
                 break;
         }
         if (matches.empty()) {
-            inst->showCustomInputMethodInformation(ic, "没有匹配的表情");
+            inst->showCustomInputMethodInformation(ic, tr("没有匹配的表情", "沒有符合的表情", "No matching emoji"));
             return true;
         }
         s->emoji = std::make_unique<State::SavedPage>(
@@ -1236,8 +1239,8 @@ class Engine final : public InputMethodEngineV3 {
             cancel(ic);
             ink_private(s->core, privateMode);
             ic->updateUserInterface(UserInterfaceComponent::StatusArea);
-            inst->showCustomInputMethodInformation(ic, privateMode ? "InkFlow · 无痕已开启"
-                                                                   : "InkFlow · 无痕已关闭");
+            inst->showCustomInputMethodInformation(ic, privateMode ? tr("InkFlow · 无痕已开启", "InkFlow · 已開啟無痕模式", "InkFlow · Private mode on")
+                                                                   : tr("InkFlow · 无痕已关闭", "InkFlow · 已關閉無痕模式", "InkFlow · Private mode off"));
             return true;
         }
         if (s->english)
@@ -1253,7 +1256,7 @@ class Engine final : public InputMethodEngineV3 {
         }
         if (op == "punct") {
             if (dispatch(ic, INK_PUNCT) && !composing)
-                inst->showCustomInputMethodInformation(ic, s->chinese ? "中文标点" : "英文标点");
+                inst->showCustomInputMethodInformation(ic, s->chinese ? tr("中文标点", "中文標點", "Chinese punctuation") : tr("英文标点", "英文標點", "English punctuation"));
             return true;
         }
         if (op == "width" || op == "traditional") {
@@ -1321,7 +1324,7 @@ class Engine final : public InputMethodEngineV3 {
                         s->confirmView = s->view;
                         s->confirmUntil = currentTime + 2500000;
                         auto &panel = ic->inputPanel();
-                        panel.setAuxUp(Text("再次按删除快捷键移除该词"));
+                        panel.setAuxUp(Text(tr("再次按删除快捷键移除该词", "再按一次刪除快捷鍵以移除此詞", "Press the remove shortcut again to confirm")));
                         ic->updateUserInterface(UserInterfaceComponent::InputPanel);
                         return true;
                     }
@@ -1638,12 +1641,12 @@ class Engine final : public InputMethodEngineV3 {
     string subModeLabelImpl(const InputMethodEntry &, InputContext &ic) override {
         if (secret(&ic))
             return "IF";
-        return state(&ic)->english ? "EN" : (privateMode ? "隐" : "中");
+        return state(&ic)->english ? "EN" : (privateMode ? tr("隐", "隱", "P") : tr("中", "中", "ZH"));
     }
     string subMode(const InputMethodEntry &, InputContext &ic) override {
         if (secret(&ic))
             return {};
-        return string(state(&ic)->english ? "英文" : "中文") + (privateMode ? " · 无痕" : "");
+        return string(state(&ic)->english ? tr("英文", "英文", "English") : tr("中文", "中文", "Chinese")) + (privateMode ? tr(" · 无痕", " · 無痕", " · Private") : "");
     }
     void invokeActionImpl(const InputMethodEntry &entry, InvokeActionEvent &e) override {
         auto *ic = e.inputContext();

@@ -78,6 +78,12 @@ def run(directory):
                 assert smoke.wait(timeout=20) == 0
             call("undo_last")
             assert call("config_export")["settings"]["count"] == 5
+            call("config_apply", deny=True, settings={"ui_language": "en"})
+            assert call("config_apply", settings={"output_script": "traditional"})["applied"]
+            with start("Smoke", "--traditional") as smoke:
+                assert smoke.wait(timeout=20) == 0
+            call("undo_last")
+            assert call("config_export")["settings"]["output_script"] == "simplified"
             assert len(call("theme_list")["themes"]) == 17
             assert "sdk.tsx" in call("theme_sdk")
             theme = call("theme_read", theme_id="glass")

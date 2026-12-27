@@ -11,7 +11,7 @@ pub fn hint(t: &str) -> El {
     label(t, 0xaaaaaa)
 }
 pub fn section(t: &str) -> El {
-    row().w_full().h(46.).center_y().child(hint(t))
+    row().w_full().h(46.).center_y().child(hint(tr(t)))
 }
 pub fn bar() -> El {
     row().gap(9.).center_y()
@@ -43,12 +43,16 @@ pub fn line_h(title: &str, widget: El, height: f32) -> El {
         .child(el().w_full().h(1.).fill(c(0x222222)))
 }
 pub fn line(title: &str, widget: El) -> El {
-    line_h(title, widget, 69.)
+    line_h(tr(title), widget, 69.)
 }
 pub fn compact(title: &str, widget: El) -> El {
+    data_row(tr(title), widget)
+}
+pub fn data_row(title: &str, widget: El) -> El {
     line_h(title, widget, 50.)
 }
 pub fn nav(title: &'static str, icon: &str, i: usize, sel: bool) -> El {
+    let title = tr(title);
     let color = if sel { 0xffffff } else { 0xaaaaaa };
     row()
         .key(format!("nav{i}"))
@@ -70,6 +74,7 @@ pub fn nav(title: &'static str, icon: &str, i: usize, sel: bool) -> El {
 }
 #[cfg(not(windows))]
 pub fn win_button(id: &'static str, title: &str, action: fn(&mut Tx)) -> El {
+    let title = tr(title);
     el().key(id)
         .role("button")
         .label(title.to_owned())
@@ -89,6 +94,7 @@ pub fn primary(title: &str, cb: impl Fn(&mut State, &mut Tx) + 'static) -> El {
     button(title, true, cb)
 }
 fn button(title: &str, primary: bool, cb: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    let title = tr(title);
     row()
         .role("button")
         .label(title.to_owned())
@@ -116,7 +122,7 @@ pub fn toggle(key: &str, enabled: bool, on: bool, act: impl Fn(&mut State) + 'st
     };
     let track = el()
         .key(key.to_owned())
-        .label(name.to_owned())
+        .label(tr(name).to_owned())
         .role("switch")
         .checked(on)
         .focusable(enabled)
@@ -139,7 +145,7 @@ pub fn toggle(key: &str, enabled: bool, on: bool, act: impl Fn(&mut State) + 'st
 pub fn pairs(values: &[(&str, &str)]) -> Items {
     values
         .iter()
-        .map(|(x, y)| (x.to_string(), y.to_string()))
+        .map(|(x, y)| (x.to_string(), tr(y).to_string()))
         .collect()
 }
 pub fn dropdown(key: &str, selected: &str, items: Items) -> El {
@@ -187,7 +193,7 @@ pub fn menu_view(menu: &Menu, h: f32) -> El {
     let mut list = col()
         .key("menu")
         .role("listbox")
-        .w(192.)
+        .w(226.)
         .h(height)
         .padding(6.)
         .radius(10.)
@@ -241,6 +247,7 @@ pub fn field(
     multi: bool,
     get: fn(&mut State) -> &mut TextEdit,
 ) -> El {
+    let placeholder = tr(placeholder);
     let input = text_input(edit, TextStyle::new(15., 400.).lh(23.))
         .key(key)
         .w_full()
@@ -248,7 +255,7 @@ pub fn field(
         .shrink()
         .color(c(0xededed))
         .label(if multi && key == "vocab" {
-            "简拼与英文写法".to_owned()
+            tr("简拼与英文写法").to_owned()
         } else {
             placeholder.to_owned()
         })

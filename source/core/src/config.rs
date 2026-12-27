@@ -44,6 +44,7 @@ type Result<T> = std::result::Result<T, i32>;
 pub struct Options {
     pub packs: Vec<Rc<Vec<(String, String)>>>,
     pub scheme: String,
+    pub traditional: bool,
     pub count: u32,
     pub chinese: bool,
     pub fuzzy: bool,
@@ -79,6 +80,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             scheme: "quanpin".into(),
+            traditional: false,
             packs: Vec::new(),
             count: 5,
             chinese: true,
@@ -153,6 +155,7 @@ impl Options {
                     "count" if matches!(v, "3" | "4" | "5" | "6" | "7" | "8" | "9") => {
                         o.count = v.parse().unwrap_or(5)
                     }
+                    "output_script" => o.traditional = v == "traditional",
                     "chinese" => o.chinese = yes,
                     "fuzzy" => o.fuzzy = yes,
                     "nasal" => o.nasal = yes,
@@ -200,6 +203,7 @@ impl Options {
     pub fn native(&self, paths: &RuntimePaths) -> SessionOptions {
         let mut opts = SessionOptions::new(paths.clone());
         opts.enabled_schemes = SCHEMES;
+        opts.chaizi_traditional_output = self.traditional;
         if self.scheme != "quanpin" {
             opts.scheme = SchemeType::Shuangpin;
             opts.shuangpin_profile = match self.scheme.as_str() {
@@ -526,8 +530,12 @@ impl Runtime {
         next
     }
     pub fn prepare(&self, personal_allowed: bool) {
+        let options = self.options();
+        if options.traditional {
+            crate::script::prepare();
+        }
         if personal_allowed
-            && self.options().personal
+            && options.personal
             && let Some(dir) = &self.personal
         {
             self.learned.start(&self.resources, dir);

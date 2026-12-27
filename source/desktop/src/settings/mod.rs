@@ -1,5 +1,6 @@
 //! Native Rune preferences. The window owns view state only; Store owns persisted data.
 use anyhow::{Context, Result, ensure};
+use inkflow_desktop::locale::{self, message, tr};
 use inkflow_desktop::{
     DEFAULT, REG, SCOPES, Store, dump, health, lexicon, put, read, themes, timestamp,
 };
@@ -174,12 +175,13 @@ impl State {
     }
     fn refresh(&mut self) {
         self.p = self.db.prefs();
+        locale::select(self.p["settings"]["ui_language"].as_str().unwrap_or("auto"));
         self.perm = self.db.permissions();
         self.has_undo = !self.db.history().is_empty();
         self.installed = self.db.installed();
         if self.page == 3 {
             self.active = self.db.current();
-            self.styles = self.db.theme_list();
+            self.styles = self.theme_choices();
             let m = self
                 .db
                 .files(&self.active)
@@ -212,15 +214,24 @@ impl State {
                 .map(|(name, lang)| {
                     (
                         name.into(),
-                        if lang == "zh" { "中文" } else { "英文" }.into(),
+                        tr(if lang == "zh" { "中文" } else { "英文" }).into(),
                     )
                 })
                 .collect();
         }
     }
+    fn theme_choices(&self) -> Items {
+        let mut choices = self.db.theme_list();
+        for (id, label) in &mut choices {
+            if themes::STOCK.contains(&id.as_str()) || id == "moonrise" {
+                *label = tr(label).to_owned();
+            }
+        }
+        choices
+    }
     fn note(&mut self, msg: impl ToString) {
         self.notice_id += 1;
-        self.note = msg.to_string().chars().take(145).collect();
+        self.note = tr(&msg.to_string()).chars().take(145).collect();
         let id = self.notice_id;
         if let Some(h) = self.handle.clone() {
             std::thread::spawn(move || {
@@ -479,7 +490,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         }));
     }
     title = title.child(
-        text(PAGES[s.page])
+        text(tr(PAGES[s.page]))
             .font(TextStyle::new(23., 600.).lh(35.))
             .color(c(0xf4f4f2))
             .grow(1.),
@@ -495,7 +506,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .radius(7.)
                 .hover(c(0x202020))
                 .child(glyph("reset", 15., c(0xaaaaaa)))
-                .child(label("恢复默认", 0xaaaaaa))
+                .child(label(tr("恢复默认"), 0xaaaaaa))
                 .cursor(Cursor::Pointer)
                 .role("button")
                 .focusable(true)
@@ -629,9 +640,9 @@ pub fn run() -> Result<()> {
         let root = home.clone();
         h.update(|s, tx| {
             #[cfg(windows)]
-            tx.set_font_families("Microsoft YaHei UI, Microsoft YaHei, Segoe UI", "Consolas");
+            tx.set_font_families("Microsoft YaHei UI, Microsoft JhengHei UI, Noto Sans CJK SC, Noto Sans CJK TC, Segoe UI", "Consolas");
             #[cfg(not(windows))]
-            tx.set_font_families("Noto Sans CJK SC, Inter", "monospace");
+            tx.set_font_families("Noto Sans CJK SC, Noto Sans CJK TC, Inter", "monospace");
             s.refresh();
         });
         std::thread::spawn(move || {

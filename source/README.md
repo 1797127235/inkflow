@@ -16,6 +16,21 @@
 
 以下文件表使用 Linux 的路径。Windows 用户数据与命令见 [Windows 指南](windows/README.md#设置中心与输入偏好)。Linux 的编译步骤见[源码构建](linux/README.md#从源码重新构建)和[缓存管理](linux/README.md#构建缓存与隔离测试)。
 
+## 界面语言与中文输出
+
+在设置中心第一项「输入习惯 / 輸入習慣 / Input」中可分别设置以下两项。Linux 和 Windows 使用同一份设置。
+
+- **界面语言 / 介面語言 / Interface language** 可选跟随系统、简体中文、繁體中文或 English。默认跟随系统，繁体中文地区使用繁体，其余中文地区使用简体，其他语言回退到英文。它只控制界面，不改变中英文输入模式。此项仅允许本地修改。
+- **中文输出 / 中文輸出 / Chinese output** 默认简体。选择繁体后从下一次拼音输入生效。例如输入 `zhongguo`，首选和上屏均为「中國」。英文输入方式不变，Unicode 指定码位、网址、符号和计算工具保留原样。Linux 下 Fcitx5 的简繁转换是另一层全局过滤器，使用内置转换时建议关闭该过滤器。
+
+Choose **Input → Interface language** to change the UI. **Chinese output → Traditional** converts Pinyin candidates and committed text without changing English mode. This setting does not add a new keyboard layout.
+
+在「輸入習慣」選擇「介面語言」與「中文輸出」。繁體輸出沿用現有拼音方案，切換後從下一次輸入生效。
+
+`ui_language`（`auto`、`zh-CN`、`zh-TW`、`en`）和 `output_script`（`simplified`、`traditional`）由共用 Store 校验。设置中心的 [文案表](desktop/src/locale.json) 以简体原文为键，值依次为繁体与英文。用户创建的场景、词库和主题名称保持原样。
+
+共享输入核心在展示和提交时用 `zhhz` 内嵌的 OpenCC S2T 词典离线转换，保留引擎内部的原始词条、学习键、拼音和选词下标。标准繁体转换不做港台地区词汇改写，简繁多义词仍可能出现歧义。两端打包时一并收录 Apache-2.0 许可和数据来源。
+
 ## 配置与 MCP
 
 Rune 设置中心和 MCP 共用 `Store`。Linux 默认配置在 `${XDG_DATA_HOME:-$HOME/.local/share}/inkflow-studio/`。配置层将运行文件写入安装目录 `inkflow/` 和设置目录 `inkflow-studio/`。

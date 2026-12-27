@@ -5,7 +5,7 @@ source ./source/linux/cache.sh
 if [[ -f source/rune/Cargo.toml ]]; then
     (
         inkflow_lock_cache
-        cargo +1.99.1 test --manifest-path source/Cargo.toml -p inkflow-desktop -p inkflow-panel --profile prototype --locked --lib
+        cargo +1.99.1 test --manifest-path source/Cargo.toml -p inkflow-core -p inkflow-desktop -p inkflow-panel --profile prototype --locked --lib
     )
 fi
 tmp=$(mktemp -d)

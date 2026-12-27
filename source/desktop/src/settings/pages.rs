@@ -1,7 +1,7 @@
 use super::*;
 pub(super) const PANEL: [(&str, &str); 2] = [("auto", "跟随全局"), ("native", "系统候选")];
 pub(super) fn key_name(raw: &str) -> String {
-    match raw {
+    tr(match raw {
         "Shift_L,Shift_R" => "左右 Shift",
         "Shift_L" => "左 Shift",
         "Shift_R" => "右 Shift",
@@ -11,7 +11,7 @@ pub(super) fn key_name(raw: &str) -> String {
         _ => {
             return raw
                 .replace("Control", "Ctrl")
-                .replace("space", "空格")
+                .replace("space", tr("空格"))
                 .replace("minus", "−")
                 .replace("equal", "=")
                 .replace("bracketleft", "[")
@@ -21,7 +21,7 @@ pub(super) fn key_name(raw: &str) -> String {
                 .replace(',', " / ")
                 .replace('+', " + ");
         }
-    }
+    })
     .to_owned()
 }
 fn step(n: i64, min: i64, max: i64, f: fn(&mut State, i64)) -> El {
@@ -84,7 +84,7 @@ impl State {
                 ]),
             )
         } else if let "learn_after" | "english_rows" = k {
-            let suffix = if k == "learn_after" { "次" } else { "个" };
+            let suffix = tr(if k == "learn_after" { "次" } else { "个" });
             dropdown(
                 k,
                 &self.p["settings"][k].to_string(),
@@ -130,8 +130,29 @@ impl State {
                         choices.push((v.to_owned(), key_name(v)));
                     }
                 }
-                choices.push(("record".into(), "录制组合键…".into()));
+                choices.push(("record".into(), tr("录制组合键…").into()));
                 body.child(line(
+                    "界面语言",
+                    dropdown(
+                        "ui_language",
+                        a["ui_language"].as_str().unwrap(),
+                        vec![
+                            ("auto".into(), tr("跟随系统").into()),
+                            ("zh-CN".into(), "简体中文 · zh-CN".into()),
+                            ("zh-TW".into(), "繁體中文 · zh-TW".into()),
+                            ("en".into(), "English".into()),
+                        ],
+                    ),
+                ))
+                .child(line(
+                    "中文输出",
+                    dropdown(
+                        "output_script",
+                        a["output_script"].as_str().unwrap(),
+                        pairs(&[("simplified", "简体"), ("traditional", "繁体")]),
+                    ),
+                ))
+                .child(line(
                     "拼音方案",
                     dropdown(
                         "scheme",
@@ -152,7 +173,7 @@ impl State {
                     bar()
                         .gap(19.)
                         .child(
-                            hint("管理应用  ›")
+                            hint(tr("管理应用  ›"))
                                 .cursor(Cursor::Pointer)
                                 .role("button")
                                 .focusable(true)
@@ -213,7 +234,7 @@ impl State {
             3 => {
                 let mut styles: Items = STYLE
                     .into_iter()
-                    .map(|(k, v)| (format!("@{k}"), v.into()))
+                    .map(|(k, v)| (format!("@{k}"), tr(v).into()))
                     .collect();
                 styles.extend(
                     self.styles
@@ -437,7 +458,7 @@ impl State {
                     "切换中英文",
                     hint(&key_name(keys["switch"].as_str().unwrap())),
                 ))
-                .child(line("选择候选", hint("空格 / 数字键")))
+                .child(line("选择候选", hint(tr("空格 / 数字键"))))
                 .child(line(
                     "展开候选",
                     hint(&key_name(keys["expand"].as_str().unwrap())),
@@ -455,16 +476,21 @@ impl State {
         for (key, name) in [("host", "输入服务"), ("ready", "Rune 候选窗")] {
             body = body.child(line(
                 name,
-                hint(if self.health[key] == true {
+                hint(tr(if self.health[key] == true {
                     "已连接"
                 } else {
                     "未连接"
-                }),
+                })),
             ));
         }
         body.child(line(
             "渲染偏好",
-            hint(self.health["renderer"].as_str().unwrap_or("auto")),
+            hint(match self.health["renderer"].as_str() {
+                Some("native") => tr("系统候选"),
+                Some("cpu") => "Rune CPU",
+                Some("gpu") => "Rune GPU",
+                _ => tr("自动"),
+            }),
         ))
     }
     #[cfg(not(windows))]
@@ -496,11 +522,11 @@ impl State {
         body = body
             .child(compact(
                 "个人词库",
-                hint(if v["personal"] == true {
+                hint(tr(if v["personal"] == true {
                     "已加载"
                 } else {
                     "未加载"
-                }),
+                })),
             ))
             .child(compact(
                 "内存",
@@ -514,20 +540,31 @@ impl State {
             let n = v[k]["n"].as_u64().unwrap_or(0);
             let ms = |name: &str| v[k][name].as_f64().unwrap_or_default() / 1000.;
             let val = if n > 0 {
-                format!(
-                    "P50  {:.2}     P95  {:.2}     最大  {:.2} ms",
-                    ms("p50"),
-                    ms("p95"),
-                    ms("max")
+                message(
+                    "P50  {}     P95  {}     最大  {} ms",
+                    &[
+                        &format!("{:.2}", ms("p50")),
+                        &format!("{:.2}", ms("p95")),
+                        &format!("{:.2}", ms("max")),
+                    ],
                 )
             } else {
                 "—".into()
             };
-            body = body.child(line(&format!("{title}   ·   {n} 次"), hint(&val)));
+            body = body.child(line(
+                &message("{}   ·   {} 次", &[&tr(title), &n]),
+                hint(&val),
+            ));
         }
-        body.child(section(&format!(
+        body.child(section(&message(
             "合并 {}     回退 {}     渲染故障 {}     重启 {}     引擎告警 {}",
-            v["skipped"], v["fallback"], v["failures"], v["retries"], v["errors"]
+            &[
+                &v["skipped"],
+                &v["fallback"],
+                &v["failures"],
+                &v["retries"],
+                &v["errors"],
+            ],
         )))
     }
     fn filtered(&self) -> Vec<&V> {
@@ -572,7 +609,7 @@ impl State {
         let mut tools = bar()
             .w_full()
             .h(45.)
-            .child(hint(&format!("{} 条", filtered.len())))
+            .child(hint(&message("{} 条", &[&filtered.len()])))
             .child(spacer());
         if offset > 0 {
             tools = tools.child(btn("上一页", move |s, _| {
@@ -613,7 +650,7 @@ impl State {
                 .find(|(k, _)| v["kind"] == *k)
                 .map(|(_, x)| *x)
                 .unwrap_or("");
-            let mut tools = bar().child(hint(tag));
+            let mut tools = bar().child(hint(tr(tag)));
             if learned {
                 tools = tools.child(hint(&v["weight"].to_string()));
             }
@@ -626,7 +663,7 @@ impl State {
                     if learned { "隐藏" } else { "删除" },
                     move |s, _| s.word(old.clone(), true),
                 ));
-            body = body.child(compact(
+            body = body.child(data_row(
                 &format!(
                     "{}    {}",
                     v["value"].as_str().unwrap_or(""),

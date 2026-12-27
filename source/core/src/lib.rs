@@ -2,4 +2,5 @@
 mod bridge;
 pub mod config;
 mod ranking;
+mod script;
 pub mod session;

@@ -99,6 +99,8 @@ def notices(dest, target="x86_64-unknown-linux-gnu", windows=False):
             ):
                 folder.mkdir(exist_ok=True)
                 shutil.copy2(item, folder / item.name)
+        if name == "zhhz":
+            shutil.copy2(source / "data/UPSTREAM", folder / "OpenCC-UPSTREAM.txt")
         if name == "msime-engine":
             shutil.copytree(source / "licenses", folder / "licenses")
             shutil.copy2(source / "README.md", folder)

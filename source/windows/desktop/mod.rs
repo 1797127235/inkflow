@@ -159,11 +159,13 @@ impl Store {
         let output = child.wait_with_output()?;
         ensure!(
             output.status.success(),
-            "Rune 校验失败 {}",
-            String::from_utf8_lossy(&output.stderr)
-                .chars()
-                .take(380)
-                .collect::<String>()
+            locale::message(
+                "Rune 校验失败 {}",
+                &[&String::from_utf8_lossy(&output.stderr)
+                    .chars()
+                    .take(380)
+                    .collect::<String>()]
+            )
         );
         Ok(())
     }

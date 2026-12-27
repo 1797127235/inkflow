@@ -74,6 +74,28 @@ pub struct Page {
     pub tool: u32,
     pub token: u64,
 }
+impl Page {
+    // Literal tools must preserve a requested code point, URL or exact symbol.
+    fn converts_script(&self) -> bool {
+        !self.url && !matches!(self.tool, UNICODE | SYMBOL | EXPRESSION)
+    }
+
+    fn render_traditional(&mut self) {
+        for word in &mut self.words {
+            crate::script::convert(word);
+        }
+        if self.display.is_ascii() {
+            return;
+        }
+        // Byte widths can change even when the number of characters stays the same.
+        let caret = self.display[..self.caret].chars().count();
+        let end = self.display[..self.focus_end].chars().count();
+        crate::script::convert(&mut self.display);
+        self.caret = byte_at(&self.display, caret);
+        self.focus_end = byte_at(&self.display, end);
+    }
+}
+
 // Promote existing rows without changing the native index used by selection.
 // No extra decoder, synthetic candidates or duplicated dictionary lookups.
 fn preferred(s: &Snapshot, opt: &Options) -> usize {
@@ -1257,6 +1279,9 @@ impl Session {
         }
         let len = p.words.len() as u32;
 
+        // The previous page owns the selected row. Preserve its script even if
+        // dispatch closes the tool or starts a new composition.
+        let convert = a.opt.traditional && p.converts_script();
         let mut result = KeyResult::handled();
         if key == CARET {
             if token != p.token
@@ -1317,7 +1342,26 @@ impl Session {
                 self.history.clear();
             }
         }
+        if convert && let Some(text) = &mut result.commit {
+            if matches!(key, FIRST | LAST) {
+                // Convert the whole phrase before taking its first or last character.
+                let edge = if key == FIRST {
+                    CandidateEdge::FirstHan
+                } else {
+                    CandidateEdge::LastHan
+                };
+                let shown = edge.character(&p.words[row as usize]);
+                if !shown.is_empty() {
+                    *text = shown.to_string();
+                }
+            } else {
+                crate::script::convert(text);
+            }
+        }
         a.render(p);
+        if a.opt.traditional && p.converts_script() {
+            p.render_traditional();
+        }
         let code = result
             .diagnostic_code()
             .map_or(if fallback { 0x10000 } else { 0 }, |v| u32::from(v.value()));

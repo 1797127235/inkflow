@@ -113,7 +113,7 @@ impl State {
             _ => None,
         };
         let options = rune::FileDialogOptions {
-            title: if name.is_some() { "导出" } else { "导入" }.into(),
+            title: tr(if name.is_some() { "导出" } else { "导入" }).into(),
             file_name: name.map(String::from),
             ..Default::default()
         };
@@ -123,7 +123,7 @@ impl State {
                     s.note(e)
                 }
             }
-            Err(e) => s.note(format!("文件选择失败 {e:?}")),
+            Err(e) => s.note(message("文件选择失败 {}", &[&format!("{e:?}")])),
             _ => {}
         };
         if name.is_some() {
@@ -208,7 +208,7 @@ impl State {
         let patch = match self.page {
             0 => {
                 let mut patch = json!({"shortcuts":{"switch":DEFAULT["shortcuts"]["switch"]}});
-                for k in ["scheme", "remember", "correct", "mixed"] {
+                for k in ["scheme", "remember", "correct", "mixed", "output_script"] {
                     patch["settings"][k] = DEFAULT["settings"][k].clone();
                 }
                 patch
@@ -277,7 +277,7 @@ impl State {
                     move |s, n| {
                         s.close();
                         s.load_words();
-                        s.note(format!("已匹配 {n} / {total} 条词频"));
+                        s.note(message("已匹配 {} / {} 条词频", &[&n, &total]));
                     },
                 );
             }
@@ -343,7 +343,7 @@ impl State {
                     |s, n| {
                         s.close();
                         s.load_words();
-                        s.note(format!("已处理 {n} 条"));
+                        s.note(message("已处理 {} 条", &[&n]));
                     },
                 );
             }
@@ -397,10 +397,12 @@ impl State {
                             &mut s.a
                         }));
                 }
-                content = content.child(hint(&format!(
+                content = content.child(hint(&message(
                     "{} 条词条    跳过 {} 条",
-                    self.pending["entries"].as_array().unwrap().len(),
-                    self.pending["skipped"]
+                    &[
+                        &self.pending["entries"].as_array().unwrap().len(),
+                        &self.pending["skipped"],
+                    ],
                 )));
                 if *update {
                     ("替换词库内容？", "更新")
@@ -442,7 +444,7 @@ impl State {
                 "恢复默认",
             ),
             Record(k) => {
-                content = content.child(hint("按下组合键或功能键")).child(
+                content = content.child(hint(tr("按下组合键或功能键"))).child(
                     text(key_name(self.pending.as_str().unwrap_or("")))
                         .font(TextStyle::new(21., 600.))
                         .color(Color::WHITE),
@@ -483,7 +485,7 @@ impl State {
             ResetWeight => ("恢复这个词的出厂权重？", "恢复"),
             RestoreWeights => {
                 let n = self.pending.as_array().map_or(0, Vec::len);
-                content = content.child(hint(&format!("合并 {n} 条，覆盖相同词的权重。")));
+                content = content.child(hint(&message("合并 {} 条，覆盖相同词的权重。", &[&n])));
                 ("备份当前词频并恢复？", "恢复")
             }
             #[cfg(not(windows))]
@@ -530,12 +532,11 @@ impl State {
             Batch { remove } => {
                 let rows = self.pending["rows"].as_array().unwrap();
                 let msg = if *remove {
-                    format!("删除筛选出的 {} 条，清理前自动备份。", rows.len())
+                    message("删除筛选出的 {} 条，清理前自动备份。", &[&rows.len()])
                 } else {
-                    format!(
+                    message(
                         "合并 {} 条，跳过 {} 条。",
-                        rows.len(),
-                        self.pending["skipped"]
+                        &[&rows.len(), &self.pending["skipped"]],
                     )
                 };
                 content = content.child(hint(&msg)).child(
@@ -558,7 +559,7 @@ impl State {
             Packs => {
                 for (name, file) in lexicon::PACKS {
                     let button = if self.p["packs"].get(name).is_some() {
-                        hint("已添加")
+                        hint(tr("已添加"))
                     } else {
                         btn("添加", move |s, _| {
                             if s.patch(json!({"packs":{(name):{"enabled":true,"source":file}}})) {
@@ -578,10 +579,10 @@ impl State {
                     .scroll(ScrollSpec::default());
                 for (k, name) in &self.styles {
                     let id = k.clone();
-                    list = list.child(compact(
+                    list = list.child(data_row(
                         name,
                         if *k == self.active {
-                            hint("当前")
+                            hint(tr("当前"))
                         } else {
                             btn("使用", move |s, _| s.activate(id.clone()))
                         },
@@ -620,7 +621,8 @@ impl State {
             .radius(15.)
             .border(1., c(0x383838))
             .child(
-                text(title.to_string())
+                text(tr(title).to_string())
+                    .wrap()
                     .font(TextStyle::new(18., 600.))
                     .color(Color::WHITE),
             )

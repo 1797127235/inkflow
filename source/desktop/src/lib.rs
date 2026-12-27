@@ -14,6 +14,7 @@ pub mod collections;
 #[cfg_attr(windows, path = "../../windows/desktop/health.rs")]
 pub mod health;
 pub mod lexicon;
+pub mod locale;
 pub mod themes;
 #[cfg(windows)]
 #[path = "../../windows/desktop/mod.rs"]
@@ -208,7 +209,10 @@ pub fn validate_keys(keys: &V) -> Result<()> {
                 // SAFETY: c is NUL-terminated and lives through the synchronous XKB call.
                 unsafe { xkb_keysym_from_name(c.as_ptr(), 0) }
             };
-            ensure!(sym != 0 && sym != 0xffffff, "无效按键 {key}");
+            ensure!(
+                sym != 0 && sym != 0xffffff,
+                locale::message("无效按键 {}", &[&key])
+            );
             if ["Shift_", "Control_", "Alt_", "Super_", "Meta_", "ISO_"]
                 .iter()
                 .any(|s| key.starts_with(s))
@@ -239,10 +243,13 @@ pub fn validate_keys(keys: &V) -> Result<()> {
                 );
             }
             if let Some(other) = seen.insert(chord.to_ascii_lowercase(), action) {
-                bail!(
-                    "{chord} 与「{}」冲突",
-                    REG["shortcuts"][other].as_str().unwrap_or(other)
-                )
+                bail!(locale::message(
+                    "{} 与「{}」冲突",
+                    &[
+                        &chord,
+                        &locale::tr(REG["shortcuts"][other].as_str().unwrap_or(other))
+                    ]
+                ))
             }
         }
     }
@@ -336,8 +343,12 @@ impl Store {
         );
         ensure!(
             scope == "enabled" || (SCOPES.contains(&scope) && p[scope] == true),
-            "未授权{}",
-            REG["permissions"][scope].as_str().unwrap_or("此操作")
+            locale::message(
+                "未授权{}",
+                &[&locale::tr(
+                    REG["permissions"][scope].as_str().unwrap_or("此操作")
+                )]
+            )
         );
         Ok(())
     }
@@ -486,6 +497,7 @@ impl Store {
         }
         if fields.get("applications").is_some() || fields.get("settings").is_some() || extended {
             let mut conf = collections::bindings(p);
+            conf += &format!("ui_language={}\n", encode(&s["ui_language"]));
             for (k, v) in s.as_object().unwrap() {
                 if REG["settings"][k]["application"] == true {
                     conf += &format!("{k}={}\n", encode(v));
@@ -567,7 +579,9 @@ impl Store {
             ensure!(!row.is_empty() && row.len() <= 10000, "无效配置数量");
             for (k, v) in row {
                 match group.as_str() {
-                    "settings" => ensure!(valid(k, v), "配置项或类型无效 {k}"),
+                    "settings" => {
+                        ensure!(valid(k, v), locale::message("配置项或类型无效 {}", &[&k]))
+                    }
                     "shortcuts" => ensure!(DEFAULT["shortcuts"].get(k).is_some(), "未知快捷键"),
                     "scenes" | "packs" | "phrases" => {
                         if v.is_null() {
@@ -677,6 +691,10 @@ impl Store {
         #[cfg(windows)]
         windows::omit_unsupported(&mut migrated);
         if let Some(settings) = migrated["settings"].as_object_mut() {
+            settings.entry("ui_language").or_insert(json!("auto"));
+            settings
+                .entry("output_script")
+                .or_insert(json!("simplified"));
             settings.entry("frequency_mode").or_insert(json!("promote"));
             #[cfg(not(windows))]
             settings.entry("reselect").or_insert(json!("0"));

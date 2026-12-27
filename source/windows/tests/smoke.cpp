@@ -127,7 +127,10 @@ static void checkTray() {
     CHECK(badge && GetFocus() == edit);
     wchar_t label[64]{};
     GetWindowTextW(badge, label, ARRAYSIZE(label));
-    CHECK(!wcscmp(label, L"中文 · 无痕"));
+    const auto language = Preferences().uiLanguage();
+    const auto expected = language == "zh-CN" ? L"中文 · 无痕" :
+                          language == "zh-TW" ? L"中文 · 無痕" : L"Chinese · Private";
+    CHECK(!wcscmp(label, expected));
     deadline = GetTickCount64() + 2500;
     while (IsWindowVisible(badge) && GetTickCount64() < deadline) pump();
     CHECK(!IsWindowVisible(badge) && GetForegroundWindow() == edit);
@@ -277,6 +280,16 @@ int main(int argc, char **argv) try {
     }
     if (argc == 2 && std::string(argv[1]) == "--benchmark") {
         benchmark();
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--traditional") {
+        Client client;
+        auto page = type(client, "zhongguo");
+        CHECK(!page.words.empty() && page.words.front() == L"中國");
+        CHECK(press(client, '1').commit == L"中國");
+        CHECK(type(client, "shurufa ").commit == L"輸入法");
+        CHECK(type(client, "inkflow ").commit == L"InkFlow");
+        std::cout << "Traditional candidates and commit OK\n";
         return 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--preferences") {

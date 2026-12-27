@@ -1,5 +1,19 @@
 {
   "settings": {
+    "ui_language": {
+      "title": "界面语言",
+      "type": "string",
+      "default": "auto",
+      "scope": "local",
+      "enum": ["auto", "zh-CN", "zh-TW", "en"]
+    },
+    "output_script": {
+      "title": "中文输出",
+      "type": "string",
+      "default": "simplified",
+      "scope": "settings",
+      "enum": ["simplified", "traditional"]
+    },
     "renderer": {
       "title": "渲染方式",
       "type": "string",
@@ -277,7 +291,7 @@
     "third": "选择第三候选",
     "private": "切换临时无痕模式",
     "punct": "切换中英文标点",
-    "traditional": "切换简繁体",
+    "traditional": "Fcitx 简繁转换",
     "width": "切换全半角",
     "prev": "上一页",
     "next": "下一页",

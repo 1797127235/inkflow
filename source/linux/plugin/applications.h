@@ -4,6 +4,7 @@
 #include <fcitx-utils/capabilityflags.h>
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -19,6 +20,22 @@ class Applications {
     Map rules, modes;
     std::filesystem::file_time_type changed{};
     bool loaded = false;
+    std::string uiLanguage;
+    static std::string systemLanguage() {
+        for (auto name : {"LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"}) {
+            const char *env = std::getenv(name);
+            if (!env || !*env) continue;
+            std::string code(env);
+            code = code.substr(0, code.find_first_of(".@:"));
+            for (auto &ch : code)
+                ch = ch == '_' ? '-' : char(std::tolower(static_cast<unsigned char>(ch)));
+            if (code != "zh" && !code.starts_with("zh-")) return "en";
+            if (code.starts_with("zh-hant") || code == "zh-tw" || code == "zh-hk" || code == "zh-mo")
+                return "zh-TW";
+            return "zh-CN";
+        }
+        return "en";
+    }
     static Map read(const Path &file) {
         std::ifstream input(file);
         Map result;
@@ -80,8 +97,14 @@ class Applications {
         changed = time;
         loaded = true;
         rules = read(dir / "applications.conf");
+        uiLanguage = value("ui_language");
+        if (uiLanguage.empty() || uiLanguage == "auto")
+            uiLanguage = systemLanguage();
         modes = read(dir / "modes.conf");
         ++generation;
+    }
+    const char *tr(const char *cn, const char *tw, const char *en) const {
+        return uiLanguage == "zh-CN" ? cn : uiLanguage == "zh-TW" ? tw : en;
     }
     std::string renderer() const {
         auto it = rules.find("renderer");

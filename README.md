@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">InkFlow</h1>
 <p align="center">
-  <strong>一款为 Linux 桌面设计的中文拼音输入法</strong><br>
+  <strong>InkFlow 0.14.0 · Linux 桌面中文拼音输入法</strong><br>
   全拼与双拼 · 中英文混输 · 离线组句 · 可定制的候选条
 </p>
 <p align="center">
@@ -28,9 +28,11 @@
 | `nihap` | 确认「你好」，末尾不会多出一个 `p` | 全拼邻键纠错 |
 | `mingtianjiudian` | 「明天九点」排在「明天酒店」前，两项都能选 | 时间短语优先 |
 | `wjtxqcs` | 我今天想去超市 | 内置简拼，可在词表里修改 |
-| `xihu` | 把学习阈值设为一次，选过「洗护」后，再打就能直接按空格选中 | 本地词频学习 |
+| `xihu` | 启用学习后，连续两次选择「洗护」，再次输入时可升至首选 | 本地词频学习，默认阈值 2 次 |
 
-输入 `shuru` 时，按一次 <kbd>Tab</kbd> 把默认的五个候选展开到九个。按数字或点击选词，下一次组词会恢复原来的数量。
+全拼下默认开启错序和邻键纠错。英文写法、简拼和整点短语会用到[内置词表](app/vocabulary.txt)或预设规则。[查看哪些输入需要词表](docs/GUIDE.md#全拼与双拼)
+
+输入 `shuru` 时，按一次 <kbd>Tab</kbd> 把默认的五个候选展开到最多九个。按数字或点击选词，下一次组词会恢复原来的数量。
 
 ![输入 shuru 后展开九项候选，首选为“输入”，第九项为“述”](docs/candidates.png)
 
@@ -99,7 +101,7 @@ bash start.sh
 
 | 想做什么 | 默认操作 |
 | --- | --- |
-| 切换中英文 | 轻按 <kbd>Shift</kbd>。如果左 Shift 已被 Fcitx5 占用，可以试右 Shift |
+| 切换中英文 | 轻按左或右 <kbd>Shift</kbd>，组词时默认提交原始拼音。左 Shift 被 Fcitx5 占用时可用右 Shift |
 | 选词或翻页 | <kbd>↑</kbd> <kbd>↓</kbd> 移动高亮，空格确认。用 <kbd>-</kbd> 和 <kbd>=</kbd> 翻页 |
 | 修改一段拼音 | <kbd>Shift</kbd> + <kbd>←</kbd> 或 <kbd>→</kbd> 按音节移动 |
 | 修改整句中的一个字 | <kbd>F2</kbd> 进入改句，左右键定位，选字后按回车提交 |
@@ -107,13 +109,13 @@ bash start.sh
 | 保留拼音原文或取消 | 普通组词时按回车提交原文，按 <kbd>Esc</kbd> 取消 |
 | 切换临时无痕模式 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F12</kbd> |
 
-例如，输入 `wojiaoxiaoming` 后先别按空格。按 **F2**，把「我叫小明」的末字换成「铭」，再按回车提交「我叫小铭」。
+例如，输入 `wojiaoxiaoming` 后先别按空格。高亮普通中文整句后按 **F2**，把「我叫小明」的末字换成「铭」，再按回车提交「我叫小铭」。
 
 Fcitx5 全局按键优先。中文模式还支持配对标点、金额大写、计算、日期、拆字和表情。[完整按键表](docs/GUIDE.md#默认按键) · [日常工具示例](docs/GUIDE.md#日常工具)
 
 ## 设置中心
 
-设置窗口由 Rune 绘制，和 MCP 服务共用 Rust 配置层。升级会沿用原来的设置、授权和 MCP 启动路径。
+设置窗口由 Rune 绘制，和 MCP 服务共用 Rust 配置层。从 v0.13 升级会沿用原来的设置、授权和 MCP 启动路径。
 
 从应用菜单打开 **InkFlow**，直接进入「输入习惯」。更改会自动保存，拼音和词库设置在下次组词时生效。
 
@@ -127,9 +129,9 @@ Fcitx5 全局按键优先。中文模式还支持配对标点、金额大写、�
 | 外观 | 切换候选样式、每页候选数和渲染方式 |
 | 隐私与数据 | 开启本地词频学习，设置选中多少次后调高词频，备份输入选项、快捷键和应用规则 |
 
-想固定某个词的位置，可以在 Rune 候选条上右键选择置顶或固定位置。若某个应用的候选窗定位不准，可以在「输入习惯 → 管理应用」里单独为它启用原生候选。
+想固定某个词的位置，可以在 Rune 候选条上右键选择置顶或固定位置。若某个应用的候选窗定位不准，可以在「输入习惯 → 管理应用 → 添加应用」中把该应用的「候选窗」设为「系统候选」。
 
-**本地数据**　拼音转换和整句排序在本机完成。自动学习、读取光标前正文和上屏后联想默认关闭。换电脑时，在「个人词库」中单独备份词条，自动学习记录不会随设置导出。[个人词库与无痕模式](docs/GUIDE.md#个人词条与无痕模式)
+**本地数据**　拼音转换和整句排序在本机完成。自动学习、读取光标前正文和上屏后联想默认关闭。换电脑时，在「个人词库」中单独备份词条，自动学习记录不会随设置导出。[备份与迁移](docs/GUIDE.md#备份与迁移) · [个人词库与无痕模式](docs/GUIDE.md#个人词条与无痕模式)
 
 ## 候选外观
 
@@ -143,7 +145,7 @@ Fcitx5 全局按键优先。中文模式还支持配对标点、金额大写、�
 
 ### AI 连接
 
-打开「AI 连接」，开启 MCP 服务，选择允许 AI 管理的项目。点击「复制配置」即可在支持本地 stdio 的客户端添加 InkFlow。模型和账户由客户端管理。
+安装后打开「AI 连接」，开启默认关闭的 MCP 服务，按需授权。点击「复制配置」即可在支持本地 stdio 的客户端添加 InkFlow。模型和账户由客户端管理。
 
 ![AI 连接与独立权限开关](docs/ai.png)
 
@@ -158,16 +160,17 @@ Fcitx5 全局按键优先。中文模式还支持配对标点、金额大写、�
 <details>
 <summary>从源码验证修改</summary>
 
-在完成构建的仓库根目录运行。检查脚本使用临时数据目录，TypeScript 检查另需安装 `tsc`。
+在仓库根目录执行以下命令。第一步同步 `lib/` 和 `resources/`。`tests/check.sh` 已包含设置中心和候选窗的 Rust 库测试、主题检查、六种拼音方案的查词检查及输入核心回放。具体条件见[验证范围](docs/VERIFICATION.md#如何复查当前版本)。
 
 ```bash
+bash build.sh
 bash tests/check.sh
-CARGO_TARGET_DIR="$PWD/source/target" cargo +1.99.1 test --locked --profile prototype --manifest-path source/ui/Cargo.toml
-python3 source/bindings/generate.py --scan source/rune --check
-tsc -p sdk/tsconfig.json
+# 修改主题或 SDK 后可另做以下检查
+( source source/cache.sh && inkflow_lock_cache && python3 source/bindings/generate.py --scan source/rune --check )
+tsc -p sdk/tsconfig.json  # 需另装 TypeScript
 ```
 
-[设置中心](app/) · [启动与安装脚本](scripts/) · [Rune 绑定生成器](source/bindings/)
+[Rune 设置中心](source/desktop/src/settings/) · [配置定义](source/desktop/src/registry.json) · [默认快捷键](app/shortcuts.conf) · [启动与安装脚本](scripts/) · [Rune 绑定生成器](source/bindings/)
 
 </details>
 

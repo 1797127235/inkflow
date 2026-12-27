@@ -25,7 +25,7 @@ for cmd in start install theme try uninstall; do
     printf '%s\n' '#!/bin/sh' 'exec /bin/sh "$(dirname "$0")/scripts/'"$cmd"'.sh" "$@"' > "$dest/$cmd.sh"
     chmod 755 "$dest/$cmd.sh"
 done
-cp docs/{preview,typing}.png "$dest/docs/"
+cp docs/{preview,typing,candidates,settings}.png docs/input.gif "$dest/docs/"
 for theme in jade paper lilac blossom brass tide apricot bamboo terminal dusk minimal glass cyber orbit fan; do
     cp --parents "themes/$theme"/{index.tsx,manifest.json} "$dest"
 done

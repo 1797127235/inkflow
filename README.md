@@ -1,84 +1,149 @@
-# InkFlow
+<p align="center">
+  <img src="app/assets/inkflow.svg" width="88" height="88" alt="InkFlow 黑白 iF 标志">
+</p>
+<h1 align="center">InkFlow</h1>
+<p align="center">
+  <strong>一款为 Linux 桌面设计的中文拼音输入法</strong><br>
+  全拼与双拼 · 中英文混输 · 离线组句 · 可定制的候选条
+</p>
+<p align="center">
+  <a href="#实际输入">实际输入</a> ·
+  <a href="#安装与试用">安装与试用</a> ·
+  <a href="#日常操作">日常操作</a> ·
+  <a href="#设置中心">设置中心</a> ·
+  <a href="#主题工作台">主题工作台</a> ·
+  <a href="docs/GUIDE.md">完整指南</a>
+</p>
 
-InkFlow 是一款本地运行的中文拼音输入法，支持全拼、五种双拼、个人词频学习、按应用记忆中英文、离线整句排序、全拼纠错和上屏前整句修改。Rust 输入核心直接调用水杉原生 API，Rune 负责绘制可定制的候选条。
+![在 GTK 文本框里连续输入 bangwoxiegedockerfile，按空格确认“帮我写个 Dockerfile”，再输入中文句号](docs/input.gif)
 
-**v0.12.0 · Linux 试用版** 目前验证的平台是 Ubuntu 26.04 x86_64、GNOME Shell 50 Wayland、Fcitx5 5.1.19。尚未提供 Windows 或 macOS 版本。
+<p align="center"><sub>v0.12.0 试用版 · Ubuntu 26.04 x86_64 · GNOME 50 / Wayland · Fcitx5 5.1.19</sub></p>
 
-![InkFlow 在文档光标下方显示青岚候选条](docs/preview.png)
+## 实际输入
 
-## v0.12 选词与个人偏好
+在中文模式下直接打 `bangwoxiegedockerfile`，按空格就能写出「帮我写个 Dockerfile」。英文单词的大小写和前面的空格会一起补上，中途不用切换输入法。
 
-- 输入 `nihap`，候选条给出“你好”，确认后不会留下末尾的 p。输入 `mingtianjiudian` 可选“明天九点”，输入 `bangwoxiegedockerfile` 可选“帮我写个 Dockerfile”。常用简拼和英文写法可在个人词库编辑。
-- 打拼音时用 **Tab** 临时展开至多九项，**Shift + ← / →** 按音节定位，**F8** 查看所选候选的原文、读音和可用的离线释义。可改键或禁用。
-- 水杉本地学习可选择触发次数，默认关闭。个人词库可查看和调整基础词的已学习权重。在“应用偏好”中可以同时指定启动语言和原生候选。
-- 在侧栏搜索设置。打开“入门与备份”检查输入环境、导出或恢复输入选项、应用规则和快捷键。个人词条另行备份。
-- [使用说明](docs/GUIDE.md#选词与改字) · [实际试打记录](docs/VERIFICATION.md)
+下表和动图来自隔离桌面的实际试打。候选顺序会随个人词库、固定位置和学习记录变化。
 
-## 日常输入与轻量候选
+| 试着输入 | 实际效果 | 用到的功能 |
+| --- | --- | --- |
+| `nihap` | 确认「你好」，末尾不会多出一个 `p` | 全拼邻键纠错 |
+| `mingtianjiudian` | 「明天九点」排在「明天酒店」前，两项都能选 | 时间短语优先 |
+| `wjtxqcs` | 我今天想去超市 | 内置简拼，可在词表里修改 |
+| `xihu` | 把学习阈值设为一次，选过「洗护」后，再打就能直接按空格选中 | 本地词频学习 |
 
-- 默认用 Rune 的 CPU 绘制静态主题。**外观与主题** 还能切换到 Fcitx5 原生候选或 Rune GPU 动画。个别应用候选窗错位时，可在 **应用偏好** 为它指定原生候选。
-- 全拼模式下，输入 `openai`、`inkflow` 可优先得到 OpenAI、InkFlow。词表和混输开关在设置中心，短码、个人词条和固定位置仍有各自的优先规则。
-- 中文模式下按 Shift + V 再输 `2*(3+4)` 可以得到 14。还支持金额大写、日期、Unicode、符号、拆字与表情。参见 [日常工具](docs/GUIDE.md#日常工具)。
-- 从 v0.10 或 v0.11 升级时，关闭旧版设置窗口，解压新版，执行 `bash start.sh`，直接点 **升级至 0.12**。升级保留个人数据、已应用的主题和原有扩展开关。命令行入口为 `bash install.sh`。完成后请注销再登录。
+输入 `shuru` 时，按一次 <kbd>Tab</kbd> 把默认的五个候选展开到九个。按数字或点击选词，下一次组词会恢复原来的数量。
 
-## 输入响应与恢复
+![输入 shuru 后展开九项候选，首选为“输入”，第九项为“述”](docs/candidates.png)
 
-- 激活时在后台准备词库。系统根据处理器能力选择同一套水杉引擎的通用版或 x86-64-v3 版，保留本地整句模型。
-- 连续输入时只绘制仍然有效的候选页。结束组词、停打约 30 秒后释放 Rune 进程。唤醒或重启期间可用原生候选继续输入。
-- 打开 **设置中心 → 运行状态** 查看延迟、内存和回退次数，也可以单独重启候选窗。[实测结果与口径](docs/VERIFICATION.md)
+[查看试打环境与记录](docs/VERIFICATION.md) · [了解组句与排序](docs/GUIDE.md#组句与联想)
 
-## 日常输入
+## 安装与试用
 
-- 全拼支持混合简拼、单引号分隔和中途改词。试试 `shuruf` → 输入法、`xi'an` → 西安。`srf`、`wjtxy` 等缩写在“个人词库 → 编辑词表”中可修改。
-- 中英文混输时能按词表保留技术名词的写法。试试 `jintianxierustdaima`、`anzhuangpython3.13`。回车仍可提交正在组词的原文。
-- 每页可选 3 到 9 个候选，默认 5 个。Ctrl + 2、Ctrl + 3 选择第二、第三项。支持配对标点和光标后改词。
-- 可选三份专业小词表，合计 70 条。支持合并个人词条 JSON、TSV 和 Rime 明码词表。清理前备份所选词条。Ctrl + Shift + F12 进入或退出临时无痕模式。
+当前版本面向 **Ubuntu 26.04 x86_64、GNOME Shell 50、Wayland**。系统输入需要 **Fcitx5 5.1.19 或更新版本**。Windows 和 macOS 暂无安装版。
 
-## 先体验
+### 1. 准备环境
 
-如果你已有打包好的 `InkFlow-0.12.0-Ubuntu26.04-x86_64.tar.gz`，完整解压，在解压后的目录执行 `bash start.sh`。打开设置中心。点击“主题工作台”可以独立试打，启动时不会自动安装插件或修改系统输入法。
-
-- **输入与语言** 可选左 Shift、右 Shift、两侧 Shift、Ctrl、录制组合键或禁用。Fcitx5 默认占用左 Shift，建议用右 Shift 体验 InkFlow 内部中英文切换。
-- **应用偏好** 记住每个应用上次手动选择的中英文，也可单独指定默认语言。终端、邮箱、网址和数值框默认使用英文，识别取决于应用向 Fcitx5 提供的信息。
-- **快捷键** 支持录制、检查重复绑定、禁用和恢复默认。Fcitx5 的全局快捷键优先。
-- **个人词库** 支持拼音、英文和快捷短语。添加读音 `mo liu`、内容“墨流”，保存后在系统里输入 `moliu`。短语默认按 Shift + K 后输入缩写。
-- **候选与学习** 可调整候选数量、个人词库和自动学习。系统候选条上右键管理词条，支持置顶、固定位置、解除固定、移除和以词定字。
-- **外观与主题** 可选择渲染模式，也可打开主题工作台，在不接触个人词库的情况下试打。
-
-试试 `woyonggithub` 或 `nihoa`，分别会看到“我用 GitHub”和“你好”。工作台只预览候选，不读取或更新个人词库。
-
-- 试试 `womingtianzaoshangqugongsi`。水杉的离线组句模型会比较同一读音的整句候选，本例首选“我明天早上去公司”。默认不读取应用正文，使用光标前正文和上屏后联想都需在“候选与学习”里单独开启。
-- 英文词排在首位且与原文完整匹配时，可直接接数字。试试 `python3.13`、`192.168.1.1`。如习惯用数字选择英文候选，可在“输入与语言”关闭“英文后接数字”。
-- 安装后用 `bash try.sh` 打开系统试写。输入 `wojiaoxiaoming`，按 F2 进入整句编辑，按 5 把“明”改为“铭”，再回车提交“我叫小铭”。左右键可定位其他字，Esc 可退回拼音。
-- 设置中心的“候选与学习”页可开启本地词频学习，默认关闭。系统输入中两次选择 `xihu` 的“洗护”，之后会优先显示它。关闭学习停止新增记录，关闭个人词库恢复基础排序，卸载保留个人词库。
-- 全拼纠错和中英文混输默认开启。全拼可以夹入词典中的英文单词，例如 `jintianxierustdaima` 的首选是“今天写 Rust 代码”。回车保留普通组词的原文。双拼不使用全拼纠错。
-- 可以改颜色和字体，也可以直接编辑 TSX，控制布局、曲线、动画和点击区域。编辑出错时保留上一帧。
-- 内置 10 套日常横排和 5 套实验主题。可将主题另存副本、导出、导入和恢复旧版本。
-- “AI 设计”可复制提示词或连接兼容 Chat Completions 的接口。只有主动提交设计请求才会调用该接口，打字与选词在本地完成。主题脚本可读取当前拼音，建议仅运行可信代码。
-
-[使用、安装与卸载](docs/GUIDE.md) · [主题开发](sdk/README.md) · [底层架构](source/README.md) · [隔离桌面验证记录](docs/VERIFICATION.md)
-
-## 从源码构建
-
-GitHub 的源码归档不含预编译程序和词库。准备 Python 3.12 以上、C++20、Fcitx5 开发头文件、binutils、Rustup 和 Rust 1.99.1。运行工作台还需要 GTK 4、PyGObject、Pycairo、中文字体及可用的图形后端。系统安装另需 GNOME Shell 50、已配置的 Fcitx5 和 GTK 4 输入模块。
+在 Ubuntu 上可用以下命令安装运行依赖。已有相应组件可以跳过。
 
 ```bash
+sudo apt install fcitx5 fcitx5-config-qt fcitx5-frontend-gtk4 \
+  gir1.2-gtk-4.0 python3-gi python3-cairo fonts-noto-cjk
+```
+
+首次使用 Fcitx5 时，请先启动它，运行 `fcitx5-configtool`，把常用键盘或输入法加入当前分组并应用。能在输入框里切换到这个分组后，再安装 InkFlow。只体验工作台可以跳过分组配置。
+
+### 2. 获取程序
+
+**从 GitHub 构建**　仓库的「Download ZIP」只包含源码。v0.12.0 尚未在 GitHub Releases 提供预编译包。构建需要 Python 3.12 以上和 Rustup，首次运行会联网下载词库、整句模型、Rune 和编译依赖。已有安装包可以直接跳到[解压与启动](#解压与启动)。
+
+```bash
+sudo apt install git build-essential binutils pkg-config libfcitx5core-dev fcitx5-modules-dev
+command -v rustup >/dev/null || sudo apt install rustup
+rustup toolchain install 1.99.1 --profile minimal --component rustfmt
+
 git clone https://github.com/1797127235/inkflow.git
 cd inkflow
-rustup toolchain install 1.99.1 --profile minimal --component rustfmt
 bash build.sh
-tar -xzf build/InkFlow-0.12.0-Ubuntu26.04-x86_64.tar.gz -C build/
-cd build/InkFlow-0.12.0-Ubuntu26.04-x86_64
+cd build
+```
+
+#### 解压与启动
+
+在压缩包所在目录执行以下命令。刚完成构建时，当前位置就是仓库的 `build/` 目录。
+
+```bash
+tar -xzf InkFlow-0.12.0-Ubuntu26.04-x86_64.tar.gz
+cd InkFlow-0.12.0-Ubuntu26.04-x86_64
 bash start.sh
 ```
 
-在源码目录完成构建后，也可直接运行 `bash scripts/start.sh` 打开设置中心。安装时请使用解压后的安装包，包内保留 `bash start.sh`、`bash install.sh` 等命令。
+### 3. 先试打，或安装到系统
 
-首次构建会下载 [水杉原生 Rust 引擎](https://crates.io/crates/msime-engine/0.2.0)、[全拼词库](https://github.com/metasequoiaime/msime/releases/tag/msime-engine-capi-v0.1.2)、[水杉整句排序模型](https://github.com/metasequoiaime/chinese-ime-lm/releases/tag/model-v1)、[Rune](https://github.com/anomalyco/rune)、[PsychoScript](https://github.com/anomalyco/psychoscript) 和 Cargo 依赖。水杉引擎版本和依赖校验值见 [Cargo.lock](source/core/Cargo.lock)，词库、模型和渲染框架版本见 [pins.json](source/pins.json)。构建不需要 sudo，也不会自动安装输入法。
+- **只想试试**　打开左下角的「主题工作台」，在文档、聊天或代码场景中直接输入。预览不会更改 Fcitx5 配置，也不会读写个人词库。
+- **在其他应用中使用**　保存手头的文档，在设置中心点「安装输入法」，或在解压目录运行 `bash install.sh`。用普通用户安装，无需 sudo。安装器会备份 Fcitx5 配置，保留原有输入法，并短暂重启正在运行的 Fcitx5。
+- **安装完成后**　注销桌面再登录一次，让 GNOME 加载「InkFlow 候选窗」扩展。点击正文输入框，从 Fcitx5 菜单选择 **InkFlow**。打开应用菜单里的 **InkFlow → 系统试打**，也可以在解压目录运行 `bash try.sh`。
 
-## 开发与验证
+试着输入 `nihao`，按空格，再输入 `,shijie1.`，看看能否得到「你好，世界。」。想切回原来的拼音，直接从 Fcitx5 菜单选择即可。
 
-在已构建的仓库根目录执行下列命令。测试使用临时数据目录，不安装输入法。TypeScript 检查需要另备 `tsc`。
+<details>
+<summary><strong>升级、卸载和候选窗排查</strong></summary>
+
+- **升级**　从 v0.10 或 v0.11 升级时，先关闭旧版设置中心和工作台。在新版解压目录运行 `bash start.sh`，点击「升级至 0.12」。个人词库、应用规则、快捷键和已应用的主题会保留。[更早版本的升级方法](docs/GUIDE.md#安装与试写)
+- **卸载**　在解压目录运行 `bash uninstall.sh`。如果已经删了解压目录，默认安装位置也可运行 `bash ~/.local/share/inkflow/uninstall.sh`。卸载会保留个人词库和工作台设置。[卸载与恢复](docs/GUIDE.md#卸载与恢复)
+- **只看到普通候选**　先确认「外观与主题」选择了标准或高级模式，再检查 GNOME 扩展是否启用。扩展没连上时会使用原生候选。可在「运行状态」查看连接、延迟、内存和回退次数，单独重启候选窗。[排查步骤](docs/GUIDE.md#如果没看到候选窗)
+
+</details>
+
+## 日常操作
+
+| 想做什么 | 默认操作 |
+| --- | --- |
+| 切换中英文 | 轻按 <kbd>Shift</kbd>。如果左 Shift 已被 Fcitx5 占用，可以试右 Shift |
+| 选词或翻页 | <kbd>↑</kbd> <kbd>↓</kbd> 移动高亮，空格确认。用 <kbd>-</kbd> 和 <kbd>=</kbd> 翻页 |
+| 修改一段拼音 | <kbd>Shift</kbd> + <kbd>←</kbd> 或 <kbd>→</kbd> 按音节移动 |
+| 修改整句中的一个字 | <kbd>F2</kbd> 进入改句，左右键定位，选字后按回车提交 |
+| 查看读音和释义 | <kbd>F8</kbd> 展开或收起当前候选的拼音和可用的离线释义 |
+| 保留拼音原文或取消 | 普通组词时按回车提交原文，按 <kbd>Esc</kbd> 取消 |
+| 切换临时无痕模式 | <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>F12</kbd> |
+
+例如，输入 `wojiaoxiaoming` 后先别按空格。按 **F2**，把「我叫小明」的末字换成「铭」，再按回车提交「我叫小铭」。
+
+在「快捷键」中可以录制、禁用或恢复绑定，Fcitx5 全局按键优先。中文模式还支持配对标点、金额大写、计算、日期、拆字和表情。[完整按键表](docs/GUIDE.md#默认按键) · [日常工具示例](docs/GUIDE.md#日常工具)
+
+## 设置中心
+
+在应用菜单搜索 **InkFlow** 打开设置中心，左上角可以搜索设置。
+
+- **输入与语言**　选择全拼，或小鹤、自然码、微软、手道、智能 ABC 五种双拼。全拼支持混合简拼、字母错序和邻键纠错。
+- **应用偏好**　可以让编辑器记住上次的语言，让终端默认英文。识别到邮箱、网址和数字输入框时会临时切到英文。遇到候选窗定位不准的应用，可以单独指定原生候选。
+- **个人词库**　添加人名、英文写法和快捷短语，或导入 JSON、TSV 和 Rime 明码词表。可在候选条上右键置顶、固定位置或移除词条。
+- **候选与学习**　设置每页 3～9 项。开启本地词频学习后，可选择 1、2、3、5 或 10 次作为调频阈值。在「个人词库」中可以查看和调整已学习的词频。
+
+![设置中心的候选与学习页，可调候选数量、时间表达优先级和本地词频学习](docs/settings.png)
+
+**数据与备份**　拼音转换和整句排序在本机完成。自动学习、读取光标前正文和上屏后联想默认关闭，可分别开启。「入门与备份」可以导出输入选项、快捷键和应用规则。个人词条需单独备份，自动学习记录不随设置导出。[个人词库与无痕模式](docs/GUIDE.md#个人词条与无痕模式)
+
+## 主题工作台
+
+在「外观与主题」中选择 **轻量**（Fcitx5 原生候选）、**标准**（默认，Rune 静态绘制）或 **高级**（Rune GPU 动画）。内置 10 套日常横排主题和 5 套实验主题。组词时按 <kbd>F6</kbd> 可轮换日常主题。
+
+![主题工作台的文档场景，在“第一站”后输入 xihu，青岚主题显示“西湖”等候选](docs/preview.png)
+
+工作台可以直接调整颜色、字体和间距，也可以用 TSX 编写布局、动画和点击区域，边改边预览。支持导入、导出和恢复历史版本。
+
+「AI 设计」可以复制提示词，也可连接兼容 Chat Completions 的接口。只有主动提交设计请求时才会调用模型，发送设计描述、SDK 和固定示例，不附带试打内容或个人词库。主题脚本能读取当前拼音，请只加载可信代码。
+
+[浏览内置主题](themes/) · [主题开发 SDK](sdk/README.md) · [AI 设计与导入](docs/GUIDE.md#自己创作或交给-ai)
+
+## 开发与反馈
+
+[水杉输入核心](source/core/) 负责拼音转换、排序和学习。[Fcitx5 插件](source/plugin/) 处理按键和上屏，[Rune 渲染进程](source/ui/) 绘制候选条，[GNOME Shell 扩展](extension/) 负责光标定位和点击。详见[架构与构建说明](source/README.md)和[依赖版本](source/pins.json)。
+
+<details>
+<summary>从源码验证修改</summary>
+
+在完成构建的仓库根目录运行。检查脚本使用临时数据目录，TypeScript 检查另需安装 `tsc`。
 
 ```bash
 bash tests/check.sh
@@ -87,17 +152,10 @@ python3 source/bindings/generate.py --scan source/rune --check
 tsc -p sdk/tsconfig.json
 ```
 
-| 目录或入口 | 职责 |
-| --- | --- |
-| [app](app) | GTK 工作台、场景预览和主题编辑，入口为 [studio.py](app/studio.py)，图标及插图位于 [assets](app/assets) |
-| [scripts](scripts) | 启动、试打、安装、卸载和主题管理脚本 |
-| [source/core](source/core) | 水杉原生会话与平台 C 接口，处理按键、候选页、预编辑和提交 |
-| [source/plugin](source/plugin) | Fcitx5 插件与水杉查词进程 |
-| [source/ui](source/ui) | Rust 渲染进程、主题热更新和几何命中测试 |
-| [extension](extension) | GNOME Shell 候选窗、光标定位和点击转发 |
-| [sdk](sdk) 和 [themes](themes) | 主题 SDK、示例和内置主题 |
-| [source/bindings](source/bindings) | 绑定生成器、导出策略和上游 API 检查 |
+[设置中心与工作台](app/) · [启动与安装脚本](scripts/) · [Rune 绑定生成器](source/bindings/)
 
-## 第三方组件
+</details>
 
-框架、引擎、词库、字体及依赖各自遵循其原有许可。渲染器和 Fcitx5 的声明见 [licenses](licenses/)，构建脚本会将水杉的许可和来源说明随对应组件放进安装包。本仓库尚未为 InkFlow 自有代码指定开源许可证。
+[报告问题](https://github.com/1797127235/inkflow/issues)时，请写明桌面环境、应用名称、输入的拼音、期望结果和实际候选。可用虚构的人名或句子复现，避免公开个人词库和私人文本。
+
+第三方组件各自遵循原有许可，详见 [licenses](licenses/)。构建时会附上水杉及相关数据的许可和来源说明。InkFlow 自有代码尚未指定开源许可证。

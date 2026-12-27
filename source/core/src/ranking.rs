@@ -2,6 +2,7 @@
 //! Only immutable weights are shared. The prefix cache belongs to one input context.
 use crate::config::Options;
 use chinese_ime_lm::{Reranker, SentenceModel};
+use msime_engine::ordering::{OrderRow, ScoredOrderRows, rerank_context, rerank_pick};
 use msime_engine::{CandidateSource as Source, SessionSnapshot as Snapshot};
 use std::{cell::OnceCell, io::Read, path::Path, rc::Rc, sync::Arc};
 
@@ -26,6 +27,41 @@ fn degree_complement(word: &str) -> bool {
         .iter()
         .any(|s| right.starts_with(s))
     })
+}
+
+// This is the internal ordering API used by msime-input-runtime. Keep the
+// adapter here and return an engine index, never a position in the subset.
+fn sentence_pick(scorer: &mut Reranker, context: &str, s: &Snapshot, rows: &[usize]) -> usize {
+    let (candidates, evidence): (Vec<_>, Vec<_>) = rows
+        .iter()
+        .map(|&i| {
+            let c = &s.candidates[i];
+            let row = OrderRow {
+                text: c.word.as_str(),
+                source: c.source as u8,
+                answers_key: s.candidate_answers_key[i],
+                corrected: !c.corrected_from.is_empty(),
+            };
+            let evidence = c.static_evidence().map(|mut e| {
+                // MSIME averages both inputs equally. Preserve InkFlow's 1:5
+                // lattice-to-LM ratio and 0.12 per-character complement bonus.
+                e.log_prob_milli_nats /= 5;
+                if degree_complement(row.text) {
+                    e.log_prob_milli_nats += 120 * e.characters as i64;
+                }
+                e
+            });
+            (row, evidence)
+        })
+        .unzip();
+    rerank_pick(
+        scorer,
+        context,
+        s.scheme as u8,
+        s.answered_by_pinyin_fallback,
+        &ScoredOrderRows::new(&candidates, &evidence),
+    )
+    .map_or(0, |i| rows[i])
 }
 
 pub(crate) type Model = Rc<OnceCell<Option<Arc<SentenceModel>>>>;
@@ -53,6 +89,7 @@ impl Ranker {
         };
         if (opt.inline && opt.vocabulary.contains_key(&s.editing_text))
             || first.canonical_pinyin.is_empty()
+            || s.candidate_answers_key.len() != s.candidates.len()
             || !s.candidate_answers_key[0]
             || first.fuzzy
             || !first.corrected_from.is_empty()
@@ -87,7 +124,6 @@ impl Ranker {
         let allow_other_cuts =
             !dictionary && len >= 4 && spells(&s.editing_text, first.canonical_pinyin.as_str());
         let mut rows = Vec::new();
-        let mut words = Vec::new();
         for (i, c) in s.candidates.iter().enumerate().take(16) {
             if c.source == first.source
                 && s.candidate_answers_key[i]
@@ -98,12 +134,9 @@ impl Ranker {
                 && c.word.as_str().chars().count() == len
             {
                 rows.push(i);
-                words.push(c.word.as_str());
             }
         }
-        // A repeated reading is often a deliberate second pick for frequency
-        // learning. Keep the same numeric slots instead of moving the last pick.
-        if rows.len() < 2 || (dictionary && words.iter().any(|w| self.context.ends_with(w))) {
+        if rows.len() < 2 {
             return 0;
         }
         if self.scorer.is_none() {
@@ -128,36 +161,30 @@ impl Ranker {
             let Some(model) = model else { return 0 };
             self.scorer = Some(Reranker::new(model.clone()));
         }
-        let scores = self
-            .scorer
-            .as_mut()
-            .unwrap()
-            .log_probabilities(&self.context, &words);
-        // MSIME returns lattice evidence in milli-nats, unlike raw word
-        // frequencies. Mix it only for equal-length generated sentences.
-        let score = |i: usize| {
-            if dictionary {
-                return scores[i];
-            }
-            let static_mean = s.candidates[rows[i]]
-                .static_evidence()
-                .map_or(0., |e| e.log_prob_milli_nats as f32 / (1000. * len as f32));
-            let grammar = if degree_complement(words[i]) {
-                0.12
-            } else {
-                0.
-            };
-            scores[i] + 0.2 * static_mean + grammar
-        };
+        let scorer = self.scorer.as_mut().unwrap();
+        if !dictionary {
+            return sentence_pick(scorer, &self.context, s, &rows);
+        }
+
+        // MSIME protects dictionary hits. InkFlow also disambiguates exact
+        // homophones with preceding text, unless the user is repeating a pick.
+        let words: Vec<_> = rows
+            .iter()
+            .map(|&i| s.candidates[i].word.as_str())
+            .collect();
+        if words.iter().any(|w| self.context.ends_with(w)) {
+            return 0;
+        }
+        let context = rerank_context(&self.context, scorer.model().context_length(), len);
+        let scores = scorer.log_probabilities(context, &words);
         let mut best = 0;
-        let mut high = score(0) + if dictionary { 0.25 } else { 0.0 };
+        let mut high = scores[0] + 0.25;
         for i in 1..rows.len() {
-            let candidate = score(i);
-            if candidate > high {
-                high = candidate;
-                best = i;
+            if scores[i] > high {
+                high = scores[i];
+                best = rows[i];
             }
         }
-        rows[best]
+        best
     }
 }

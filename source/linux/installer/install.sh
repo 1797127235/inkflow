@@ -16,4 +16,4 @@ if [ ! -f SHA256SUMS ]; then
 fi
 sha256sum --check --quiet SHA256SUMS || error "安装包文件校验失败，请重新解压完整安装包。" \
     "安裝包驗證失敗，請重新解壓縮完整安裝包。" "Checksum mismatch. Extract the entire package again."
-exec /usr/bin/python3 -B ./scripts/manage.py install
+exec /usr/bin/python3 -B ./scripts/manage.py install "$@"

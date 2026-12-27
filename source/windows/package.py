@@ -99,10 +99,6 @@ def main():
                          "sentence-model.safetensors"):
             shutil.copyfile(ROOT / "resources" / filename, data / filename)
         shutil.copytree(ROOT / "resources/licenses", data / "licenses")
-        dictionaries = stage / "app/dictionaries"
-        dictionaries.mkdir(parents=True)
-        for key in ("technology", "office", "health", "gaming"):
-            shutil.copyfile(ROOT / f"app/dictionaries/{key}.tsv", dictionaries / f"{key}.tsv")
         (stage / "examples").mkdir()
         shutil.copyfile(ROOT / "docs/moonrise.json", stage / "examples/moonrise.json")
         for rel in ("README.md", "example.tsx.txt", "graphics.ts", "sdk.tsx", "types.d.ts",

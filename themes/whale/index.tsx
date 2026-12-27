@@ -4,6 +4,36 @@ import type {Frame} from "../../sdk/sdk"
 // The original DeepSeek mascot is by Dejavu Moe. See manifest.json.
 let previous="", lastLength=-1, lastPage=-1, lastChoice=-1
 let actionAt=-1, left=false
+let interval=0, samples=0, rushPhase=-1
+
+function stroke(now:number,length:number){
+  const gap=now-actionAt
+  left=!left
+  if(previous!=="typing" || length<=lastLength || gap<=0 || gap>400){
+    interval=0
+    samples=0
+    rushPhase=-1
+  }else{
+    // Advance with the old tempo before adjusting it, so fast inputs don't
+    // keep restarting the animation on its first frame.
+    if(rushPhase>=0)rushPhase=(rushPhase+2*gap/Math.max(100,interval))%4
+    interval=samples===0?gap:interval*0.55+gap*0.45
+    samples++
+    if(gap>220 || interval>165)rushPhase=-1
+    else if(rushPhase<0 && samples>=3 && interval<=125)rushPhase=left?0:2
+  }
+  actionAt=now
+  lastLength=length
+}
+
+function typing(age:number){
+  if(rushPhase>=0 && age<260){
+    const frame=Math.floor(rushPhase+2*age/Math.max(100,interval))%4
+    return "rush-"+frame
+  }
+  const lift=interval===0?120:Math.max(45,Math.min(160,interval*0.45))
+  return age<lift?(left?"type-left":"type-right"):"type-down"
+}
 
 function resting(ms:number){
   if(ms<1000)return "type-down"
@@ -27,9 +57,7 @@ function pose(s:Frame){
   if(actionAt<0 || now<actionAt)actionAt=now
   if(s.activity==="typing"){
     if(previous!=="typing" || lastLength!==s.preedit.length || now-actionAt>650){
-      actionAt=now
-      lastLength=s.preedit.length
-      left=!left
+      stroke(now,s.preedit.length)
     }
   }else if(s.activity==="selecting"){
     const choice=s.items.find(c=>c.selected)?.ordinal??-1
@@ -42,7 +70,7 @@ function pose(s:Frame){
   previous=s.activity
   const age=now-actionAt
   if(s.activity==="selecting")return age<200?"think-0":"think-1"
-  if(s.activity==="typing" && age<90)return left?"type-left":"type-right"
+  if(s.activity==="typing")return typing(age)
   return resting(age)
 }
 

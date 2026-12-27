@@ -135,6 +135,33 @@ fn frequency_backup_is_not_a_word_import() -> Result<()> {
 }
 
 #[test]
+fn custom_phrases_and_packs_start_empty() -> Result<()> {
+    let (_tmp, db) = fixture();
+    for scope in ["enabled", "phrases", "packs"] {
+        db.grant(scope, true)?;
+    }
+    let initial = db.describe(false)?;
+    assert_eq!(initial["phrases"], json!({}));
+    assert_eq!(initial["packs"], json!({}));
+    assert!(initial["schema"]["packs"].get("source").is_none());
+    let obsolete = json!({"packs":{"旧词库":{"source":"technology","enabled":true}}});
+    assert!(db.change(obsolete, true, true).is_err());
+    assert!(!db.input_path().exists());
+
+    db.save_vocab(&initial["phrases"], "test 测试\n")?;
+    let before = db.prefs()["phrases"].clone();
+    assert_eq!(before, json!({"test":"测试"}));
+    db.save_vocab(&before, "")?;
+    assert_eq!(db.prefs()["phrases"], json!({}));
+    assert!(
+        read(&db.input_path(), 64000)?
+            .lines()
+            .any(|l| l == "vocabulary=")
+    );
+    Ok(())
+}
+
+#[test]
 fn scene_pack_phrase_transaction() -> Result<()> {
     let (_tmp, db) = fixture();
     let old = db.profile();

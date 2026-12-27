@@ -610,8 +610,6 @@ impl Store {
                     "scenes" | "packs" | "phrases" => {
                         if v.is_null() {
                             new[group].as_object_mut().unwrap().remove(k);
-                        } else if group == "packs" {
-                            new[group][k] = self.normalize_pack(v)?;
                         } else {
                             new[group][k] = v.clone();
                         }

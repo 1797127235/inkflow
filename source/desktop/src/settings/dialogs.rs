@@ -352,18 +352,25 @@ impl State {
                 );
             }
             #[cfg(not(windows))]
-            Install => self.job(
-                |db| {
-                    let r = Command::new("bash")
-                        .arg(db.root.join("install.sh"))
-                        .output()?;
+            Install { ibus } => self.job(
+                move |db| {
+                    let mut cmd = Command::new("bash");
+                    cmd.arg(db.root.join("install.sh"));
+                    if ibus {
+                        cmd.arg("--ibus");
+                    }
+                    let r = cmd.output()?;
                     ensure!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
                     Ok(())
                 },
-                |s, _| {
+                move |s, _| {
                     s.close();
                     s.refresh();
-                    s.note("请重新登录后切换到 InkFlow");
+                    s.note(if ibus {
+                        "请重新登录，在系统键盘设置中添加中文输入源 InkFlow"
+                    } else {
+                        "请重新登录后切换到 InkFlow"
+                    });
                 },
             ),
             _ => self.close(),
@@ -494,12 +501,31 @@ impl State {
                 ("备份当前词频并恢复？", "恢复")
             }
             #[cfg(not(windows))]
-            Install => ("安装 InkFlow 并重启 Fcitx5？", "继续"),
+            Install { ibus } => {
+                if !self.db.base.join(".managed").is_file()
+                    && self.db.root.join("lib/inkflow-ibus").is_file()
+                {
+                    let alternate = !ibus;
+                    buttons = buttons.child(btn(
+                        if *ibus {
+                            "改用 Fcitx5"
+                        } else {
+                            "改用 IBus"
+                        },
+                        move |s, _| s.dialog = Some(Install { ibus: alternate }),
+                    ));
+                }
+                if *ibus {
+                    content =
+                        content.child(hint(tr("IBus 使用系统候选窗，仅支持键盘选词。")).wrap());
+                    ("安装 InkFlow 到 IBus？", "继续")
+                } else {
+                    ("安装 InkFlow 并重启 Fcitx5？", "继续")
+                }
+            }
             Vocab => {
                 content = content.child(field("vocab", &self.a, "", true, |s| &mut s.a));
-                buttons = buttons.child(btn("恢复默认", |s, _| {
-                    s.a = TextEdit::new(include_str!("../../../../app/vocabulary.txt"))
-                }));
+                buttons = buttons.child(btn("清除", |s, _| s.a = TextEdit::default()));
                 ("简拼与英文写法", "保存")
             }
             Word { delete: true } | Adjust { remove: true } => {
@@ -560,21 +586,6 @@ impl State {
                 } else {
                     ("导入个人词条", "导入")
                 }
-            }
-            Packs => {
-                for (name, file) in lexicon::PACKS {
-                    let button = if self.p["packs"].get(name).is_some() {
-                        hint(tr("已添加"))
-                    } else {
-                        btn("添加", move |s, _| {
-                            if s.patch(json!({"packs":{(name):{"enabled":true,"source":file}}})) {
-                                s.close();
-                            }
-                        })
-                    };
-                    content = content.child(compact(name, button));
-                }
-                ("内置词库", "")
             }
             Manage => {
                 let mut list = col()

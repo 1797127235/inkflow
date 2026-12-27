@@ -254,12 +254,31 @@ impl State {
                 ] {
                     body = body.child(section(title));
                     for k in entries.split_whitespace() {
+                        if self.ibus
+                            && matches!(
+                                k,
+                                "traditional"
+                                    | "width"
+                                    | "emoji"
+                                    | "reselect"
+                                    | "theme"
+                                    | "pin"
+                                    | "fix"
+                                    | "unfix"
+                                    | "remove"
+                            )
+                        {
+                            continue;
+                        }
                         if keys.get(k).is_none() {
                             continue;
                         }
                         body =
                             body.child(compact(REG["shortcuts"][k].as_str().unwrap(), self.hot(k)));
                     }
+                }
+                if self.ibus {
+                    return body;
                 }
                 #[cfg(windows)]
                 {
@@ -284,6 +303,14 @@ impl State {
                 .child(personalization_entry(3, "landscape"))
                 .child(personalization_entry(16, "waveform")),
             16 => self.sounds(body),
+            3 if self.ibus => body
+                .child(hint(tr("IBus 使用系统候选窗，仅支持键盘选词。")).wrap())
+                .child(line(
+                    "每页候选数",
+                    step(a["count"].as_i64().unwrap(), 3, 9, |s, n| {
+                        s.set("count", json!(n))
+                    }),
+                )),
             3 => {
                 let mut styles: Items = STYLE
                     .into_iter()
@@ -372,6 +399,9 @@ impl State {
                     "surrounding",
                     "reselect",
                 ] {
+                    if self.ibus && matches!(k, "surrounding" | "reselect") {
+                        continue;
+                    }
                     if a.get(k).is_some() {
                         body = body.child(self.option(k));
                     }
@@ -498,6 +528,9 @@ impl State {
                         body = body.child(section(title));
                     }
                     for k in options.split_whitespace() {
+                        if self.ibus && matches!(k, "paired" | "predict") {
+                            continue;
+                        }
                         if a.get(k).is_some() {
                             body = body.child(self.option(k));
                         }
@@ -548,6 +581,9 @@ impl State {
     }
     #[cfg(not(windows))]
     fn diagnostics(&self, mut body: El) -> El {
+        if self.ibus {
+            return body.child(hint(tr("IBus 使用系统候选窗，仅支持键盘选词。")).wrap());
+        }
         let v = &self.health;
         let mut actions = bar().child(btn("刷新", |s, _| s.diagnose(false)));
         if v["renderer"].is_string() && v["renderer"] != "native" && v["recovering"] != true {

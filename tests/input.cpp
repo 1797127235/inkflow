@@ -56,8 +56,8 @@ int main(int argc, char **argv) {
         r.type("wozaixuexiAI");
         r.first("我在學習 AI");
         r.commit('1', "我在學習 AI");
-        r.type("inkflow");
-        r.commit(' ', "InkFlow");
+        r.type("github");
+        r.commit(' ', "GitHub");
         r.key(INK_UNICODE);
         r.type("+6c49");
         r.commit(' ', "汉");
@@ -75,14 +75,20 @@ int main(int argc, char **argv) {
     {
         Replay r(argv[1], argv[2], argv[3]);
         auto &f = r.frame;
-        for (auto [code, text] : {std::pair{"srf", "输入法"}, {"shuruf","输入法"},
-            {"openai", "OpenAI"}, {"inkflow", "InkFlow"}, {"wjtxy","我今天想要"}, {"xi'an","西安"}, {"vscode","VS Code"}, {"wozaixuexiAI","我在学习 AI"}}) {
+        // With no custom phrases, the pinned dictionary decides order and spelling.
+        r.type("srf");
+        assert(f.count >= 2 && f.words[1] == "输入法"sv);
+        const std::string native_srf = f.words[0];
+        r.commit('2', "输入法");
+        for (auto [code, text] : {std::pair{"shuruf", "输入法"}, {"wsm", "为什么"},
+                                  {"xi'an", "西安"}, {"vscode", "VSCode"},
+                                  {"wozaixuexiAI", "我在学习 AI"}}) {
             r.type(code);
             r.first(text);
             r.commit(' ', text);
         }
         for (auto [code, text] : {std::pair{"nihap", "你好"}, {"mingtianjiudian","明天九点"},
-                {"wjtxqcs","我今天想去超市"}, {"bangwoxiegedockerfile","帮我写个 Dockerfile"},
+                {"bangwoxiegedockerfile","帮我写个 dockerfile"},
                 {"wozaishiyonglinux","我在使用 Linux"}}) {
             r.type(code);
             r.first(text);
@@ -145,8 +151,26 @@ int main(int argc, char **argv) {
         r.commit(' ', "明天九点一刻");
         r.type("woyongGITHUB");
         r.commit(' ', "我用 GITHUB");
+        r.type("jinx");
+        r.first("jinx");
+        assert(f.count >= 2 && f.words[1] == "进行"sv);
+        r.commit('2', "进行");
+        // A Chinese row may consume only a prefix. Match both the committed
+        // text and the remaining composition against a click on the same row.
+        for (auto code : {"python", "anzhuangpython"}) {
+            r.type(code);
+            assert(f.count >= 3);
+            r.key(INK_PICK, 2);
+            const std::string picked = f.commit, remaining = f.raw;
+            assert(f.handled && !picked.empty());
+            ink_clear(r.session);
+            r.type(code);
+            r.key('3');
+            assert(f.handled && f.commit == picked && f.raw == remaining);
+            ink_clear(r.session);
+        }
         r.type("anzhuangpython");
-        r.commit('3',"安装 Python 3");
+        r.commit('0', "安装 python 0");
         r.type("niho"); ink_idle(r.session); r.key(INK_LEFT); r.type("a");
         r.first("你好"); r.commit(' ', "你好");
         std::ofstream(settings)<<"count=9\n";
@@ -175,14 +199,44 @@ int main(int argc, char **argv) {
         r.commit(' ', "person@example.com");
         r.type("vscode");
         r.commit(' ', "VS Code");
-        std::ofstream(settings)<<"vocabulary=srf 私人简拼|rust RUST\n";
+        std::ofstream(settings)
+            << "vocabulary=srf 私人简拼|wjtxqcs 我今天想去超市|inkflow InkFlow|pytorch PyTorch|api API\n";
+        for (auto [code, text] : {std::pair{"wjtxqcs", "我今天想去超市"}, {"inkflow", "InkFlow"},
+                                  {"woyongpytorch", "我用 PyTorch"}, {"zhegeshiapi", "这个是 API"}}) {
+            r.type(code);
+            r.first(text);
+            r.commit(' ', text);
+        }
         r.type("srf");r.first("私人简拼");ink_clear(r.session);
         ink_private(r.session,1);
-        r.type("srf");r.first("输入法");ink_clear(r.session);
+        r.type("srf");r.first(native_srf);ink_clear(r.session);
         ink_private(r.session,0);
         std::ofstream(settings)<<"";
         r.type("python");
-        r.commit('3', "python3");
+        r.commit(INK_ENTER, "python");
+        r.key('3');
+        assert(!f.handled && !*f.raw);
+        r.type("python");
+        r.commit('0', "python0");
+        r.type("python");
+        assert(f.count == 5 && f.has_next);
+        r.commit('6', "python6");
+        r.type("python");
+        r.key(INK_EXPAND);
+        assert(f.count >= 6);
+        auto sixth = std::string(f.words[5]);
+        r.key('6');
+        assert(f.handled && f.commit == sixth);
+        ink_clear(r.session);
+        r.type("firefox");
+        assert(f.count < 3);
+        r.commit('3', "firefox3");
+        std::ofstream(settings) << "versions=0\n";
+        r.type("python");
+        r.key('0');
+        assert(!f.handled && !*f.commit);
+        ink_clear(r.session);
+        std::ofstream(settings) << "";
         r.type("hello@example.com");
         assert(f.url && f.raw == "hello@example.com"sv);
         r.commit(' ', "hello@example.com");
@@ -194,8 +248,8 @@ int main(int argc, char **argv) {
         r.commit(INK_PICK, "我用 GitHub");
         r.commit(',', "，");
         r.type("jintianxierustdaima");
-        r.first("今天写 Rust 代码");
-        r.commit(INK_PICK, "今天写 Rust 代码");
+        r.first("今天写 rust 代码");
+        r.commit(INK_PICK, "今天写 rust 代码");
         r.type("firefoxliulanqi");
         r.commit(' ', "Firefox 浏览器");
         r.type("nihoa");
@@ -246,8 +300,7 @@ int main(int argc, char **argv) {
         r.key(INK_DOWN);
         r.commit(' ', "泥");
 
-        for (auto [keys, word] : {std::pair{"zhegeshiapi", "这个是 API"},
-                                  {"woyongpytorch", "我用 PyTorch"},
+        for (auto [keys, word] : {std::pair{"woyongpytorch", "我用 pytorch"},
                                   {"ninkanzheyanganpaikeyima", "您看这样安排可以吗"},
                                   {"nvzhujueyandetaihaole","女主角演得太好了"}}) {
             ink_clear(r.session);
@@ -299,6 +352,18 @@ int main(int argc, char **argv) {
         r.type("womingtianzaoshangqugongsi");
         r.first("我明天早上去公司");
         r.commit(' ', "我明天早上去公司");
+        // The promoted sentence and displaced leader retain their original
+        // engine indices for direct selection, even after filtering rows.
+        ink_clear(r.session);
+        r.type("womingtianzaoshangqugongsi");
+        assert(f.count >= 2 && f.words[1] == "我命甜枣上去公司"sv);
+        r.commit(INK_PICK, "我命甜枣上去公司", 1);
+        ink_clear(r.session);
+        std::ofstream(settings) << "scheme=xiaohe\nneural=1\n";
+        r.type("womktmzcuhqugssi");
+        r.first("我明天早上去公司");
+        r.commit(INK_PICK, "我明天早上去公司");
+        ink_clear(r.session);
         // This case deliberately starts from the unrescored lattice sentence.
         std::ofstream(settings) << "correct=0\nneural=0\n";
         r.type("womingtianzaoshangqugongsi");

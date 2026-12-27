@@ -2,7 +2,9 @@
 import os, re, sys, shutil, subprocess, platform, time, tempfile, fcntl
 from pathlib import Path
 from gi.repository import Gio
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from shlex import quote
+from xml.sax.saxutils import escape
 
 os.umask(0o077)
 root = Path(__file__).resolve().parents[1]
@@ -14,7 +16,12 @@ ext = data / "gnome-shell/extensions" / uuid
 base = data / "inkflow"
 addon = data / "fcitx5/addon/inkflow.conf"
 im = data / "fcitx5/inputmethod/inkflow.conf"
+if sys.argv[1:] not in (["install"], ["install", "--ibus"], ["uninstall"]):
+    raise SystemExit("manage.py install [--ibus] | uninstall")
 install = sys.argv[1] == "install"
+component = base / "ibus/inkflow.xml"
+environment = config / "environment.d/90-inkflow-ibus.conf"
+ibus = "--ibus" in sys.argv if install else component.is_file()
 ident = "InkFlow 0.18"
 desktop = data / "applications/io.github.inkflow.Studio.desktop"
 marker = "# " + ident + "\n"
@@ -135,7 +142,54 @@ def stopped():
                 print(tr("Fcitx5 未自动启动。请重新登录。", "Fcitx5 未自動啟動。請重新登入。", "Fcitx5 did not restart. Sign out and sign in again."))
 
 
-managed = (base, ext, addon, im, desktop)
+managed = (base, desktop) if ibus else (base, ext, addon, im, desktop)
+
+
+def ibus_environment():
+    # IBus does not search XDG_DATA_HOME automatically. Keep existing paths.
+    return marker + 'IBUS_COMPONENT_PATH="${IBUS_COMPONENT_PATH:-/usr/share/ibus/component}:' + str(component.parent) + '"\n'
+
+
+def register_ibus():
+    # Command lines are parsed by GLib after XML decoding.
+    atomic(component, f"""<?xml version="1.0" encoding="utf-8"?>
+<component>
+  <name>org.freedesktop.IBus.InkFlow</name>
+  <description>InkFlow Pinyin</description>
+  <exec>{escape(quote(str(base / "lib/inkflow-ibus")))}</exec>
+  <version>0.18.0</version>
+  <license>Unspecified</license>
+  <author>InkFlow</author>
+  <homepage>https://github.com/1797127235/inkflow</homepage>
+  <textdomain>inkflow</textdomain>
+  <engines>
+    <engine>
+      <name>inkflow</name>
+      <longname>InkFlow</longname>
+      <language>zh_CN</language>
+      <layout>us</layout>
+      <rank>80</rank>
+      <symbol>墨</symbol>
+      <icon_prop_key>InputMode</icon_prop_key>
+      <icon>{escape(str(base / "app/assets/inkflow.svg"))}</icon>
+      <setup>{escape(quote(str(base / "start.sh")))}</setup>
+    </engine>
+  </engines>
+</component>
+""")
+    atomic(environment, ibus_environment())
+
+
+def invalidate_ibus_cache():
+    # The daemon checks cached directory timestamps, not IBUS_COMPONENT_PATH.
+    # Let the next login rebuild the generated user cache with its own environment.
+    cache = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    registry = cache / "ibus/bus/registry"
+    if cache.is_absolute() and registry.is_file() and not registry.is_symlink():
+        with registry.open("rb") as f:
+            if f.read(4) == b"IBUS":
+                registry.unlink()
+
 
 
 def installed_version():
@@ -187,7 +241,7 @@ def install_transaction(settings, upgrading):
     if not install:
         yield None
         return
-    files = [profile] + [
+    files = [environment if ibus else profile] + [
         data / "inkflow-studio" / name
         for name in ("settings.json", "keymap.json", "applications.conf")
     ]
@@ -198,7 +252,7 @@ def install_transaction(settings, upgrading):
             tr(f"无法安全更新 {path}", f"無法安全更新 {path}", f"Cannot safely update {path}"),
         )
         before[path] = path.read_bytes() if path.exists() else None
-    previous = {
+    previous = {} if ibus else {
         k: settings.get_strv(k) for k in ("enabled-extensions", "disabled-extensions")
     }
     data.mkdir(parents=True, exist_ok=True)
@@ -230,7 +284,8 @@ def install_transaction(settings, upgrading):
             for k, v in previous.items():
                 if list(settings.get_strv(k)) != list(v):
                     require(settings.set_strv(k, v), tr("无法恢复扩展设置。", "無法恢復擴充套件設定。", "Could not restore extension settings."))
-            Gio.Settings.sync()
+            if not ibus:
+                Gio.Settings.sync()
         except BaseException:
             print(tr("恢复未完成，请保留备份目录", "恢復未完成，請保留備份目錄", "Recovery incomplete. Keep the backup at"), temp, file=sys.stderr)
             raise
@@ -248,17 +303,9 @@ def main():
         tr("不支持的用户目录格式。", "不支援的使用者目錄格式。", "Unsupported home directory path."),
     )
     require(
-        shutil.which("fcitx5") and shutil.which("fcitx5-remote"), tr("请先安装 Fcitx5。", "請先安裝 Fcitx5。", "Install Fcitx5 first.")
-    )
-    require(
-        profile.is_file() and not profile.is_symlink(),
-        tr("请先在 Fcitx5 配置中添加常用输入法，并使用普通的 profile 文件。", "請先在 Fcitx5 配置中新增常用輸入法，並使用普通的 profile 檔案。", "Configure an input method in Fcitx5 and use a regular profile file."),
-    )
-    require(
         platform.machine() == "x86_64" and platform.system() == "Linux",
         tr("仅支持 Linux x86_64。", "僅支援 Linux x86_64。", "Linux x86_64 is required."),
     )
-    settings = Gio.Settings.new("org.gnome.shell")
     # Serialize install and uninstall requests.
     # Hold a process-scoped lock until exit, including the Fcitx restart.
     data.mkdir(parents=True, exist_ok=True)
@@ -267,35 +314,57 @@ def main():
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         raise SystemExit(tr("已有安装或卸载操作正在进行，请稍后重试。", "已有安裝或解除安裝操作正在進行，請稍後重試。", "Another installation or removal is in progress. Try again later."))
+    if base.exists():
+        require(ibus == component.is_file(), tr("请先卸载另一种输入框架的 InkFlow。", "請先解除安裝另一種輸入框架的 InkFlow。", "Uninstall the other InkFlow input framework first."))
+    if ibus:
+        require(not re.search(r'[:$]', str(data)), tr("IBus 不支持此目录名。", "IBus 不支援此目錄名稱。", "Unsupported directory name for IBus."))
+        require(not environment.is_symlink() and
+                (not environment.exists() or (base.is_dir() and environment.is_file()
+                                              and environment.read_text() == ibus_environment())),
+                tr("IBus 环境配置已被修改。", "IBus 環境設定已被修改。", "IBus environment file is not owned by InkFlow or has changed."))
+        if install:
+            require(shutil.which("ibus-daemon") and (root / "lib/inkflow-ibus").is_file(),
+                    tr("请安装 IBus 并使用包含 IBus 引擎的安装包。", "請安裝 IBus 並使用包含 IBus 引擎的安裝包。", "Install IBus and use a package built with the IBus engine."))
+        settings = None
+    else:
+        require(
+            shutil.which("fcitx5") and shutil.which("fcitx5-remote"), tr("请先安装 Fcitx5。", "請先安裝 Fcitx5。", "Install Fcitx5 first.")
+        )
+        require(
+            profile.is_file() and not profile.is_symlink(),
+            tr("请先在 Fcitx5 配置中添加常用输入法，并使用普通的 profile 文件。", "請先在 Fcitx5 配置中新增常用輸入法，並使用普通的 profile 檔案。", "Configure an input method in Fcitx5 and use a regular profile file."),
+        )
+        settings = Gio.Settings.new("org.gnome.shell")
     version_before = installed_version() if install else None
     if install:
-        require(
-            shutil.which("gnome-shell") and shutil.which("ldd"),
-            tr("缺少 GNOME Shell 或 ldd。", "缺少 GNOME Shell 或 ldd。", "GNOME Shell or ldd is missing."),
-        )
+        require(shutil.which("ldd"), "ldd is required")
         if version_before:
             print(tr(f"正在从 {version_before} 更新至 {ident}，保留个人数据和主题。", f"正在從 {version_before} 更新至 {ident}，保留個人資料和主題。", f"Updating {version_before} to {ident}. Personal data and themes will be kept."))
-        require(
-            re.search(
-                r"\b50\.",
-                subprocess.check_output(["gnome-shell", "--version"], text=True),
-            ),
-            tr("本包仅支持 GNOME Shell 50。", "本包僅支援 GNOME Shell 50。", "This package requires GNOME Shell 50."),
-        )
-        version = subprocess.check_output(
-            ["fcitx5", "--version"], text=True, stderr=subprocess.STDOUT
-        )
-        found = re.search(r"(\d+)\.(\d+)\.(\d+)", version)
-        require(
-            found and tuple(map(int, found.groups())) >= (5, 1, 19),
-            tr("需要 Fcitx5 5.1.19 或更新版本。", "需要 Fcitx5 5.1.19 或更新版本。", "Fcitx5 5.1.19 or later is required."),
-        )
+        if not ibus:
+            require(shutil.which("gnome-shell"), "GNOME Shell is required")
+            require(
+                re.search(
+                    r"\b50\.",
+                    subprocess.check_output(["gnome-shell", "--version"], text=True),
+                ),
+                tr("本包仅支持 GNOME Shell 50。", "本包僅支援 GNOME Shell 50。", "This package requires GNOME Shell 50."),
+            )
+            version = subprocess.check_output(
+                ["fcitx5", "--version"], text=True, stderr=subprocess.STDOUT
+            )
+            found = re.search(r"(\d+)\.(\d+)\.(\d+)", version)
+            require(
+                found and tuple(map(int, found.groups())) >= (5, 1, 19),
+                tr("需要 Fcitx5 5.1.19 或更新版本。", "需要 Fcitx5 5.1.19 或更新版本。", "Fcitx5 5.1.19 or later is required."),
+            )
         require(
             Path("/usr/bin/bwrap").is_file()
             and Path("/usr/bin/prlimit").is_file(),
             tr("请安装 bubblewrap 和 util-linux。", "請安裝 bubblewrap 和 util-linux。", "Install bubblewrap and util-linux."),
         )
         for f in (root / "lib").rglob("*"):
+            if f.name == ("libinkflow.so" if ibus else "inkflow-ibus"):
+                continue
             if not f.is_file():
                 continue
             ld = subprocess.run(
@@ -315,29 +384,29 @@ def main():
         )
     else:
         require(
-            base.exists() or ext.exists() or im.exists() or addon.exists(),
+            any(p.exists() for p in managed if p != desktop),
             tr("当前用户没有安装此原型。", "當前使用者沒有安裝此原型。", "InkFlow is not installed for this user."),
         )
-        for p in [base, ext]:
-            if p.exists():
-                require(
-                    not p.is_symlink() and (p / ".managed").read_text() == ident,
-                    tr("无法确认归属，已停止。", "無法確認歸屬，已停止。", "Cannot verify ownership. Stopping."),
-                )
-        for p in [addon, im, desktop]:
-            if p.exists():
-                require(
-                    not p.is_symlink() and p.read_text().startswith(marker),
-                    tr("配置文件归属不明确，已停止。", "配置檔案歸屬不明確，已停止。", "Cannot verify configuration ownership. Stopping."),
-                )
-    profile_text(profile.read_text())
-    with stopped(), install_transaction(settings, version_before) as previous_install:
+        for path in managed:
+            if not path.exists() and not path.is_symlink():
+                continue
+            directory = path in (base, ext)
+            stamp = path / ".managed" if directory else path
+            require(
+                not path.is_symlink() and not stamp.is_symlink() and stamp.is_file()
+                and (stamp.read_text() == ident if directory else stamp.read_text().startswith(marker)),
+                tr("无法确认归属，已停止。", "無法確認歸屬，已停止。", "Cannot verify ownership. Stopping."),
+            )
+    if not ibus:
+        profile_text(profile.read_text())
+    framework = nullcontext() if ibus else stopped()
+    with framework, install_transaction(settings, version_before) as previous_install:
         if not install and (base / "themes").is_dir():
             save = data / ("inkflow-themes-" + str(time.time_ns()))
             shutil.copytree(base / "themes", save, symlinks=True)
             print(tr("主题备份", "主題備份", "Theme backup"), save)
-        old = profile.read_text()
-        new = profile_text(old)
+        old = "" if ibus else profile.read_text()
+        new = "" if ibus else profile_text(old)
         if old != new:
             backup = profile.with_name(
                 "profile.before-inkflow-" + sys.argv[1] + "-" + str(time.time_ns())
@@ -399,6 +468,19 @@ Categories=Utility;
 Keywords=InkFlow;Pinyin;水杉;拼音;输入法;
 """,
             )
+        if ibus:
+            if install:
+                register_ibus()
+                invalidate_ibus_cache()
+                print(tr("请注销并登录，在系统键盘设置中添加中文输入源 InkFlow。", "請登出並登入，在系統鍵盤設定中新增中文輸入來源 InkFlow。", "Sign out and back in, then add InkFlow under Chinese in keyboard settings."))
+            else:
+                invalidate_ibus_cache()
+                environment.unlink(missing_ok=True)
+                desktop.unlink(missing_ok=True)
+                shutil.rmtree(base)
+                print(tr("已移除 IBus 引擎，保留个人词库和设置。请重新登录。", "已移除 IBus 引擎，保留個人詞庫和設定。請重新登入。", "IBus engine removed. Personal dictionaries and preferences were kept. Sign in again."))
+            return
+        if install:
             ext.mkdir(parents=True)
             atomic(ext / ".managed", ident)
             shutil.copytree(root / "extension", ext, dirs_exist_ok=True)

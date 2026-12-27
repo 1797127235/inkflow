@@ -8,7 +8,16 @@
 - 輸入習慣 → 介面語言、中文輸出。選擇「繁體」後重新輸入拼音即可看到繁體候選。
 - Input → Interface language or Chinese output. Select Traditional to show and commit traditional characters. English mode is unchanged.
 
-## 一次按键如何上屏
+## IBus 原生接入（预览）
+
+[IBus 引擎](ibus/engine.cpp) 由 IBus 守护进程按需启动，动态链接系统 libibus-1.0（LGPL-2.1+，见 [许可](../../licenses/IBus-copyright)）和已有的 libxkbcommon。它独立调用 [C ABI](../core/input.h)，与 Fcitx5 共用[应用策略](plugin/applications.h)和[快捷键文件解析](plugin/keymap.h)。解码、调序、数字选词和上屏均由原来的 Rust 会话处理。使用方法和差异见 [IBus 预览](../../docs/GUIDE.md#ibus-预览)。
+
+- 每个引擎实例持有一个会话。同一实例可被 IBus 交给不同输入框。焦点、字段类型变化或停用时丢弃组词，用 `IBUS_ENGINE_PREEDIT_CLEAR` 避免失焦上屏。将 UTF-8 字节偏移换成字符位置后发布预编辑。只在客户端提供程序名时匹配应用规则。
+- 原生 LookupTable 只显示核心当前页。IBus 的 CandidateClicked 未携带输入上下文和候选页令牌，当前忽略这条消息，避免延迟点击选中另一页。快捷键选第二或第三项仍校验当前页令牌。
+- `install.sh --ibus` 生成用户数据目录下的 `inkflow/ibus/inkflow.xml` 和用户配置目录下的 `environment.d/90-inkflow-ibus.conf`，在原有 `IBUS_COMPONENT_PATH` 或系统组件路径后追加本目录。清理可识别的 IBus 用户注册缓存，由重新登录后的守护进程重建。系统组件、Fcitx5 配置和 GNOME 扩展保持原状。
+- 在仓库完整构建后或解压目录中运行 `bash tests/ibus.sh`。测试使用临时 HOME、XDG 目录、D-Bus、IBus 守护进程和两个输入上下文，检查安装、升级、获取焦点、预编辑、选词、隐私和卸载。它不启动 GNOME Shell，桌面面板外观和实际键盘输入要另行验收。
+
+## Fcitx5 一次按键如何上屏
 
 1. [Fcitx5 插件](plugin/inkflow.cpp) 根据输入框、应用规则和快捷键处理按键，向 [Rust 核心](../core/src/session.rs) 发送输入事件。
 2. 水杉 Session 生成候选。InkFlow 根据设置调整首选、合并重复显示项，并保留显示行对应的引擎下标。
@@ -20,10 +29,10 @@
 - v0.18 直接依赖 [msime-engine 0.2.0 的 Session](https://docs.rs/crate/msime-engine/0.2.0/source/src/session/mod.rs)，使用 `segment_raw_boundaries`、`set_caret`、`expand_initial_candidates`。调频次数走 `FrequencyAdjustmentOptions`，详情只在显式请求时读取 [水杉离线释义](https://docs.rs/crate/msime-engine/0.2.0/source/src/host/glosses.rs)。调权页调用 `stream_dictionary_state` 和 [edit_bundled_dictionary_entry](https://docs.rs/crate/msime-engine/0.2.0/source/src/user_dictionary/bundled.rs)，与用户自己新增的词条分开。
 - [Fcitx5 的 InputMethodEngineV3](https://github.com/fcitx/fcitx5/blob/5.1.19/src/lib/fcitx/inputmethodengine.h) 负责子模式标签和预编辑点击。仅把可映射到原始拼音的 ASCII 位置发送给核心。`INK_CARET` 用 `row` 传原始字母偏移，复用令牌校验。`*-native` 规则只覆盖该应用的候选窗。
 - [Rune](https://github.com/anomalyco/rune/tree/fe9b5cfd5409a32d66958d3ecad4645197ae2c75/crates/rune-text) 提供文字测量。长行截断采用二分查找，保留完整候选供详情和上屏使用。CPU 与 GPU 共用同一排版路径。
-- `installer/manage.py` 先核对五处安装标记。升级时在同一个数据目录暂存原件，保留用户目录中的词库和主题记录，重建运行配置。安装期异常会触发恢复。配置写入依赖原子替换，多文件升级不能抵抗断电。
-- `InkFrame.tool` 同步当前本地模式。计算、日期、Unicode、符号、拆字均通过水杉 Session 的字符入口处理，表情按需调用 Fcitx5 的 IEmoji::query。英文词表复用水杉 QuickPhrase，保留原候选索引供点击和上屏。
+- `installer/manage.py` 按框架核对安装标记。Fcitx5 检查安装目录、扩展、插件、输入法和应用入口，IBus 检查安装目录和应用入口，并单独核对注册文件与环境配置。升级时在同一个数据目录暂存原件，保留用户目录中的词库和主题记录，重建运行配置。安装期异常会触发恢复。配置写入依赖原子替换，多文件升级不能抵抗断电。
+- `InkFrame.tool` 同步当前本地模式。计算、日期、Unicode、符号、拆字均通过水杉 Session 的字符入口处理，表情按需调用 Fcitx5 的 IEmoji::query。用户导入的独立词库和快捷短语使用水杉 QuickPhrase，保留原候选索引供点击和上屏。
 - `applications.conf` 的 `renderer` 接受 auto（默认）、native、cpu、gpu，单应用 `rule.<id>=native` 走原生列表。切换时释放上一套画面和 IPC。卸载插件时直接回收子进程，避免重新启用已停止的 Fcitx5 事件循环。
-- `core/src/config.rs` 把纠错、光标后编辑、英文候选数量、符号及快捷短语映射到水杉的 `SessionOptions`。简拼使用 `QuickPhraseEntry` 和原生词行。`core/src/session.rs` 处理候选排序、显示、去重、改句、点选和上屏。避免依赖上游为自家产品保留的隐藏 host 接口。
+- `core/src/config.rs` 把纠错、光标后编辑、英文候选数量、符号及快捷短语映射到水杉的 `SessionOptions`。简拼使用 `QuickPhraseEntry` 和原生词行。`core/src/session.rs` 处理候选排序、显示、去重、改句、点选和上屏。当前有两处使用水杉内部接口，分别是 `ranking.rs` 的整句重排和 `session.rs` 的 F8 离线释义。升级时需核对这两处调用。
 - `core/input.h` 和 Rust 的帧结构支持 9 项。固定位置仍限制在 1～5。插件、查词程序、Rune 面板和 Shell 扩展须一起升级。旧 ABI 不能混用。Fcitx5 支持定位提交时调用 `commitStringWithCursor`，否则用客户端预编辑暂存右符号。失焦、离开输入法、敏感字段和显式取消均需丢弃它。
 - `desktop/src/lexicon.rs` 仅读取文本数据，词条交给 `inkflow-dict` 按水杉公开接口校验和写入。批量清理先在本地备份，然后再次对比词条内容和权重。无痕模式由插件在当前进程维护，核心切换到基础会话时丢弃正在使用的个人会话。
 - [设置中心](../desktop/src/settings/) 使用 Rune 原生控件。默认快捷键来自 [shortcuts.conf](../../app/shortcuts.conf)。Rust 配置层生成 keymap.conf 和 input.conf。插件使用 Fcitx5 Key 与 GlobalConfig 解析按键，保留系统全局绑定。
@@ -32,12 +41,14 @@
 - [主题管理](../desktop/src/themes.rs) 基于 [nocturne](../../themes/nocturne/) 生成墨黑、细线和白瓷，负责导入、校验、发布与撤销。
 - core/ 是可独立构建的 Rust 库，同时生成静态库和动态库。通过 Cargo 直接依赖 `msime-engine = 0.2.0`。平台提供资源与数据路径，每个输入上下文在同一事件线程持有一个水杉 `Session`。core/input.h 定义抽象键、带版本的选词操作和 UTF-8 预编辑范围。调用方须在下一次调用前复制输出。Windows 使用同一 Rust 核心，平台接入见 [Windows 文档](../windows/README.md)。
 - core/src/config.rs 分开基础与学习数据路径。无个人路径的预览始终关闭学习。组词起始读取设置，映射到 `SessionOptions`。水杉负责拼音、组句、混输、纠错、改句和学习。
-- core/src/session.rs 读取 `display_snapshot` 和 `candidate_revision`。`preferred` 处理简拼词表、时间短语、英文写法和同读音模型候选。`final_neighbor` 单独处理全拼末尾邻键误触。满足条件时检查前 18 行，隐藏显示重复的完整候选，保留消耗拼音范围不同的前缀候选。选词调用 `select` 或 `finish`，改句从高亮候选进入 `conversion_left_from`。如引擎同时改动邻字，保留用户未选中的文字，放弃该次整句学习。
+- core/src/session.rs 读取 `display_snapshot` 和 `candidate_revision`。`preferred` 处理用户简拼、时间短语和英文写法。启用神经排序且没有其他候选被提前时，`Ranker::choose` 决定是否调整首选。`final_neighbor` 单独处理全拼末尾邻键误触。满足条件时检查前 18 行，隐藏显示重复的完整候选，保留消耗拼音范围不同的前缀候选。选词调用 `select` 或 `finish`，改句从高亮候选进入 `conversion_left_from`。如引擎同时改动邻字，保留用户未选中的文字，放弃该次整句学习。
 - plugin/lookup.cpp 逐行使用同一输入核心，ui/src/studio.rs 使用相同 TSX 和真实字体测量，返回 RGBA 和点击区域。
-- plugin/applications.h 根据 Fcitx5 的 `program()` 与 `capabilityFlags()` 选择输入模式。应用策略由设置中心发布到 inkflow-studio/applications.conf，手动切换的语言由插件使用 `StandardPaths::safeSave` 写入 modes.conf。重获焦点或字段类型变化时丢弃上一段预编辑和临时上下文。
-- 全拼由水杉解码，关闭逐切分的 `neural_keyboard`，调用水杉使用的 `chinese-ime-lm 0.2.1` 的 `Reranker::log_probabilities`，对合并后的前 16 行中等长、覆盖全部按键的候选统一评分。四字以上完整全拼可跨切分比较，手动分隔符和简拼保持同一读音。整句使用水杉的 `WordItem::static_evidence` 计算逐字词网格分，结合语言模型和有限的“得”字补语规则。词典同音词需要上下文，改序门槛高于组句。模型权重由各输入框共享，前缀缓存独立。没有模型时使用原候选。双拼保留原生 `neural_keyboard` 和 `set_rescoring_context`。英文识别、网址和后续词联想来自水杉。上下文调到首位的词典候选通过空格确认时，用水杉的 `set_frequency_adjustment` 暂停本次调频，选词后立即恢复。重选使用 `INK_REPLACE` 先核对原生候选能否覆盖整段拼音，避免把未上屏的前缀写进词频。数字键在完整英文词和普通选词之间的分配由 core/src/session.rs 处理。
+- `plugin/applications.h` 根据应用标识和字段类型选择输入模式。Fcitx5 从 `program()` 和 `capabilityFlags()` 取值，IBus 从焦点事件和输入用途取值。设置中心发布 `inkflow-studio/applications.conf`，两个入口分别维护 `modes.conf` 中的应用语言记忆。重获焦点或字段类型变化时丢弃上一段预编辑和临时上下文。
+- 全拼由水杉解码，关闭逐切分的 `neural_keyboard`。启用神经排序后，共享核心通过 [水杉输入运行时使用的重排函数](https://github.com/metasequoiaime/msime/blob/9677977c315bc8c775b790dd4509f7f92af96041/crates/input-runtime/src/runtime.rs#L2802-L2837) `msime_engine::ordering::rerank_pick` 选择整句首选。该模块是水杉内部接口，升级引擎时需核对 `ranking.rs` 中的候选映射和评分单位。模型权重由各输入框共享，前缀缓存独立。没有模型时保留原顺序。
+- InkFlow 从前 16 行筛选覆盖全部按键的等长整句，水杉最多比较其中 9 项。四字以上完整全拼可跨切分比较，手动分隔和简拼保持同一读音。传给水杉的词网格分沿用原来的 0.2 权重和“得”字补语加分。全拼词典同音词单独使用水杉的 `rerank_context` 和语言模型，只有前文明确支持时才调整首选。
+- 双拼保留水杉原生 `neural_keyboard` 和 `set_rescoring_context`，避免多条同音整句挤掉首页的其他读法。英文识别、网址和后续词联想来自水杉。上下文调到首位的词典候选通过空格确认时，用水杉的 `set_frequency_adjustment` 暂停本次调频，选词后立即恢复。重选使用 `INK_REPLACE` 先核对原生候选能否覆盖整段拼音，避免把未上屏的前缀写进词频。数字键在完整英文词和普通选词之间的分配由 core/src/session.rs 处理。
 - plugin/inkflow.cpp 实现 Fcitx5 输入法引擎、每输入上下文一个水杉会话、候选修订号校验、提交、回退及 Shell 和渲染器之间的协调。
-- IBus 输入时，在更新预编辑前记录当前行的插入位置。横向滚动时不跟随越界的拼音末尾。换行、缩放、切换输入框或结束组词时重新定位。
+- 经 Fcitx5 的 IBus 前端输入时，在更新预编辑前记录当前行的插入位置。横向滚动时不跟随越界的拼音末尾。换行、缩放、切换输入框或结束组词时重新定位。
 - 自动模式先启动 Rune CPU。主题有动画、声明需要 GPU 或 CPU 绘制失败时，渲染进程请求切换。新进程在独立缓冲区完成预热后接管当前页，旧进程退出。手动模式固定后端。
 - ui/src/main.rs 是独立的 Rune 渲染进程。Fcitx5 经 SOCK_SEQPACKET 发送当前页，「Rune 静态」模式用 Rune 的 CpuPainter、Scene 和文字图集直接绘制，转换预乘 BGRA 为 RGBA。「Rune 动画」模式保留 GPU 离屏绘制和回读。两者都使用三个 memfd 槽位。D-Bus 传递文件描述符、帧号、锚点和点击区域。Shell 异步读出本帧并上传纹理。「系统候选」模式不启动渲染进程。
 - [ui/src/theme.rs](../ui/src/theme.rs) 处理磁盘主题、试排、热替换与回退。ui/src/join.rs 负责文字与候选布局，将 Rune 轮廓按奇偶规则转换为水平命中条。ui/src/generated.rs 是本版已生成的绑定快照。[SDK](../../sdk/README.md) 包含 TypeScript 声明与运行时工具。[themes](../../themes/) 下的 12 套横排主题和 5 套实验主题会随程序安装。[docs/themes](../../docs/themes/) 中的 6 个 JSON 是供用户手动导入的示例，打包时随文档复制，不注册为内置主题。构建时嵌入 SDK 与兜底的素笺，正常使用时从安装目录读取主题。
@@ -50,7 +61,7 @@
 
 用同一套词库对比新旧版时，执行 `bash tests/compare.sh 旧版解压目录/lib [typing-chat-v1.tsv] [typing-tatoeba-v1.tsv]`。脚本分别载入两份动态库，输出失配明细、首选、前五、空格上屏和逐键耗时分位数。详见[验证记录](../../docs/VERIFICATION.md)。
 
-完成根目录构建后，执行 `bash tests/quality.sh` 或 `bash tests/quality.sh /绝对路径/词表.tsv`。每行依次为类别、按键、预期首选，以制表符分隔。按键限英文字母和单引号。程序输出输入及前五候选，请勿使用敏感语料。`normal` 类别另与关闭纠错的会话比较。详见[口径与记录](../../docs/VERIFICATION.md#inkflow-0150)。
+完成根目录构建后，执行 `bash tests/quality.sh` 或 `bash tests/quality.sh /绝对路径/词表.tsv`。每行依次为类别、按键、预期首选，以制表符分隔。按键限英文字母和单引号。程序输出输入及前五候选，请勿使用敏感语料。`normal` 类别另与关闭纠错的会话比较。详见[当前验证口径](../../docs/VERIFICATION.md#如何复查-linux-版本)。
 
 ## 性能与故障处理
 
@@ -74,18 +85,18 @@ HOME="$tmp" "$tmp/measure" "$PWD/resources" "$tmp/profile"
 
 ## 从源码重新构建
 
-以下命令均从**仓库根目录**执行。参见 [依赖与安装步骤](../../README.md#安装与试用)。首次构建需要 Rustup、Rust 1.99.1、Python 3.12 以上、binutils、C++20、GNU Make、util-linux 和 Fcitx5、ALSA 开发头文件（含 `libasound2-dev`）。
+以下命令均从**仓库根目录**执行。参见 [依赖与安装步骤](../../README.md#安装与试用)。首次构建需要 Rustup、Rust 1.99.1、Python 3.12 以上、binutils、C++20、GNU Make、util-linux 和 Fcitx5、ALSA 开发头文件（含 `libasound2-dev`）。同时构建 IBus 引擎需要 `libibus-1.0-dev`、`libxkbcommon-dev` 和 `pkg-config`。缺少开发包会跳过该引擎，并移除上一次构建的 IBus 二进制，避免误打包。
 
 | 命令 | 作用 | 产物 |
 | --- | --- | --- |
 | `bash build.sh` | 准备词库和模型，编译所有组件，更新根目录 `lib/`，生成并校验安装包 | `build/InkFlow-0.18.0-Ubuntu26.04-x86_64.tar.gz` |
 | `bash source/linux/build.sh` | 编译以下两组程序 | `source/linux/build/` |
-| `bash source/linux/build.sh plugin` | 两种 CPU 目标的输入核心、词典工具、Fcitx5 插件和查词工具 | `source/linux/build/` |
+| `bash source/linux/build.sh plugin` | 两种 CPU 目标的输入核心、词典工具、Fcitx5 插件、可选的 IBus 引擎和查词工具 | `source/linux/build/` |
 | `bash source/linux/build.sh ui` | Rune 候选窗、设置中心、配置工具与 MCP 服务 | `source/linux/build/` |
 
 插件默认查找 `/usr/include/Fcitx5`。可用 `FCITX_HEADERS` 指定包含 Core、Config、Utils、Module 的目录。核心使用 Cargo 的 `release` 配置，面板和桌面程序共用 `prototype` 配置。
 
-**局部编译不会更新根目录的 `lib/` 或安装包。** [回放检查](../../docs/VERIFICATION.md#如何复查当前版本)使用根目录的可执行文件和缓存中的核心静态库。改完代码后先运行 `bash build.sh`，避免混用新旧产物。升级已有安装请使用新包内的 `bash install.sh`，详见[安装与试写](../../docs/GUIDE.md#安装与试写)。
+**局部编译不会更新根目录的 `lib/` 或安装包。** [回放检查](../../docs/VERIFICATION.md#如何复查-linux-版本)使用根目录的可执行文件和缓存中的核心静态库。改完代码后先运行 `bash build.sh`，避免混用新旧产物。升级时使用新包中的脚本，Fcitx5 执行 `bash install.sh`，IBus 执行 `bash install.sh --ibus`，详见[安装与试写](../../docs/GUIDE.md#安装与试写)。
 
 ## 构建缓存与隔离测试
 

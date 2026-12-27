@@ -61,11 +61,15 @@ def run(directory):
             call("theme_list", deny=True)
             grants(settings=True, themes=True, shortcuts=True, applications=True,
                    phrases=True, scenes=True, diagnostics=True, packs=True)
+            initial = call("config_describe")
+            assert initial["phrases"] == initial["packs"] == {}
+            assert "source" not in initial["schema"]["packs"]
             patch = dict(settings={"count": 7, "sound_pack": "wood", "sound_volume": 36,
                                    "sound_select": False}, shortcuts={"switch": "Control+F8"},
                          applications={"inkflow-smoke": "en"},
                          scenes={"办公": {"apps": ["inkflow-smoke"], "language": "zh", "theme": "moonrise"}},
-                         phrases={"weeknote": "本周总结"}, packs={"开发": {"source": "technology", "enabled": False}})
+                         phrases={"weeknote": "本周总结"},
+                         packs={"项目": {"entries": [["xiangmuzhoubao", "项目周报"]], "enabled": False}})
             assert not call("config_apply", preview=True, **patch)["applied"]
             assert not (profile / "work/input.conf").exists()
             host = start("Host")
@@ -77,6 +81,7 @@ def run(directory):
             assert host.poll() is None and status["host"] and status["ready"], status
             assert call("config_apply", **patch)["applied"]
             assert call("config_export")["settings"]["count"] == 7
+            assert call("config_export")["packs"] == patch["packs"]
             published = (profile / "work/input.conf").read_text(encoding="utf-8").splitlines()
             assert {"sound_pack=wood", "sound_volume=36", "sound_select=0"} <= set(published)
             with start("Smoke", "--preferences") as smoke:

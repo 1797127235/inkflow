@@ -318,7 +318,7 @@ int main(int argc, char **argv) try {
         CHECK(!page.words.empty() && page.words.front() == L"中國");
         CHECK(press(client, '1').commit == L"中國");
         CHECK(type(client, "shurufa ").commit == L"輸入法");
-        CHECK(type(client, "inkflow ").commit == L"InkFlow");
+        CHECK(type(client, "github ").commit == L"GitHub");
         std::cout << "Traditional candidates and commit OK\n";
         return 0;
     }

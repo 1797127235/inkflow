@@ -11,18 +11,21 @@ trap 'rm -rf -- "$tmp"' EXIT
 dest="$tmp/$name"
 mkdir "$dest"
 cp --parents README.md build.sh source/linux/installer/{install,start,theme,uninstall,mcp}.sh \
-    app/shortcuts.conf app/vocabulary.txt app/dictionaries/*.tsv source/linux/installer/manage.py \
+    app/shortcuts.conf source/linux/installer/manage.py \
     app/assets/inkflow.svg sdk/tsconfig.json docs/*.md docs/themes/{dark,light}.png \
     docs/themes/{obsidian,liquid,sumi,aurora,mono,retro}.json \
     source/linux/extension/{extension.js,placement.js,metadata.json} \
     sdk/{README.md,example.tsx.txt,graphics.ts,sdk.tsx,types.d.ts,celadon/index.tsx,celadon/manifest.json} \
-    tests/{terms.tsv,tatoeba.awk,compare.cpp,compare.sh,context.tsv,chat.awk,quality.sh,quality.tsv,check.sh,isolated.sh,bus.conf,input.cpp,latency.cpp} \
+    tests/{terms.tsv,tatoeba.awk,compare.cpp,compare.sh,context.tsv,chat.awk,quality.sh,quality.tsv,check.sh,isolated.sh,ibus.sh,ibus.cpp,bus.conf,input.cpp,latency.cpp} \
     source/{Cargo.toml,Cargo.lock,README.md,engine.py,prepare.py,pins.json} source/windows/README.md source/linux/{README.md,cache.sh,kache.toml,build.sh,package.sh} \
     source/sound/{Cargo.toml,src/*.rs,samples/*.wav,samples/KEYBOARDS.md} source/desktop/{Cargo.toml,src/*.rs,src/registry.json,src/locale.json,src/bin/*.rs,src/settings/*.rs} \
     source/core/{input.h,Cargo.toml,examples/quality.rs,src/*.rs,src/bin/*.rs} \
-    source/linux/plugin/{Makefile,inkflow.cpp,health.h,lookup.cpp,shortcuts.h,applications.h} source/ui/{Cargo.toml,src/*.rs} \
+    source/linux/plugin/{Makefile,inkflow.cpp,health.h,lookup.cpp,shortcuts.h,applications.h,keymap.h} source/linux/ibus/{engine.cpp,keys.h} source/ui/{Cargo.toml,src/*.rs} \
     source/bindings/{generate.py,spec/*,generated/*,tools/Cargo.toml,tools/Cargo.lock,tools/src/*.rs} \
     lib/{libinkflow_core.so,glibc-hwcaps/x86-64-v3/libinkflow_core.so,libinkflow.so,inkflow-lookup,inkflow-dict,inkflow-panel,inkflow-settings,inkflow-mcp,inkflow-config} "$dest"
+if [[ -x lib/inkflow-ibus ]]; then
+    cp lib/inkflow-ibus "$dest/lib/"
+fi
 # Preserve the runtime layout used by existing installations and upgrades.
 cp -r "$dest/source/linux/installer" "$dest/scripts"
 cp -r "$dest/source/linux/extension" "$dest/extension"
@@ -41,7 +44,7 @@ cp --parents themes/whale/assets/*.png "$dest"
 cp -r resources "$dest/"
 mkdir -p "$dest/licenses"
 cp source/sound/samples/KEYBOARDS.md "$dest/licenses/"
-cp -r licenses/{Fcitx5-copyright,renderer,sentence-model-Apache-2.0.txt} "$dest/licenses/"
+cp -r licenses/{Fcitx5-copyright,IBus-copyright,renderer,sentence-model-Apache-2.0.txt} "$dest/licenses/"
 /usr/bin/python3 -B source/engine.py --notices "$dest/licenses/rust"
 if [[ -n "$(find "$dest" -type l -print -quit)" ]]; then
     echo "Refusing to package symlinks" >&2

@@ -471,27 +471,17 @@
     },
     "packs": {
       "example": {
-        "开发": {
-          "enabled": false,
-          "source": "technology"
-        },
         "项目": {
           "enabled": true,
           "entries": [
             [
-              "inkflow",
-              "InkFlow"
+              "xiangmuzhoubao",
+              "项目周报"
             ]
           ]
         }
       },
-      "source": [
-        "technology",
-        "office",
-        "gaming",
-        "health"
-      ],
-      "rules": "按名称整体替换，null 删除。source 或 entries 二选一。编码为小写字母，最多 64 位。"
+      "rules": "按名称整体替换，null 删除。需要 enabled 开关和非空 entries 列表。每项为 [编码, 词条]，编码为小写字母，最多 64 位。"
     },
     "phrases": {
       "example": {

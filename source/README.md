@@ -4,12 +4,12 @@
 
 | 平台 | 源码与说明 | 根目录构建入口 | 输入路径 |
 | --- | --- | --- | --- |
-| Linux x86_64 | [linux/](linux/README.md) | `bash build.sh` | Fcitx5 → 核心 → Rune 与 GNOME 扩展或系统候选窗 |
+| Linux x86_64 | [linux/](linux/README.md) | `bash build.sh` | Fcitx5 → 核心 → Rune 与 GNOME 扩展或系统候选窗。另有 IBus → 核心 → 系统候选窗预览 |
 | Windows 11 x64 开发预览 | [windows/](windows/README.md) | `./build.ps1 -Test` | TSF → 命名管道 → 输入服务与核心 → Rune 离屏绘制与 Win32 分层窗口 |
 
 ## 共用代码
 
-- [core/](core/src/session.rs) 负责拼音解码会话、纠错、排序和上屏结果。Linux 插件调用 [C ABI](core/input.h)，Windows 输入服务直接调用 Rust API。
+- [core/](core/src/session.rs) 负责拼音解码会话、纠错、排序和上屏结果。Linux 的 Fcitx5 插件和 [IBus 引擎](linux/ibus/engine.cpp) 调用 [C ABI](core/input.h)，Windows 输入服务直接调用 Rust API。
 - [engine.py](engine.py) 按 [pins.json](pins.json) 下载并校验词库与模型，两端使用相同数据。[prepare.py](prepare.py) 为两端准备同一版本的 Rune 和 PsychoScript。
 - [ui/](ui/src/) 的库提供两端共用的 TSX 编译、布局、命中区域和 CPU/GPU 绘制。Linux 入口在 [ui/src/main.rs](ui/src/main.rs)，Windows 入口在 [windows/panel/main.rs](windows/panel/main.rs)。[desktop/](desktop/src/) 提供共用的 Rune 设置中心、配置和 MCP 工具。Windows 本地目录、快捷键和诊断适配位于 [windows/desktop/](windows/desktop/)。
 - [主题](../themes/) 和 [SDK](../sdk/README.md) 与平台目录分开维护。
@@ -44,7 +44,7 @@ Rune 设置中心和 MCP 共用 `Store`。Linux 默认配置在 `${XDG_DATA_HOME
 | 输入偏好、快捷键 | `settings.json`、`keymap.json` | 发布到安装目录的 `input.conf`、`keymap.conf` |
 | 应用规则与语言记忆 | `applications.json`、`modes.conf` | 规则和部分输入偏好写入 `inkflow-studio/applications.conf`，插件单独维护语言记忆 |
 | 场景与词库 | `scenes.json`、`packs.json` | 由 [collections.rs](desktop/src/collections.rs) 校验。应用绑定写入 `applications.conf`，引擎读取 `input.conf` 中的场景与独立词库 |
-| 快捷短语与模板 | `vocabulary.txt` | 无自定义词表时使用 [内置词表](../app/vocabulary.txt) |
+| 快捷短语与模板 | `vocabulary.txt` | 只保存用户自定义的短语和写法，默认空表 |
 | MCP 授权、撤销记录 | `ai.json`、`ai-history.json` | 每次调用检查权限，最多保留最近 20 次 AI 修改，合计上限 8 MB |
 
 设置中心导入 `inkflow-settings-1` 文件会替换应用规则。MCP 的 `config_apply` 按提供的字段合并，省略的规则保留。两条路径的差异见[备份与迁移](../docs/GUIDE.md#备份与迁移)。
@@ -68,23 +68,23 @@ Rune 设置中心和 MCP 共用 `Store`。Linux 默认配置在 `${XDG_DATA_HOME
       "theme": "nocturne"
     }
   },
-  "packs": {"开发": {"enabled": false, "source": "technology"}},
+  "packs": {"开发": {"enabled": false, "entries": [["xiangmuzhoubao", "项目周报"]]}},
   "phrases": {"weekly": "{{date}} 周报{{nl}}本周进展"}
 }
 ```
 
-每个场景或词库按名称整体替换，短语按编码替换。未提及的项目不变，传 `null` 删除指定项目。先从 `config_describe` 读取已有定义和 `schema`。内置 `source` 会展开成 `entries`。移除仍被引用的词库时需在同一请求中解除引用。场景的 `packs` 省略时继承全局，空数组表示不用独立词库。手动模式在一个场景上设 `manual: true`，切换时要取消上一个场景的手动标记。
+每个场景或词库按名称整体替换，短语按编码替换。未提及的项目不变，传 `null` 删除指定项目。先从 `config_describe` 读取已有定义和 `schema`。词库需要 `enabled` 开关和非空 `entries` 列表，每项依次填写小写编码和词条。移除仍被引用的词库时需在同一请求中解除引用。场景的 `packs` 省略时继承全局，空数组表示不用独立词库。手动模式在一个场景上设 `manual: true`，切换时要取消上一个场景的手动标记。
 
 ### 场景如何生效
 
 | 位置 | 处理规则 |
 | --- | --- |
 | [配置发布](desktop/src/collections.rs) | `applications.conf` 提供应用绑定、场景语言、主题和配对开关。`input.conf` 提供短语、场景和词库数据。 |
-| [Fcitx5](linux/plugin/applications.h) | 手动场景优先于应用绑定。场景明确指定语言时覆盖应用语言规则，`default` 沿用应用规则。应用的系统候选偏好独立保留。开启智能场景识别时，数值、网址等专用字段优先使用英文。 |
-| [输入核心](core/src/config.rs) | 插件通过 `ink_scene` 传入场景名。核心按配置文件变化重新解析，在每次组词开始时选用对应设置。`packs` 决定全拼时加载哪些独立 QuickPhrase 词条，`inline` 控制快捷短语混排。 |
-| [Rune](ui/src/main.rs) | 每个候选页携带场景指定的主题 ID。ID 为空时读取全局选择。切换场景不会重写全局 `active`。MCP 的 `theme_list.active` 和默认 `theme_read` 读取全局选择，运行时渲染状态见 [SDK 排查说明](../sdk/README.md#故障处理和边界)。 |
+| [Linux 应用规则](linux/plugin/applications.h) | 手动场景优先于应用绑定。场景明确指定语言时覆盖应用语言规则，`default` 沿用应用规则。应用的系统候选偏好独立保留。开启智能场景识别时，数值、网址等专用字段优先使用英文。 |
+| [输入核心](core/src/config.rs) | Linux 通过 `ink_scene` 传入场景名，Windows 输入服务通过 Rust 的 `Session::set_scene` 传入。核心按配置文件变化重新解析，在每次组词开始时选用对应设置。`packs` 决定全拼时加载哪些独立 QuickPhrase 词条，`inline` 控制快捷短语混排。 |
+| [Rune](ui/src/main.rs) | 使用 Rune 候选窗时，每个候选页携带场景指定的主题 ID。IBus 使用系统候选窗，不加载候选主题。ID 为空时读取全局选择。切换场景不会重写全局 `active`。MCP 的 `theme_list.active` 和默认 `theme_read` 读取全局选择，运行时渲染状态见 [SDK 排查说明](../sdk/README.md#故障处理和边界)。 |
 
-`phrases` 与设置中心「快捷短语」共用 `vocabulary.txt`。模板在[首次展开](core/src/session.rs)时读取水杉 `Clock`，同一次组词内复用该值。[英文写法](core/src/config.rs)只允许自定义大小写和空格。若某个编码改成了其他内容，混输时优先沿用随包提供的英文名称，例如 `Node.js`，普通短语则交给 QuickPhrase 匹配。删除该编码后不再套用对应的写法偏好。
+`phrases` 与设置中心「快捷短语」共用用户数据目录里的 `vocabulary.txt`。新安装没有预置短语或独立词库。升级保留用户保存的文件。模板在[首次展开](core/src/session.rs)时读取水杉 `Clock`，同一次组词内复用该值。[英文写法](core/src/config.rs)只允许自定义大小写和空格。没有指定写法时沿用水杉的英文候选。若某个编码对应邮箱等普通短语，仅由 QuickPhrase 按完整编码匹配，混输中的英文分段不受影响。
 
 [短语保存](desktop/src/lexicon.rs)以打开编辑框时的快照为基准，按编码计算变更，再持锁与当前值比较。若有同一编码发生不同修改，整次保存返回冲突，界面保留草稿。未改动的编码不写回。MCP 的 `config_apply` 仍按请求里指定的编码写入，预览不会锁定后续版本。[回归验证](../docs/VERIFICATION.md#短语与场景复查)
 

@@ -34,9 +34,9 @@ int main(int argc, char **argv) {
     for (int cycle = -1; cycle < 12; ++cycle) {
         for (auto [keys, word] : {std::pair{"nihao", "你好"},
                                   {"shurufa", "输入法"},
-                                  {"jintianxierustdaima", "今天写 Rust 代码"},
+                                  {"jintianxierustdaima", "今天写 rust 代码"},
                                   {"womingtianzaoshangqugongsi", "我明天早上去公司"},
-                                  {"srf", "输入法"},
+                                  {"wsm", "为什么"},
                                   {"nihoa", "你好"}}) {
             bool initial = true;
             for (char key : std::string(keys) + " ") {

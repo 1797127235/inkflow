@@ -8,6 +8,8 @@
 #include <fcitx/inputpanel.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/text.h>
+#include <fcitx-utils/standardpaths.h>
+#include <fcitx-utils/capabilityflags.h>
 #include <fcitx-utils/dbus/servicewatcher.h>
 #include <fcitx-utils/dbus/bus.h>
 #include <fcitx-utils/event.h>
@@ -197,6 +199,24 @@ bool secret(InputContext *ic) {
     auto f = ic->capabilityFlags();
     return f.test(CapabilityFlag::Password) || f.test(CapabilityFlag::Sensitive) ||
            f.test(CapabilityFlag::Disable);
+}
+Applications::Field fieldFor(InputContext *ic) {
+    using Field = Applications::Field;
+    using F = CapabilityFlag;
+    auto flags = ic->capabilityFlags();
+    if (secret(ic))
+        return Field::Private;
+    if (flags.test(F::Digit) || flags.test(F::Number) || flags.test(F::Dialable) ||
+        flags.test(F::Date) || flags.test(F::Time))
+        return Field::Number;
+    if (flags.test(F::Email) || flags.test(F::Url))
+        return Field::Address;
+    return flags.test(F::Terminal) ? Field::Terminal : Field::Text;
+}
+bool saveModes(const string &text) {
+    return StandardPaths::global().safeSave(
+        StandardPathsType::Data, "inkflow-studio/modes.conf",
+        [&](int fd) { return ::write(fd, text.data(), text.size()) == (ssize_t)text.size(); });
 }
 class Engine final : public InputMethodEngineV3 {
     Instance *inst;
@@ -836,7 +856,7 @@ class Engine final : public InputMethodEngineV3 {
         auto *s = state(ic);
         applications.reload();
         syncRenderer();
-        auto c = applications.choose(ic->program(), ic->capabilityFlags());
+        auto c = applications.choose(ic->program(), fieldFor(ic));
         if (!focus && s->choice.generation == c.generation && s->choice.field == c.field &&
             s->choice.app == c.app)
             return;
@@ -1152,7 +1172,7 @@ class Engine final : public InputMethodEngineV3 {
         next->recall = {};
         next->pathInput = next->tilde = next->numeric = next->history = false;
         ink_clear(next->core);
-        if (!privateMode && !applications.remember(next->choice, english))
+        if (!privateMode && !applications.remember(next->choice, english, saveModes))
             FCITX_WARN() << "InkFlow cannot persist language choice";
         inst->showCustomInputMethodInformation(ic, english ? "InkFlow · EN" : tr("InkFlow · 中", "InkFlow · 中", "InkFlow · ZH"));
         logTest(english ? "English passthrough" : "Chinese");

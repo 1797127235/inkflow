@@ -518,6 +518,49 @@ mod tests {
     }
 
     #[test]
+    fn whale_typing_tempo_uses_edits_not_repaints() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let bundle = Bundle::load(&root, "whale").unwrap();
+        let mut panel = bundle.compile_for(None, true).unwrap();
+        let mut painter = crate::surface::Painter::new(true, panel.cfg.height);
+        let mut page = Page::sample();
+        page.activity = "typing";
+        let mut frame = |ms: u32, raw: &str| {
+            page.raw = raw.into();
+            let map = panel.present(&page, f64::from(ms) / 1000.).unwrap();
+            let mut pixels = vec![0; map.width * map.height * 4];
+            assert!(painter.draw(&mut panel, map.width, &mut pixels));
+            pixels.truncate(map.width * 58 * 4);
+            pixels
+        };
+
+        let left = frame(0, "n");
+        let right = frame(350, "ni");
+        assert!(left != right);
+        assert!(frame(490, "ni") == right);
+        let down = frame(530, "ni");
+        assert!(down != right);
+
+        assert!(frame(1200, "n") == left);
+        assert!(frame(1300, "ni") == right);
+        assert!(frame(1350, "ni") == down);
+        assert!(frame(1400, "nih") == left);
+        let rush = [
+            frame(1500, "niha"),
+            frame(1550, "niha"),
+            frame(1600, "nihao"),
+            frame(1650, "nihao"),
+        ];
+        for (i, pose) in rush.iter().enumerate() {
+            assert!(pose != &left && pose != &right && pose != &down);
+            assert!(!rush[..i].contains(pose));
+        }
+        assert!(frame(1700, "nihaos") == rush[0]);
+        assert!(frame(2000, "nihaos") == down);
+        assert!(frame(2050, "nihao") == left);
+    }
+
+    #[test]
     fn reject_broken_or_missing_stickers() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut bundle = Bundle::load(&root, "whale").unwrap();

@@ -172,22 +172,6 @@ impl Store {
         }
         p["phrases"] = phrase_map(&self.vocabulary());
     }
-    pub(super) fn normalize_pack(&self, v: &V) -> Result<V> {
-        if let Some(src) = v.get("source") {
-            fields(v, &["source", "enabled"])?;
-            let (_, file) = lexicon::PACKS
-                .iter()
-                .find(|(_, id)| src == *id)
-                .context("未知内置词库")?;
-            let path = self
-                .active_root()
-                .join(format!("app/dictionaries/{file}.tsv"));
-            let (rows, _) = lexicon::import(&path, &[])?;
-            Ok(json!({"enabled":v["enabled"],"entries":pairs(&rows)}))
-        } else {
-            Ok(v.clone())
-        }
-    }
 }
 
 pub fn describe(out: &mut V, data: &V, perm: &V, export: bool) {

@@ -30,6 +30,12 @@
 
 **试用「月岭」**　保存 [moonrise.json](docs/moonrise.json) 原文件，在「个性化 → 视觉主题 → 自定义主题 → 管理 → 导入主题」中打开。主题脚本能读取正在输入的拼音，请只导入可信代码。
 
+## 日常输入
+
+全拼和五种双拼都可离线使用。输入 `nihao` 后按空格上屏「你好」，按数字选择当前页对应的候选。组词时按 Tab 临时展开到 9 项，按 F8 查看当前候选的读音和可用释义。整句里有错字时，按 F2 移动到要改的字，选字后按回车确认。
+
+新安装使用水杉基础词库。独立词库和快捷短语默认留空，可按需[导入词库或添加自己的写法](docs/GUIDE.md#独立词库与快捷短语)。升级会保留已保存的词库和短语。
+
 ## 六套横排主题
 
 在同一个 GTK 4 编辑器里输入「今晚去山顶看」和 `liuxingyu`，比较五个候选的字距、高亮和插画位置。
@@ -66,7 +72,7 @@
 
 </details>
 
-如果几个应用要共享一套习惯，可以把它们绑定到[同一个场景](docs/GUIDE.md#场景配置)。例如只在编辑器和终端启用开发词库，回到聊天窗口就恢复全局词库。写周报时还可以用 [`weekly` 模板](docs/GUIDE.md#独立词库与快捷短语)插入当天日期和换行。
+如果几个应用要共享一套习惯，可以把它们绑定到[同一个场景](docs/GUIDE.md#场景配置)。例如只在编辑器和终端启用自己导入的项目词库，回到聊天窗口就恢复全局词库。写周报时还可以用 [`weekly` 模板](docs/GUIDE.md#独立词库与快捷短语)插入当天日期和换行。
 
 ## 连接 AI
 
@@ -87,7 +93,7 @@ function tag(w: number, h: number) {
 }
 ```
 
-SDK 的 `tile` 接收这条路径。主题可以按 Rune 测出的文字宽度排布候选，也可以随时间绘制动画。修改已安装主题的 `index.tsx`，保存即可热更新。输入核心和 Fcitx5 负责选词与上屏。
+SDK 的 `tile` 接收这条路径。主题可以按 Rune 测出的文字宽度排布候选，也可以随时间绘制动画。修改已安装主题的 `index.tsx`，保存即可热更新。输入核心和平台输入服务负责选词与上屏。Linux 的 IBus 预览使用系统候选窗。
 
 [写第一个主题](sdk/README.md#第一个主题) · [内置主题源码](themes/) · [可用的 Rune 绘图接口](source/bindings/generated/API.md)
 
@@ -95,7 +101,7 @@ SDK 的 `tile` 接收这条路径。主题可以按 Rune 测出的文字宽度�
 
 | 平台 | 状态 | 构建与安装 |
 | --- | --- | --- |
-| Linux x86_64 | 桌面版，含 Rune 主题和 MCP | [Linux 指南](source/linux/README.md) · `bash build.sh` |
+| Linux x86_64 | Fcitx5 桌面版，另有 IBus 系统候选窗预览 | [Linux 指南](source/linux/README.md) · `bash build.sh` |
 | Windows 11 x64 | 开发预览，含安装程序、托盘、Rune 设置、TSX 主题和 MCP，待实机验收 | [Windows 指南](source/windows/README.md) · [签名与验收](source/windows/release/README.md) · `./build.ps1 -Test` |
 
 ### Windows 11 x64 预览版
@@ -104,7 +110,10 @@ SDK 的 `tile` 接收这条路径。主题可以按 Rune 测出的文字宽度�
 
 ### Linux 桌面版
 
-目标环境为 **Ubuntu 26.04 x86_64、GNOME Shell 50、Wayland、Fcitx5 ≥ 5.1.19**。
+目标环境为 **Ubuntu 26.04 x86_64、GNOME Shell 50、Wayland**。Fcitx5 和 IBus 共用同一个用户安装目录，请任选一种。切换框架前先卸载已安装的版本。
+
+- **IBus 预览**　先确认解压目录中有 `lib/inkflow-ibus`。运行 `bash start.sh`，点「安装输入法 → 改用 IBus」，或执行 `bash install.sh --ibus`。注销再登录，在系统键盘设置中添加中文输入源 InkFlow。使用系统候选窗和键盘选词。[支持范围与依赖](docs/GUIDE.md#ibus-预览)
+- **Fcitx5 ≥ 5.1.19**　支持 Rune 自绘候选、鼠标点选和主题。以下为这条路径的安装步骤。
 
 <details>
 <summary>安装 Ubuntu 运行依赖</summary>
@@ -124,7 +133,7 @@ sudo apt install fcitx5 fcitx5-config-qt fcitx5-frontend-gtk4 \
 GitHub 的 **Download ZIP** 只提供源码。首次构建会联网下载水杉词库、组句模型、Rune 和编译依赖。
 
 ```bash
-sudo apt install git curl build-essential binutils pkg-config libasound2-dev libxkbcommon-dev libfcitx5core-dev fcitx5-modules-dev
+sudo apt install git curl build-essential binutils pkg-config libasound2-dev libxkbcommon-dev libfcitx5core-dev fcitx5-modules-dev libibus-1.0-dev
 command -v rustup >/dev/null || sudo apt install rustup
 rustup toolchain install 1.99.1 --profile minimal --component rustfmt
 

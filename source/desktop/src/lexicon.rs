@@ -5,12 +5,6 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub const PACKS: [(&str, &str); 4] = [
-    ("计算机与开发", "technology"),
-    ("办公与协作", "office"),
-    ("医学与健康", "health"),
-    ("游戏与电竞", "gaming"),
-];
 pub fn vocabulary(text: &str) -> Result<String> {
     let mut out = String::new();
     let mut seen = HashSet::new();
@@ -129,7 +123,7 @@ impl Store {
         read(&self.home.join("vocabulary.txt"), 256000)
             .ok()
             .and_then(|s| vocabulary(&s).ok())
-            .unwrap_or_else(|| include_str!("../../../app/vocabulary.txt").to_owned())
+            .unwrap_or_default()
     }
     pub fn save_vocab(&self, before: &V, text: &str) -> Result<()> {
         self.save_phrases(before, &collections::phrase_map(&vocabulary(text)?))

@@ -219,11 +219,7 @@ impl State {
             .child(line("个人词库", btn("管理词条", |s, _| s.page(2))))
             .child(line(
                 "独立词库",
-                bar()
-                    .child(btn("内置词库", |s, _| s.dialog = Some(Packs)))
-                    .child(primary("导入词库", |s, tx| {
-                        s.file(FileAction::PackIn, tx)
-                    })),
+                primary("导入词库", |s, tx| s.file(FileAction::PackIn, tx)),
             ));
         for (key, pack) in self.p["packs"].as_object().unwrap() {
             let name = key.clone();

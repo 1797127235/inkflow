@@ -1,7 +1,5 @@
 #pragma once
-#include <fcitx/inputcontext.h>
-#include <fcitx-utils/standardpaths.h>
-#include <fcitx-utils/capabilityflags.h>
+#include <cstdint>
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -9,7 +7,6 @@
 #include <fstream>
 #include <map>
 #include <string>
-#include <unistd.h>
 
 // An app ID comes from the frontend, never a window title, URL or document.
 // Only explicit toggles from ordinary text fields go into the settings file.
@@ -118,23 +115,16 @@ class Applications {
     bool paired() const { return enabled("paired"); }
     bool paths() const { return enabled("paths"); }
     bool numbers() const { return enabled("numbers"); }
-    Choice choose(const std::string &app, fcitx::CapabilityFlags flags) const {
-        using F = fcitx::CapabilityFlag;
+    Choice choose(const std::string &app, Field field) const {
         Choice c;
         c.generation = generation;
-        if (flags.test(F::Password) || flags.test(F::Sensitive) || flags.test(F::Disable)) {
+        if (field == Field::Private) {
             c.field = Field::Private;
             c.english = true;
             return c;
         }
         c.app = id(app);
-        if (flags.test(F::Digit) || flags.test(F::Number) || flags.test(F::Dialable) ||
-            flags.test(F::Date) || flags.test(F::Time))
-            c.field = Field::Number;
-        else if (flags.test(F::Email) || flags.test(F::Url))
-            c.field = Field::Address;
-        else if (flags.test(F::Terminal) || terminal(c.app))
-            c.field = Field::Terminal;
+        c.field = field == Field::Text && terminal(c.app) ? Field::Terminal : field;
         const auto found = rules.find("rule." + c.app);
         std::string policy = found == rules.end() ? "" : found->second;
         c.nativePanel = policy == "native" || policy.ends_with("-native");
@@ -177,7 +167,7 @@ class Applications {
         }
         return c;
     }
-    bool remember(const Choice &choice, bool english) {
+    bool remember(const Choice &choice, bool english, auto save) {
         if (!choice.remember || choice.app.empty() || choice.generation != generation)
             return true;
         if (modes.size() >= 256 && !modes.count(choice.app))
@@ -187,8 +177,6 @@ class Applications {
         for (auto &[name, value] : modes)
             if (!name.empty() && id(name) == name && (value == "en" || value == "zh"))
                 text += name + "=" + value + "\n";
-        return fcitx::StandardPaths::global().safeSave(
-            fcitx::StandardPathsType::Data, "inkflow-studio/modes.conf",
-            [&](int fd) { return ::write(fd, text.data(), text.size()) == (ssize_t)text.size(); });
+        return save(text);
     }
 };

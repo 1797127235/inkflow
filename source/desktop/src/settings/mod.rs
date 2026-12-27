@@ -101,12 +101,13 @@ enum Dialog {
     Phrase,
     PackImport(bool),
     DeleteEntry(&'static str),
-    Packs,
     Batch {
         remove: bool,
     },
     #[cfg(not(windows))]
-    Install,
+    Install {
+        ibus: bool,
+    },
 }
 struct State {
     db: Store,
@@ -116,6 +117,7 @@ struct State {
     perm: V,
     has_undo: bool,
     installed: bool,
+    ibus: bool,
     menu: Option<Menu>,
     dialog: Option<Dialog>,
     note: String,
@@ -153,6 +155,7 @@ impl State {
             perm: V::Null,
             has_undo: false,
             installed: false,
+            ibus: false,
             menu: None,
             dialog: None,
             note: String::new(),
@@ -188,6 +191,10 @@ impl State {
         self.perm = self.db.permissions();
         self.has_undo = !self.db.history().is_empty();
         self.installed = self.db.installed();
+        #[cfg(not(windows))]
+        {
+            self.ibus = self.db.base.join("ibus/inkflow.xml").is_file();
+        }
         if self.page == 3 {
             self.active = self.db.current();
             self.styles = self.theme_choices();
@@ -355,6 +362,9 @@ impl State {
         );
     }
     fn diagnose(&mut self, restart: bool) {
+        if self.ibus {
+            return;
+        }
         self.job(
             move |_| {
                 if restart {
@@ -487,7 +497,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         } else {
             "安装输入法"
         };
-        sidebar = sidebar.child(primary(caption, |s, _| s.dialog = Some(Dialog::Install)));
+        sidebar = sidebar.child(primary(caption, |s, _| {
+            s.dialog = Some(Dialog::Install { ibus: s.ibus })
+        }));
     }
     sidebar = sidebar.child(nav("帮助", "help", 9, s.page == 9));
     let mut title = row().w_full().h(55.).px(40.).pt(8.).gap(9.).window_drag();

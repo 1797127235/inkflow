@@ -8,4 +8,9 @@ bash source/linux/build.sh
 mkdir -p lib/glibc-hwcaps/x86-64-v3
 cp source/linux/build/glibc-hwcaps/x86-64-v3/libinkflow_core.so lib/glibc-hwcaps/x86-64-v3/
 cp source/linux/build/{libinkflow_core.so,libinkflow.so,inkflow-panel,inkflow-lookup,inkflow-dict,inkflow-config,inkflow-mcp,inkflow-settings} lib/
+if [[ -x source/linux/build/inkflow-ibus ]]; then
+    cp source/linux/build/inkflow-ibus lib/
+else
+    rm -f lib/inkflow-ibus
+fi
 bash source/linux/package.sh

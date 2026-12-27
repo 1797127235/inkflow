@@ -112,7 +112,7 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
         return 0;
     }
     // Once native shortcut learning is enabled, keep MSIME's learned group
-    // position even if the user chose to demote a built-in expansion.
+    // position even if the user chose to demote a shortcut.
     if opt.learning
         && opt.learn_shortcuts
         && s.candidates
@@ -188,8 +188,8 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
     {
         return i;
     }
-    // Promote only a complete MSIME mixed path with a configured technical
-    // term. Two-letter strings such as "ai" are too ambiguous in quanpin.
+    // Promote only a complete mixed path with an explicit spelling preference.
+    // Two-letter strings such as "ai" are too ambiguous in quanpin.
     if opt.mixed
         && opt.scheme == "quanpin"
         && first.source == Source::Generated
@@ -871,8 +871,14 @@ impl Active {
             return self.confirm(selected);
         }
         if active && ch.is_ascii_digit() && !literal {
-            // An exact English lead can start an identifier (python3). Do not
-            // reinterpret digits after page navigation, Chinese or corrections.
+            // Visible numbers always pick their row, even with an English lead.
+            // Only 0 and unused slots can extend an English identifier.
+            if (b'1'..=b'9').contains(&ch) && u32::from(ch - b'0') <= self.page_size() {
+                let at = offset + usize::from(ch - b'1');
+                if at < count {
+                    return self.pick(self.native(at), false);
+                }
+            }
             if self.opt.versions
                 && self.opt.mixed
                 && !converting
@@ -924,12 +930,6 @@ impl Active {
                     text.push(ch as char);
                 }
                 return Ok(result);
-            }
-            if (b'1'..=b'9').contains(&ch) && u32::from(ch - b'0') <= self.page_size() {
-                let at = offset + usize::from(ch - b'1');
-                if at < count {
-                    return self.pick(self.native(at), false);
-                }
             }
             return Ok(KeyResult::unhandled());
         }
@@ -1223,7 +1223,7 @@ impl Session {
             }
         }
     }
-    // Only the two live frontends use this entry. Dictionary warmup, replay and
+    // Only live frontends use this entry. Dictionary warmup, replay and
     // rebuilding a composition for reselection must stay silent.
     pub fn live_key(
         &mut self,
@@ -1302,7 +1302,7 @@ impl Session {
                 opt.learning = false;
                 opt.context = false;
                 opt.predict = false;
-                opt.vocabulary = Options::default().vocabulary;
+                opt.vocabulary = Default::default();
                 opt.packs.clear();
                 self.preceding = None;
             }

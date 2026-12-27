@@ -121,6 +121,13 @@ fn main() {
             watch.due = Some(Instant::now());
             continue;
         }
+        if s == "I" {
+            if last.is_none() {
+                painter.trim();
+                packet.fill(0);
+            }
+            continue;
+        }
         if s == "H" {
             last = None;
             anim_waiting = false;

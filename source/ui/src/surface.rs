@@ -87,6 +87,17 @@ impl Painter {
         let surface = Surface::new(&gpu, height);
         Self::Animated(Box::new((gpu, renderer, surface)))
     }
+    // Discard transient pixels without tearing down the renderer, font
+    // atlas, GPU device, or the currently loaded theme.
+    pub fn trim(&mut self) {
+        match self {
+            Self::Static(painter, canvas) => {
+                painter.forget();
+                *canvas = Vec::new();
+            }
+            Self::Animated(target) => target.2.banks = Default::default(),
+        }
+    }
     pub fn reset(&mut self) {
         if let Self::Static(painter, canvas) = self {
             painter.forget();

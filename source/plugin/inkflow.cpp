@@ -83,7 +83,7 @@ struct State final : InputContextProperty {
         actions = emoji->actions;
         emoji.reset();
     }
-    bool custom = false, standard = false, english = false, chinese = true;
+    bool custom = false, waiting = false, english = false, chinese = true;
     std::array<uint32_t, 9> actions{};
     KeySym tap = FcitxKey_None;
     uint64_t tapTime = 0, confirmUntil = 0;
@@ -138,7 +138,7 @@ struct State final : InputContextProperty {
         pendingClosers.clear();
         token = 0;
         offset = selected = view = caret = focusEnd = 0;
-        custom = standard = false;
+        custom = waiting = false;
     }
 };
 struct Entry final : CandidateWord {
@@ -177,11 +177,11 @@ class Engine final : public InputMethodEngineV3 {
     Health health;
     uint64_t lastBind = 0, keyTime = 0, frameTime = 0, lastRestart = 0;
     uint32_t timedView = 0, backoff = 0;
-    bool asleep = false, recovering = false;
+    bool recovering = false;
     pid_t pid = -1;
     UnixFD socket, pool;
     std::unique_ptr<EventSourceIO> io;
-    std::unique_ptr<EventSourceTime> deadline, idle, retry, startup, reap;
+    std::unique_ptr<EventSourceTime> deadline, idle, retry, startup, reap, resume, rebind;
     std::vector<pid_t> exiting;
     State *state(InputContext *ic) { return ic->propertyFor(&props); }
     bool valid(InputContext *ic) {
@@ -189,7 +189,7 @@ class Engine final : public InputMethodEngineV3 {
                inst->inputMethod(ic) == "inkflow";
     }
     bool canDraw(InputContext *ic) {
-        return renderer != "native" && bound && workerReady && valid(ic) &&
+        return renderer != "native" && !recovering && bound && workerReady && valid(ic) &&
                !state(ic)->choice.nativePanel && ic->cursorRect().height() > 0 &&
                ic->capabilityFlags().test(CapabilityFlag::Preedit);
     }
@@ -203,7 +203,7 @@ class Engine final : public InputMethodEngineV3 {
     }
     void hide() {
         timedView = 0;
-        if (!asleep && !recovering)
+        if (!recovering)
             arm(idle.get(), 30000000);
         queued = current = lastRequested = 0;
         if (deadline)
@@ -215,25 +215,31 @@ class Engine final : public InputMethodEngineV3 {
         if (workerReady)
             writeWorker("H");
     }
-    // GNOME's native text-input path can lack a classic popup entirely.
-    // Keep choices visible as non-committing preedit on that route only.
-    void inlineChoices(InputContext *ic, State *s) {
-        if (shell.empty() || string(ic->frontendName()) != "ibus" ||
-            !ic->capabilityFlags().test(CapabilityFlag::Preedit) || s->rows.empty())
+    // Leave preedit strictly for the spelling. While Rune or the caret is
+    // unavailable, Fcitx owns the candidate list. Reclaim only the latest
+    // focused view, outside the cursor and D-Bus callbacks.
+    void resumePanel() {
+        auto *ic = active.get();
+        if (!canDraw(ic))
             return;
-        auto &p = ic->inputPanel();
-        Text t = p.clientPreedit();
-        auto pos = t.cursor();
-        for (size_t i = 0; i < s->rows.size(); i++) {
-            auto txt = std::to_string(i + 1) + " " + s->rows[i];
-            t.append(i == s->selected ? "  【" + txt + "】" : "  " + txt,
-                     TextFormatFlag::DontCommit);
-        }
-        t.setCursor(pos);
-        p.setClientPreedit(t);
-        p.setCandidateList(nullptr);
+        auto *s = state(ic);
+        if (!s->waiting || !s->view || s->rows.empty())
+            return;
+        const auto view = s->view;
+        auto ref = ic->watch();
+        s->waiting = false;
+        ic->inputPanel().setCandidateList(nullptr);
+        ic->updateUserInterface(UserInterfaceComponent::InputPanel, true);
+        if (ref.get() && valid(ic) && state(ic)->view == view)
+            publish(ic);
     }
-    void fallback() {
+    void retryBind() {
+        auto *ic = active.get();
+        if (!bound && workerReady && !recovering && !shell.empty() && valid(ic) &&
+            state(ic)->waiting && !rebind->isEnabled())
+            arm(rebind.get(), 1600000);
+    }
+    void fallback(bool transient = true) {
         auto *ic = active.get();
         hide();
         if (!valid(ic))
@@ -241,10 +247,9 @@ class Engine final : public InputMethodEngineV3 {
         auto *s = state(ic);
         if (!s->custom)
             return;
-        s->standard = true;
+        s->waiting = transient;
         s->custom = false;
         ic->inputPanel().setCustomInputPanelCallback(nullptr);
-        inlineChoices(ic, s);
         auto ref = ic->watch();
         ic->updatePreedit();
         if (!ref.get() || !valid(ic))
@@ -258,7 +263,6 @@ class Engine final : public InputMethodEngineV3 {
         if (recovering)
             return;
         recovering = true;
-        asleep = false;
         if (io)
             io->setEnabled(false);
         startup->setEnabled(false);
@@ -277,11 +281,11 @@ class Engine final : public InputMethodEngineV3 {
                 return;
             ink_idle(s->core);
         }
-        asleep = true;
-        retry->setEnabled(false);
-        recovering = false;
-        dropWorker(true);
-        logTest("panel asleep");
+        // Keep the compiled theme, device and Shell binding warm. Release
+        // only scratch storage after a full idle interval.
+        if (workerReady && !recovering && !rendering && !uploading && !queued)
+            writeWorker("I");
+        logTest("idle caches released");
     }
     void dropWorker(bool idleExit = false) {
         if (bound && !shell.empty()) {
@@ -292,6 +296,7 @@ class Engine final : public InputMethodEngineV3 {
         // a fault, a pending GPU command, or plugin unload.
         const bool graceful = idleExit && workerReady && !rendering;
         startup->setEnabled(false);
+        rebind->setEnabled(false);
         io.reset();
         socket.give(-1);
         pool.give(-1);
@@ -326,11 +331,10 @@ class Engine final : public InputMethodEngineV3 {
         backoff = 0;
         dropWorker(true);
         renderer = next;
-        asleep = false;
         start();
     }
     void start() {
-        if (renderer == "native" || asleep || recovering || pid > 0 || !bus || shell.empty())
+        if (renderer == "native" || recovering || pid > 0 || !bus || shell.empty())
             return;
         if (!idle->isEnabled())
             arm(idle.get(), 30000000);
@@ -379,7 +383,7 @@ class Engine final : public InputMethodEngineV3 {
             });
     }
     void bind() {
-        if (!workerReady || shell.empty() || bound || bindingNow)
+        if (recovering || !workerReady || shell.empty() || bound || bindingNow)
             return;
         if (now(CLOCK_MONOTONIC) - lastBind < 1500000)
             return;
@@ -395,10 +399,18 @@ class Engine final : public InputMethodEngineV3 {
             bindingNow = false;
             bound = !answer.isError() && answer.sender() == shell;
             logTest(bound ? "extension bound" : "bind unavailable " + answer.errorName());
+            if (bound) {
+                rebind->setEnabled(false);
+                arm(resume.get(), 1);
+            } else {
+                retryBind();
+            }
             return true;
         });
-        if (!binding)
+        if (!binding) {
             bindingNow = false;
+            retryBind();
+        }
     }
     void anchor(dbus::Message &m, InputContext *ic) {
         auto r = ic->cursorRect();
@@ -440,7 +452,7 @@ class Engine final : public InputMethodEngineV3 {
             arm(deadline.get(), 220000);
         if (s->raw.size() > 2000 || s->raw.find_first_of("\t\r\n") != string::npos) {
             rendering = 0;
-            fallback();
+            fallback(false);
             return;
         }
         string cmd = "P\t" + std::to_string(rendering) + "\t" + std::to_string(rendering % 3) +
@@ -449,7 +461,7 @@ class Engine final : public InputMethodEngineV3 {
         for (const auto &w : s->rows) {
             if (w.find_first_of("\t\r\n") != string::npos || w.size() > 2000) {
                 rendering = 0;
-                fallback();
+                fallback(false);
                 return;
             }
             cmd += "\t" + w;
@@ -510,14 +522,14 @@ class Engine final : public InputMethodEngineV3 {
         string boxes;
         if (type != 'R' || !(in >> slot >> w) || slot != seq % 3 || w == 0 || w > 1152 ||
             !std::getline(in, boxes)) {
-            fallback();
+            fallback(false);
             return;
         }
         auto m = bus->createMethodCall(shell.c_str(), path, iface, "Present");
         // Only native candidate capabilities travel to Shell, never dictionary data.
         auto brace = boxes.find('{');
         if (brace == string::npos) {
-            fallback();
+            fallback(false);
             return;
         }
         string mask = "\"actions\":[";
@@ -536,8 +548,9 @@ class Engine final : public InputMethodEngineV3 {
                 arm(deadline.get(), 220000);
             if (reply.isError() || reply.sender() != shell) {
                 logTest("frame failure " + reply.errorName());
-                fallback();
                 bound = false;
+                fallback();
+                retryBind();
                 return true;
             }
             auto *target = active.get();
@@ -603,7 +616,8 @@ class Engine final : public InputMethodEngineV3 {
         if (!s->rows.empty()) {
             if (timedView)
                 ++health.skipped;
-            timedView = keyTime && !s->standard && canDraw(ic) ? s->view : 0;
+            const bool draw = canDraw(ic);
+            timedView = keyTime && draw ? s->view : 0;
             frameTime = keyTime;
             auto list = std::make_unique<CommonCandidateList>();
             list->setSelectionKey({Key(FcitxKey_1), Key(FcitxKey_2), Key(FcitxKey_3),
@@ -617,20 +631,19 @@ class Engine final : public InputMethodEngineV3 {
             }
             list->setGlobalCursorIndex(s->selected);
             p.setCandidateList(std::move(list));
-            if (!s->standard && canDraw(ic)) {
+            s->waiting = !draw && renderer != "native" && !s->choice.nativePanel;
+            if (draw) {
                 s->custom = true;
                 p.setCustomInputPanelCallback([this](InputContext *target) { request(target); });
             } else {
                 if (s->custom)
                     hide();
-                s->standard = true;
                 s->custom = false;
-                inlineChoices(ic, s);
+                retryBind();
             }
         } else {
             hide();
-            s->custom = false;
-            s->standard = false;
+            s->custom = s->waiting = false;
         }
         if (trace)
             logTest("page=" + std::to_string(s->view) + " rows=" + std::to_string(s->rows.size()) +
@@ -753,7 +766,6 @@ class Engine final : public InputMethodEngineV3 {
         if ((key >= 'a' && key <= 'z') || key == INK_QUICK ||
             (key >= INK_UNICODE && key <= INK_CHAIZI)) {
             arm(idle.get(), 30000000);
-            asleep = false;
             start();
         }
         InkFrame frame{};
@@ -1183,6 +1195,12 @@ class Engine final : public InputMethodEngineV3 {
                 arm(reap.get(), 250000);
         });
         idle = timer([this] { rest(); });
+        resume = timer([this] { resumePanel(); });
+        rebind = timer([this] {
+            auto *ic = active.get();
+            if (valid(ic) && state(ic)->waiting)
+                bind();
+        });
         startup = timer([this] { recover(); });
         retry = timer([this] {
             dropWorker();
@@ -1220,7 +1238,7 @@ class Engine final : public InputMethodEngineV3 {
                 auto reply = m.createReply();
                 if (m.member() == "Status") {
                     auto *ic = active.get();
-                    reply << health.status(getpid(), pid, workerReady, bound, asleep, recovering,
+                    reply << health.status(getpid(), pid, workerReady, bound, recovering,
                                            valid(ic) && ink_personal_active(state(ic)->core),
                                            privateMode, renderer);
                 } else if (m.member() == "RestartPanel") {
@@ -1305,12 +1323,16 @@ class Engine final : public InputMethodEngineV3 {
                     }
                     if (type == EventType::InputContextCapabilityChanged) {
                         applyMode(ic, false);
+                        if (valid(ic) && state(ic)->waiting && canDraw(ic))
+                            arm(resume.get(), 1);
                         return;
                     }
                     if (secret(ic)) {
                         cancel(ic);
                         return;
                     }
+                    if (state(ic)->waiting && canDraw(ic))
+                        arm(resume.get(), 1);
                     if (type == EventType::InputContextCursorRectChanged && state(ic)->custom &&
                         valid(ic)) {
                         if (!canDraw(ic)) {

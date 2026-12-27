@@ -1,7 +1,7 @@
 """User-initiated theme design. No access to spelling, dictionary state, or draft contents."""
 
 from urllib.parse import urlsplit
-import http.client, json, re, ssl
+import http.client, json
 import library as lib
 
 
@@ -135,121 +135,155 @@ def request(endpoint, model, key, description):
         con.close()
 
 
-def panel(w):
-    from visual import Gtk, label, box, col, btn, wide, scroll, divider, tall
-    from studio import field, buffer_text, background
+def check_design(files):
+    """Use the existing Rune validator without starting a preview window."""
+    import subprocess
+    import tempfile
+    from pathlib import Path
 
-    if hasattr(w, "ai"):
-        return w.ai
-    instruction = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
-    instruction.get_buffer().set_text(
-        "做一个青瓷配色的波浪形候选窗，选中词像水滴浮起，用宋体。"
+    root = lib.HERE if (lib.HERE / "lib/inkflow-panel").is_file() else lib.BASE
+    if not lib.valid(files):
+        raise ValueError("主题文件格式错误")
+    with tempfile.TemporaryDirectory(dir=root / "themes", prefix="check-") as path:
+        folder = Path(path)
+        for name, data in files.items():
+            (folder / name).write_text(data, encoding="utf-8")
+        result = subprocess.run(
+            [root / "lib/inkflow-panel", "--check", folder.name],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if result.returncode:
+            raise ValueError(result.stderr.strip()[:240] or "主题校验失败")
+
+
+def panel(w, parent):
+    from visual import (
+        Gtk,
+        label,
+        box,
+        col,
+        btn,
+        wide,
+        scroll,
+        field,
+        buffer_text,
+        background,
     )
-    design = scroll(instruction)
-    design.set_min_content_height(81)
-    endpoint = field("完整接口地址，以 /chat/completions 结尾")
+
+    description = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR)
+    entry = scroll(description)
+    entry.set_min_content_height(100)
+    endpoint = field("接口地址")
     model = field("模型名称")
-    key = Gtk.PasswordEntry(
-        show_peek_icon=True, placeholder_text="API Key · 不写入磁盘"
-    )
-    status = label(
-        "也可以复制提示词，在你常用的 AI 里生成，再粘贴结果。", "minor", wrap=True
-    )
+    key = Gtk.PasswordEntry(show_peek_icon=True, placeholder_text="API Key")
+    status = label("", "bad", wrap=True)
 
     def copy():
         try:
-            msg = prompt(buffer_text(instruction.get_buffer()))
-            w.window.get_clipboard().set(msg)
-            status.set_label(
-                "已复制设计要求、SDK 和示例。请将模型返回的 JSON 粘贴到「导入设计」。"
-            )
-        except Exception as ex:
-            status.set_label(str(ex))
+            parent.get_clipboard().set(prompt(buffer_text(description.get_buffer())))
+            status.set_text("")
+        except ValueError as exc:
+            status.set_text(str(exc))
 
     def review(raw=""):
-        win = w.dialog("导入设计 · 先检查生成内容", 670, 510)
+        win = Gtk.Window(
+            title="导入设计", modal=True, transient_for=parent, destroy_with_parent=True
+        )
+        win.set_default_size(590, 460)
         area = Gtk.TextView(wrap_mode=Gtk.WrapMode.CHAR, monospace=True)
         area.get_buffer().set_text(raw)
-        hint = label(
-            "只预览可信来源的代码。新设计会单独保存为草稿，不会替换当前主题。",
-            "minor",
-            wrap=True,
-        )
-        hint.set_max_width_chars(42)
+        error = label("", "bad", wrap=True)
+        checked = None
+        serial = 0
 
-        def use():
+        def invalidate(*_):
+            nonlocal serial, checked
+            serial += 1
+            checked = None
+            error.set_text("")
+            apply.set_sensitive(False)
+
+        def validate():
+            invalidate()
+            ticket = serial
             try:
-                f = parse(buffer_text(area.get_buffer()))
-                k = lib.create_design(f)
-                win.destroy()
-                w.load(k)
-                w.show(1)
-                w.notify("已导入独立草稿  ·  检查预览后保存")
-            except Exception as ex:
-                hint.set_label(str(ex))
+                files = parse(buffer_text(area.get_buffer()))
+            except ValueError as exc:
+                error.set_text(str(exc))
+                return
 
+            def ready(_, err):
+                nonlocal checked
+                if not win.get_visible() or ticket != serial:
+                    return
+                if err:
+                    error.set_text(err)
+                    return
+                checked = files
+                apply.set_sensitive(True)
+
+            background(lambda: check_design(files), ready)
+
+        def save():
+            if not checked:
+                return
+            try:
+                lib.save("nocturne", checked, clone=True)
+            except (OSError, ValueError) as exc:
+                error.set_text(str(exc))
+                return
+            win.destroy()
+            parent.destroy()
+            w.show(3)
+
+        apply = btn("应用", save, "primary")
+        apply.set_sensitive(False)
+        area.get_buffer().connect("changed", invalidate)
         win.set_child(
             col(
-                label("粘贴包含 manifest 和 tsx 的 JSON", "h"),
+                label("主题 JSON"),
                 scroll(area),
-                hint,
-                box(
-                    wide(Gtk.Box()),
-                    btn("取消", win.destroy),
-                    btn("加载预览", use, "primary"),
-                ),
+                error,
+                box(wide(box()), btn("校验", validate), apply),
                 cls="block",
             )
         )
+        win.present()
 
     def fetch():
         args = (
             endpoint.get_text(),
             model.get_text(),
             key.get_text(),
-            buffer_text(instruction.get_buffer()),
+            buffer_text(description.get_buffer()),
         )
         key.set_text("")
-        status.set_label("等待模型返回主题源码…")
         send.set_sensitive(False)
 
         def done(result, err):
-            if w.closed:
+            if not parent.get_visible():
                 return
             send.set_sensitive(True)
-            status.set_label(err or "已收到结果，检查后可加载预览。")
+            status.set_text(err or "")
             if not err:
                 review(result)
 
         background(lambda: request(*args), done)
 
-    def sample():
-        key = lib.create_design(lib.read_theme(lib.HERE / "sdk/celadon"))
-        w.load(key)
-        w.show(0)
-        w.notify("已载入随包示例「雨霁青瓷」  ·  没有连接网络")
-
-    w.sample = sample
-    send = btn("发送并生成 TSX", fetch, "primary")
-    w.ai = col(
-        label("描述你的主题", "h"),
-        design,
+    send = btn("发送设计要求与 SDK", fetch, "primary")
+    return col(
+        label("设计要求", "h"),
+        entry,
         box(wide(btn("复制提示词", copy)), wide(btn("导入设计", review))),
-        btn("体验示例  ·  雨霁青瓷", sample, "flatbtn"),
-        status,
-        divider(),
-        label("直连模型  ·  可选", "h"),
+        label("模型", "h"),
         endpoint,
         model,
         key,
+        status,
         send,
-        label(
-            "仅在点击发送后连接指定的 Chat Completions 服务。发送描述、SDK 和内置示例，不发送试打内容或个人主题。",
-            "fine",
-            wrap=True,
-        ),
         cls="block",
-        gap=9,
+        gap=12,
     )
-    w.ai_widgets = instruction, endpoint, model, key, send, status
-    return w.ai

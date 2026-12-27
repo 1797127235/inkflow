@@ -180,7 +180,7 @@ def install_transaction(settings, upgrading):
     if not install:
         yield None
         return
-    files = [profile, library.CACHE / "input.conf"] + [
+    files = [profile] + [
         library.HOME / name
         for name in ("settings.json", "keymap.json", "applications.conf")
     ]
@@ -252,7 +252,7 @@ def main():
         "仅支持 Linux x86_64。",
     )
     settings = Gio.Settings.new("org.gnome.shell")
-    # The settings centre and studio can both start this short-lived program.
+    # Serialize install and uninstall requests.
     # Hold a process-scoped lock until exit, including the Fcitx restart.
     data.mkdir(parents=True, exist_ok=True)
     lock = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
@@ -347,10 +347,10 @@ def main():
                 shutil.copytree(root / name, base / name)
             for name in ("state", "cache"):
                 (base / name).mkdir()
-            atomic(base / "active", "jade")
+            atomic(base / "active", "nocturne")
             shutil.copy2(root / "README.md", base / "README.md")
             (base / "scripts").mkdir()
-            for name in ("start.sh", "try.sh", "theme.sh", "uninstall.sh"):
+            for name in ("start.sh", "theme.sh", "uninstall.sh"):
                 shutil.copy2(root / "scripts" / name, base / "scripts" / name)
                 shutil.copy2(root / name, base / name)
             if previous_install:
@@ -445,7 +445,7 @@ Configurable=False
         if version_before
         else "安装完成。请注销并登录，再从 Fcitx5 切换至“InkFlow”。"
         if install
-        else "卸载完成。个人词库和工作台设置已保留。重新登录可清除已加载的扩展。"
+        else "卸载完成。个人词库和偏好设置已保留。重新登录可清除已加载的扩展。"
     )
 
 

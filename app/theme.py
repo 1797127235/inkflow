@@ -7,6 +7,7 @@ root = (
     Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "inkflow"
 )
 stock = (
+    "nocturne",
     "jade",
     "paper",
     "lilac",

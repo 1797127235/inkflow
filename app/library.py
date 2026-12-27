@@ -1,4 +1,4 @@
-"""Storage for the InkFlow workbench. No writes into the extracted distribution."""
+"""Storage for InkFlow preferences. No writes into the extracted distribution."""
 
 import ctypes, json, os, re, shutil, tempfile, time, uuid
 from pathlib import Path
@@ -9,9 +9,6 @@ HERE = Path(__file__).resolve().parents[1]
 ASSETS = HERE / "app/assets"
 BASE = theme.root
 HOME = BASE.parent / "inkflow-studio"
-CACHE = (
-    Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "inkflow-studio"
-)
 IDENT = "InkFlow 0.12"
 DAILY = theme.stock
 EXTRAS = theme.extras
@@ -69,10 +66,8 @@ def installed():
 
 
 def install_label():
-    if installed():
-        return "系统试打"
     return (
-        "升级至 0.12"
+        "升级 InkFlow"
         if installed_version() in ("InkFlow 0.10", "InkFlow 0.11")
         else "安装输入法"
     )
@@ -248,7 +243,6 @@ def save_settings(values):
     publish_applications(values)
     content = "".join(f"{k}={values[k]}\n" for k in DEFAULTS)
     content += "vocabulary=" + "|".join(vocabulary().splitlines()) + "\n"
-    put(CACHE / "input.conf", content)
     if installed():
         put(BASE / "input.conf", content + f"generation={time.time_ns()}\n")
 
@@ -331,7 +325,7 @@ def current():
             return (BASE / "active").read_text().strip()
     except OSError:
         pass
-    return load(HOME / "selection.json", "jade")
+    return load(HOME / "selection.json", "nocturne")
 
 
 def draft(key):

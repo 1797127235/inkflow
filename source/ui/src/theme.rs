@@ -3,8 +3,9 @@ use rune_psychoscript::Sources;
 use serde_json::{Value, json};
 use std::{fs, io::Read, path::Path, time::Instant};
 const ENTRY: &str = "themes/live/index.tsx";
-const STOCK: [&str; 10] = [
-    "jade", "paper", "lilac", "blossom", "brass", "tide", "apricot", "bamboo", "terminal", "dusk",
+const STOCK: [&str; 11] = [
+    "nocturne", "jade", "paper", "lilac", "blossom", "brass", "tide", "apricot", "bamboo",
+    "terminal", "dusk",
 ];
 fn library() -> Sources {
     Sources::new()

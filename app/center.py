@@ -25,7 +25,8 @@ from visual import (
     scroll,
     divider,
 )
-from studio import background, dropdown, install_dialog
+import night
+from visual import background, dropdown, install_dialog, symbol
 
 TITLES = {
     "switch": "切换中英文",
@@ -97,7 +98,7 @@ def key_name(combo):
 
 
 def card(*rows):
-    group = col(gap=11, cls="paper")
+    group = col(gap=0, cls="paper")
     for i, row in enumerate(rows):
         if i:
             group.append(divider())
@@ -105,14 +106,9 @@ def card(*rows):
     return group
 
 
-def line(name, control, tip=None):
-    text = col(label(name), gap=3)
-    if tip:
-        sub = label(tip, "minor", wrap=True)
-        sub.set_max_width_chars(47)
-        text.append(sub)
+def line(name, control):
     control.set_valign(Gtk.Align.CENTER)
-    return box(wide(text), control, gap=15)
+    return box(wide(label(name, clip=True)), control, gap=15, cls="line")
 
 
 def dictionary(**request):
@@ -137,161 +133,217 @@ def dictionary(**request):
 class Center:
     def __init__(self, app):
         style()
-        paint = Gtk.CssProvider()
-        paint.load_from_string("""
-          .settings {background:#f5f8f7; padding:24px 28px 30px;}
-          .settings .paper {padding:16px 20px; border-radius:14px;}
-          .settings .big {font-size:23px; letter-spacing:0.2px;}
-          .settings switch:checked {background:#146450;}
-          .settings switch {min-width:42px;}
-          .sidebar07 {background:white; padding:18px 15px 12px; border-right:1px solid #dfebe5;}
-          .sidebar07 button {padding:4px 10px; min-height:28px;}
-          .sidebar07 .minor {font-size:12px;}
-          .settings .h {margin-top:4px;}
-          .settings .keycap {font-weight:600; border-radius:7px; padding:4px 12px;}
-          .settings .keycap:hover {color:#0f614b;}
-          button.danger {color:#a43429;}
-          .dialog07 {padding:22px;}
-        """)
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), paint, 650)
-        self.window = Gtk.ApplicationWindow(application=app, title="InkFlow · 设置中心")
-        self.window.set_default_size(930, 670)
-        self.notice = label("", "green", clip=True)
-        bar = Gtk.HeaderBar()
-        bar.set_title_widget(label("输入法设置", "h"))
-        bar.pack_start(self.notice)
-        self.install_button = btn(lib.install_label(), self.trial)
-        bar.pack_end(self.install_button)
-        self.window.set_titlebar(bar)
-        logo = Gtk.Image.new_from_file(str(lib.ASSETS / "inkflow.svg"))
-        logo.set_pixel_size(38)
-        side = col(
-            box(
-                logo,
-                col(
-                    label("InkFlow", "brand"),
-                    label("拼音输入法   0.12", "minor"),
-                    gap=1,
-                ),
-                gap=12,
-            ),
-            gap=5,
-            cls="sidebar07",
+        self.window = css(
+            Gtk.ApplicationWindow(application=app, title="InkFlow"), "main"
         )
-        side.set_size_request(206, -1)
-        side.set_hexpand(False)
+        self.window.set_default_size(940, 570)
+        self.window.set_size_request(810, 515)
+        self.window.set_titlebar(Gtk.Box(visible=False))
+        self.window.connect("close-request", self.close)
+        self.timer = self.epoch = 0
+        self.page = -1
         self.pages = [
-            ("输入与语言", "input-keyboard-symbolic", self.language),
-            (
-                "快捷键",
-                "preferences-desktop-keyboard-shortcuts-symbolic",
-                self.shortcuts,
-            ),
-            ("个人词库", "accessories-dictionary-symbolic", self.words),
-            ("候选与学习", "view-list-symbolic", self.candidates),
-            ("应用偏好", "preferences-system-symbolic", self.applications),
-            ("外观与主题", "applications-graphics-symbolic", self.appearance),
-            ("运行状态", "utilities-system-monitor-symbolic", self.health),
-            ("入门与备份", "help-about-symbolic", self.setup),
+            ("输入习惯", "tune", self.language),
+            ("快捷键", "keyboard", self.shortcuts),
+            ("个人词库", "book", self.words),
+            ("外观", "look", self.appearance),
+            ("隐私与数据", "shield", self.privacy),
+            ("应用偏好", None, self.applications),
+            ("更多输入设置", None, self.advanced),
+            ("诊断", None, self.health),
         ]
-        find = Gtk.SearchEntry(placeholder_text="搜索设置")
-        find.set_max_width_chars(13)
-        find.set_width_chars(10)
-        side.append(find)
+        logo = Gtk.Image.new_from_file(str(lib.ASSETS / "inkflow.svg"))
+        logo.set_pixel_size(43)
+        brand = box(logo, label("InkFlow", "brand"), gap=9, cls="logo")
+        side = col(Gtk.WindowHandle(child=brand), gap=6, cls="sidebar")
+        side.set_size_request(202, -1)
+        side.set_hexpand(False)
         self.nav = []
-        for i, (title, icon, _) in enumerate(self.pages):
+        for i, (title, icon, _) in enumerate(self.pages[:5]):
             button = btn(
-                box(Gtk.Image.new_from_icon_name(icon), wide(label(title)), gap=12),
+                box(symbol(icon), wide(label(title)), gap=14),
                 lambda j=i: self.show(j),
                 "item",
             )
             side.append(button)
             self.nav.append(button)
-        self.empty_search = label("没有匹配的设置", "minor")
-        self.empty_search.set_visible(False)
-        side.append(self.empty_search)
-        find.connect("search-changed", self.find_settings)
-        find.connect("activate", self.go_result)
-        side.append(tall(box()))
-        side.append(divider())
+        side.append(Gtk.WindowHandle(vexpand=True))
+        if not lib.installed():
+            self.install_button = btn(lib.install_label(), self.install, "primary")
+            side.append(self.install_button)
         side.append(
             btn(
                 box(
-                    Gtk.Image.new_from_icon_name("open-menu-symbolic"),
-                    wide(label("主题工作台")),
+                    symbol("help"),
+                    wide(label("帮助")),
+                    gap=14,
                 ),
-                self.studio,
+                self.help,
                 "item",
             )
         )
-        self.install_status = label("", "minor")
-        side.append(self.install_status)
-        self.install_state()
         self.contents = wide(scroll(box()))
-        navigation = scroll(side)
-        navigation.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        navigation.set_propagate_natural_width(True)
-        navigation.set_hexpand(False)
-        self.window.set_child(box(navigation, self.contents, gap=0))
-        self.timer = 0
-        self.page = 0
-        self.epoch = 0
-        self.show(0 if lib.installed() else 7)
+        root = css(Gtk.Overlay(child=box(side, self.contents, gap=0)), "rootview")
+        controls = Gtk.WindowControls(side=Gtk.PackType.END)
+        controls.set_halign(Gtk.Align.END)
+        controls.set_valign(Gtk.Align.START)
+        root.add_overlay(controls)
+        self.notice = label("", "toast", wrap=True)
+        self.notice.set_visible(False)
+        self.notice.set_halign(Gtk.Align.CENTER)
+        self.notice.set_valign(Gtk.Align.END)
+        root.add_overlay(self.notice)
+        self.window.set_child(root)
+        self.show(0)
         self.window.present()
+        self.window.set_focus_visible(False)
 
-    def message(self, text, error=False):
+    def close(self, *_):
+        if self.timer:
+            GLib.source_remove(self.timer)
+        self.epoch += 1
+        return False
+
+    def message(self, text, error=True):
+        if not text:
+            return
         self.notice.set_text(text)
-        self.notice.set_tooltip_text(text)
-        (self.notice.add_css_class if error else self.notice.remove_css_class)("bad")
+        if error:
+            self.notice.add_css_class("bad")
+        self.notice.set_visible(True)
         if self.timer:
             GLib.source_remove(self.timer)
 
         def clear():
-            self.notice.set_text("")
+            self.notice.set_visible(False)
             self.timer = 0
 
         self.timer = GLib.timeout_add(4300, clear)
 
-    def studio(self):
-        subprocess.Popen(["/usr/bin/python3", "-B", str(lib.HERE / "app/studio.py")])
+    def install(self):
+        def refresh():
+            self.install_button.set_visible(not lib.installed())
+            self.show(0)
 
-    def install_state(self):
-        self.install_button.set_label(lib.install_label())
-        self.install_status.set_text(
-            "已安装  ·  Fcitx5"
-            if lib.installed()
-            else "可升级至 0.12"
-            if lib.installed_version() in ("InkFlow 0.10", "InkFlow 0.11")
-            else "本地预览  ·  尚未安装"
+        install_dialog(self.window, refresh)
+
+    def dialog(self, title, width=440, height=-1):
+        win = Gtk.Window(
+            transient_for=self.window, modal=True, title=title, destroy_with_parent=True
         )
-
-    def trial(self):
-        if not lib.installed():
-            install_dialog(self.window, self.install_state)
-            return
-        subprocess.Popen(["/bin/bash", str(lib.BASE / "try.sh")])
-
-    def dialog(self, title):
-        win = Gtk.Window(transient_for=self.window, modal=True, title=title)
-        win.set_default_size(440, -1)
+        win.set_default_size(width, height)
         return win
 
+    def help(self):
+        win = self.dialog("帮助")
+
+        def diagnostics_page():
+            win.destroy()
+            self.show(7)
+
+        win.set_child(
+            col(
+                card(
+                    line("中英文切换", label(key_name(self.keys["switch"]))),
+                    line("确认候选", label("空格")),
+                    line("保留拼音", label("Enter")),
+                    line("展开候选", label(key_name(self.keys["expand"]))),
+                    line("取消组词", label("Esc")),
+                    line("诊断", btn("打开", diagnostics_page)),
+                ),
+                cls="dialog07",
+            )
+        )
+        win.present()
+
     def show(self, i):
+        old = self.page
+        adjustment = self.contents.get_vadjustment()
+        offset = adjustment.get_value() if old == i else 0
         self.page = i
         self.epoch += 1
-        self.opts = lib.settings()
-        self.keys = lib.keymap()
+        self.opts, self.keys = lib.settings(), lib.keymap()
         for j, b in enumerate(self.nav):
-            (b.add_css_class if i == j else b.remove_css_class)("current")
+            (b.add_css_class if (0 if i in (5, 6) else i) == j else b.remove_css_class)(
+                "current"
+            )
         title, _, build = self.pages[i]
-        self.body = col(label(title, "big"), gap=15, cls="settings")
+        self.body = col(gap=16, cls="settings")
         self.body.set_valign(Gtk.Align.START)
-        self.contents.set_child(self.body)
-        self.contents.get_vadjustment().set_value(0)
+        header = box(wide(label(title, "big")))
+        if i >= 5:
+            header.prepend(
+                btn("go-previous-symbolic", lambda: self.show(0), "flatbtn", True)
+            )
+        if i in (0, 1, 3):
+            action = {0: self.reset_home, 1: self.reset_keys, 3: self.reset_style}[i]
+            header.append(
+                btn(
+                    box(
+                        symbol("reset", 15),
+                        label("恢复默认"),
+                        gap=5,
+                    ),
+                    action,
+                    "flatbtn",
+                )
+            )
+        titlebar = Gtk.WindowHandle(child=header, focusable=True)
+        self.add(titlebar)
         build()
+        self.contents.set_child(self.body)
+        adjustment.set_value(offset)
+        if old != i:
+            self.window.set_focus(titlebar)
+
+    def confirm(self, title, action):
+        win = self.dialog("InkFlow")
+
+        def accept():
+            win.destroy()
+            try:
+                action()
+                self.show(self.page)
+            except (ValueError, OSError) as err:
+                self.message(str(err), True)
+
+        win.set_child(
+            col(
+                label(title),
+                box(
+                    wide(box()),
+                    btn("取消", win.destroy),
+                    btn("恢复默认", accept, "primary"),
+                ),
+                gap=25,
+                cls="block",
+            )
+        )
+        win.present()
+
+    def reset_home(self):
+        def reset():
+            settings = lib.settings()
+            for k in ["scheme", "remember", "correct", "mixed"]:
+                settings[k] = lib.DEFAULTS[k]
+            if not self.set_key("switch", lib.default_keys()["switch"]):
+                return
+            lib.save_settings(settings)
+
+        self.confirm("恢复输入习惯和中英文切换键？", reset)
+
+    def reset_style(self):
+        def reset():
+            night.select_variant("ink", 17, True)
+            self.setting("count", "5")
+            self.setting("renderer", lib.DEFAULTS["renderer"])
+
+        self.confirm("恢复候选窗样式、候选数和渲染方式？", reset)
 
     def add(self, *items):
         for item in items:
+            item.set_margin_start(40)
+            item.set_margin_end(40)
             self.body.append(item)
 
     def setting(self, k, v):
@@ -305,32 +357,32 @@ class Center:
             lib.save_settings(data)
         except OSError as e:
             self.message(str(e), True)
+            self.show(self.page)
             return
         self.opts = data
         if k == "renderer" and lib.installed():
             background(diagnostics.reload_display, lambda *_: None)
-        self.message(
-            "已保存，下次组词生效" if lib.installed() else "已保存，安装时应用"
-        )
         if k in (
             "personal",
             "learning",
             "neural",
             "mixed",
             "remember",
+            "count",
+            "scheme",
             "smart",
             "correct",
             "inline",
         ):
             self.show(self.page)
 
-    def switch(self, k, title, hint=None, enabled=True):
+    def switch(self, k, title, enabled=True):
         control = Gtk.Switch(active=self.opts[k] == "1", sensitive=enabled)
         control.connect(
             "notify::active",
             lambda sw, *_: self.setting(k, "1" if sw.get_active() else "0"),
         )
-        return line(title, control, hint)
+        return line(title, control)
 
     def set_key(self, k, v, warning=None):
         mapping = lib.keymap()
@@ -351,7 +403,6 @@ class Center:
         except OSError as e:
             self.message(str(e), True)
             return False
-        self.message("快捷键已保存")
         self.show(self.page)
         return True
 
@@ -372,89 +423,138 @@ class Center:
             choices.index(mapping),
             choose,
         )
-        states = ["raw", "finish", "cancel"]
-        if self.keys["pending"] not in states:
-            self.keys["pending"] = "raw"
-        pending = dropdown(
-            ["提交原始拼音", "提交当前候选", "放弃这次输入"],
-            states.index(self.keys["pending"]),
-            lambda i: self.set_key("pending", states[i]),
-        )
         scheme = dropdown(
             ["全拼", "小鹤双拼", "自然码", "微软双拼", "手道双拼", "智能 ABC"],
             lib.SCHEMES.index(self.opts["scheme"]),
             lambda i: self.setting("scheme", lib.SCHEMES[i]),
         )
+        remember = Gtk.Switch(
+            active=self.opts["remember"] == "1", valign=Gtk.Align.CENTER
+        )
+        remember.connect(
+            "notify::active",
+            lambda sw, *_: self.setting("remember", str(int(sw.get_active()))),
+        )
         self.add(
             card(
                 line("拼音方案", scheme),
+                line("中英文切换", change),
                 line(
-                    "中英文切换",
-                    change,
-                    "Fcitx5 默认接管左 Shift。若有冲突，请改用右 Shift 或其他按键。",
+                    "记住每个应用的输入语言",
+                    box(
+                        btn("管理应用  ›", lambda: self.show(5), "flatbtn"),
+                        remember,
+                        gap=14,
+                    ),
                 ),
-                line("切换时正在输入的拼音", pending),
-            ),
-            label("输入习惯", "h"),
+                self.switch(
+                    "correct", "智能纠错", enabled=self.opts["scheme"] == "quanpin"
+                ),
+                self.switch("mixed", "中英文混输"),
+                line(
+                    "更多输入设置",
+                    btn("go-next-symbolic", lambda: self.show(6), "flatbtn", True),
+                ),
+            )
+        )
+
+    def advanced(self):
+        states = ["raw", "finish", "cancel"]
+        self.add(
             card(
-                self.switch("chinese", "中文标点", "英文模式保留原始按键。"),
-                self.switch("mixed", "中英文混输", "全拼试试 jintianxierustdaima"),
-                self.switch(
-                    "versions",
-                    "英文后接数字",
-                    "英文词排第一时，数字接在原文后，如 python3。",
-                    self.opts["mixed"] == "1",
+                line(
+                    "切换时的拼音",
+                    dropdown(
+                        ["提交原始拼音", "提交当前候选", "放弃这次输入"],
+                        states.index(self.keys["pending"]),
+                        lambda i: self.set_key("pending", states[i]),
+                    ),
                 ),
                 self.switch(
-                    "numbers",
-                    "保留数字后的半角符号",
-                    "适用于 192.168.1.1、2026-12-27 和 3.14。",
+                    "versions", "英文后接数字", enabled=self.opts["mixed"] == "1"
                 ),
-                self.switch(
-                    "paths",
-                    "保留文件路径",
-                    "以 / 或 ~/ 开头时原样输入，到空格或移动光标为止。",
-                ),
-                self.switch(
-                    "suffix",
-                    "在光标处改词",
-                    "左右键移到拼音中间，保留前半句并重选后面的词。",
-                ),
+                self.switch("numbers", "数字后保留半角符号"),
+                self.switch("paths", "保留文件路径"),
+                self.switch("suffix", "在光标处改词"),
             ),
-            label("中文标点", "h"),
+            label("标点", "h"),
+            card(
+                self.switch("chinese", "中文标点"),
+                self.switch("paired", "自动配对"),
+                self.switch("corner", "直角引号"),
+                self.switch("hollow", "空心方括号"),
+            ),
+            label("纠错与模糊音", "h"),
             card(
                 self.switch(
-                    "paired",
-                    "自动配对",
-                    "自动补齐引号、括号和书名号。遇到预览的右符号，按 →、Tab 或对应符号键确认。",
-                ),
-                self.switch(
-                    "corner", "使用直角引号", "输入「」和『』，关闭时使用弯引号。"
-                ),
-                self.switch("hollow", "使用空心方括号", "输入〖〗，关闭时使用【】。"),
-            ),
-            label("纠错", "h"),
-            card(
-                self.switch(
-                    "correct",
-                    "全拼纠错",
-                    "回车保留原文。任一纠错方式开启时，水杉也检查漏键和多键。",
-                ),
-                self.switch(
-                    "transpose",
-                    "字母错序",
-                    "例如 nihoa → 你好。",
-                    self.opts["correct"] == "1",
+                    "transpose", "字母错序", enabled=self.opts["correct"] == "1"
                 ),
                 self.switch(
                     "neighbor", "相邻按键误触", enabled=self.opts["correct"] == "1"
                 ),
-            ),
-            label("模糊音", "h"),
-            card(
                 self.switch("fuzzy", "平翘舌  z / zh、c / ch、s / sh"),
                 self.switch("nasal", "前后鼻音  an / ang、en / eng"),
                 self.switch("nl", "鼻边音  n / l"),
+            ),
+            label("候选与组句", "h"),
+            card(
+                self.switch("split", "按音节显示拼音"),
+                self.switch(
+                    "clock_phrases", "优先识别时间", enabled=self.opts["inline"] == "1"
+                ),
+                line(
+                    "首页英文候选上限",
+                    dropdown(
+                        ["1 个", "2 个", "3 个"],
+                        int(self.opts["english_rows"]) - 1,
+                        lambda i: self.setting("english_rows", str(i + 1)),
+                    ),
+                ),
+                self.switch("inline", "简拼与快捷短语混排"),
+                self.switch("symbols", "拼音输入符号"),
+                self.switch("neural", "本地智能组句"),
+                self.switch("predict", "上屏后联想"),
+            ),
+        )
+
+    def privacy(self):
+        enabled = self.opts["learning"] == "1"
+        self.add(
+            card(
+                line(
+                    "临时无痕快捷键",
+                    btn(
+                        key_name(self.keys["private"]), lambda: self.capture("private")
+                    ),
+                ),
+                self.switch("personal", "使用个人词库"),
+                self.switch(
+                    "learning", "本地词频学习", enabled=self.opts["personal"] == "1"
+                ),
+                line("调频所需选择次数", self.threshold()),
+                self.switch(
+                    "learn_shortcuts",
+                    "学习短语位置",
+                    enabled=enabled and self.opts["inline"] == "1",
+                ),
+                self.switch("context", "学习词语搭配", enabled=enabled),
+                self.switch(
+                    "surrounding",
+                    "参考光标前的文字",
+                    enabled=self.opts["neural"] == "1",
+                ),
+            ),
+            label("数据管理", "h"),
+            card(
+                line(
+                    "设置与快捷键",
+                    box(
+                        btn("导入", lambda: self.profile(False)),
+                        btn("导出", lambda: self.profile(True)),
+                    ),
+                ),
+                line("应用语言记忆", btn("管理应用", lambda: self.show(5))),
+                line("输入设置与快捷键", btn("恢复默认", self.reset_input)),
             ),
         )
 
@@ -549,12 +649,6 @@ class Center:
         win.present()
 
     def shortcuts(self):
-        self.add(
-            line(
-                "点击按键可重新录制、恢复默认或禁用。",
-                btn("恢复全部默认", self.reset_keys),
-            )
-        )
         for title, group in [
             (
                 "输入模式",
@@ -602,28 +696,11 @@ class Center:
                                 ),
                                 "keycap",
                             ),
-                            {
-                                "expand": "当前组词临时显示至多 9 个候选，再按一次收起。",
-                                "reading": "查看候选原文、读音和可用的离线释义，结束组词自动收起。",
-                                "calc": "输入 2*(3+4) 或 123，按 ↓ 选金额大写",
-                                "date": "输入 rq、sj 或 mingtian",
-                                "unicode": "输入 4e2d 得到「中」",
-                                "symbol": "输入 alpha 或 jt",
-                                "chaizi": "输入 renmu 得到「休」",
-                                "emoji": "先打拼音选中一个词，再查表情。Esc 返回",
-                            }.get(k, ""),
                         )
                         for k in group
                     )
                 ),
             )
-        self.add(
-            label(
-                "全局切换优先。简繁和全半角调用 Fcitx5 附加组件。单独的 Shift 或 Ctrl 在“输入与语言”中选择。",
-                "minor",
-                wrap=True,
-            )
-        )
         if shutil.which("fcitx5-configtool"):
             self.add(
                 btn(
@@ -639,7 +716,6 @@ class Center:
             lib.save_keys(lib.default_keys())
             win.destroy()
             self.show(1)
-            self.message("已恢复默认快捷键")
 
         win.set_child(
             col(
@@ -659,114 +735,6 @@ class Center:
         )
         d.set_sensitive(self.opts["learning"] == "1")
         return d
-
-    def candidates(self):
-        count = dropdown(
-            [f"{n} 个" for n in range(3, 10)],
-            int(self.opts["count"]) - 3,
-            lambda i: self.setting("count", str(i + 3)),
-        )
-        self.add(
-            card(
-                line(
-                    "每页候选数",
-                    count,
-                    "可用“展开或收起候选”临时显示至多 9 项，固定位置限前五位。",
-                ),
-                self.switch(
-                    "split",
-                    "按音节显示拼音",
-                    "例如 ni'hao。移动到中间改拼音时显示原始字母。",
-                ),
-                self.switch(
-                    "clock_phrases",
-                    "优先识别时间",
-                    "全拼混排中，明天九点、下午三点等带时间前缀的表达优先。",
-                    self.opts["inline"] == "1",
-                ),
-                line(
-                    "首页英文候选上限",
-                    dropdown(
-                        ["1 个", "2 个", "3 个"],
-                        int(self.opts["english_rows"]) - 1,
-                        lambda i: self.setting("english_rows", str(i + 1)),
-                    ),
-                ),
-                self.switch(
-                    "inline",
-                    "简拼与快捷短语混排",
-                    "在普通候选中显示匹配的短语。关闭后仍可用快捷键输入。",
-                ),
-                self.switch("symbols", "拼音输入符号", "按水杉内置符号名匹配。"),
-                self.switch(
-                    "personal",
-                    "使用个人词库",
-                    "关闭后仅使用基础词库，同时暂停学习与候选管理。",
-                ),
-                self.switch(
-                    "learning",
-                    "本地词频学习",
-                    "按选择次数逐步调高词频，关闭后停止新增学习。",
-                    self.opts["personal"] == "1",
-                ),
-                line(
-                    "调频所需选择次数", self.threshold(), "次数越少，候选排序变化越快。"
-                ),
-                self.switch(
-                    "learn_shortcuts",
-                    "学习短语位置",
-                    "根据选择习惯调节快捷短语组在候选中的位置。",
-                    self.opts["learning"] == "1" and self.opts["inline"] == "1",
-                ),
-                self.switch(
-                    "context",
-                    "学习词语搭配",
-                    "根据最近选中的词调整候选。",
-                    self.opts["learning"] == "1",
-                ),
-            ),
-            label("整句与联想", "h"),
-            card(
-                self.switch(
-                    "neural",
-                    "本地智能组句",
-                    "用水杉离线模型比较整句读法，保留精确词条和固定位置。",
-                ),
-                self.switch(
-                    "surrounding",
-                    "使用光标前的正文",
-                    "仅在普通文本框中读取当前行光标前最多 64 个字符。只用于本地排序，不保存或上传。",
-                    self.opts["neural"] == "1",
-                ),
-                self.switch(
-                    "predict",
-                    "上屏后联想",
-                    "显示水杉提供的后续词，点击插入。数字和空格仍直接输入。",
-                ),
-            ),
-            label("隐私", "h"),
-            card(
-                line(
-                    "临时无痕模式",
-                    btn("修改快捷键", lambda: self.show(1)),
-                    f"用 {key_name(self.keys['private'])} 切换。暂停个人词库、学习、正文读取与应用记忆写入。再次按键或重启输入法后退出。",
-                )
-            ),
-            label("管理候选", "h"),
-            card(
-                line(
-                    "右键点候选词",
-                    btn("设置快捷键", lambda: self.show(1)),
-                    "可以置顶、固定、取消固定或移除。单个汉字受到保护。",
-                ),
-                line(
-                    "键盘操作",
-                    label("↑  ↓", "badge"),
-                    "先上下选择，固定快捷键会记住当前页内的位置。移除需在 2.5 秒内连按两次。",
-                ),
-            ),
-            label("工作台预览独立运行，不读写个人词库。", "minor"),
-        )
 
     def applications(self):
         policies = {
@@ -815,16 +783,13 @@ class Center:
                 self.message(str(exc), True)
                 return
             self.show(self.page)
-            self.message("应用偏好已保存")
 
         def new_rule():
             win = self.dialog("添加应用规则")
             name = Gtk.Entry(placeholder_text="应用标识，例如 code 或 firefox")
             choices = dropdown(list(policies.values()), 3, lambda i: None)
             panel = dropdown(["跟随渲染设置", "原生候选"], 0, lambda i: None)
-            notice = label(
-                "用 Fcitx5 上报的应用标识。可从下方记忆列表查看。", "minor", wrap=True
-            )
+            notice = label("", "minor", wrap=True)
 
             def accept():
                 value = name.get_text().strip().lower()
@@ -870,7 +835,6 @@ class Center:
                 lib.publish_applications(lib.settings(), True)
                 win.destroy()
                 self.show(self.page)
-                self.message("已清除语言记忆")
 
             win.set_child(
                 col(
@@ -901,18 +865,15 @@ class Center:
                 self.switch(
                     "smart",
                     "自动识别输入场景",
-                    "网址、邮箱、数字和终端优先英文。密码与敏感字段始终跳过。",
                 ),
                 self.switch(
                     "remember",
                     "按应用记忆中英文",
-                    "只记录手动切换过的应用标识与语言。特殊输入框不改变记忆。",
                 ),
             ),
             line(
                 "应用规则",
                 btn("添加规则", new_rule, "primary"),
-                "规则在获得焦点时生效。候选窗错位的应用可单独使用 Fcitx5 原生候选。",
             ),
         )
         if rules:
@@ -927,26 +888,10 @@ class Center:
                     )
                 )
             )
-        else:
-            self.add(
-                card(
-                    label("未指定单独规则", "h"),
-                    label(
-                        "例如让编辑器记住上次的语言，让聊天软件默认用中文。", "minor"
-                    ),
-                )
-            )
         if saved:
             self.add(line("语言记忆", btn("清除记忆", clear, "flatbtn")))
             for name, mode in sorted(saved.items()):
                 self.add(line(name, label("中文" if mode == "zh" else "英文", "badge")))
-        self.add(
-            label(
-                "应用提供的字段信息可能不完整，未识别时按应用规则或默认模式处理。",
-                "minor",
-                wrap=True,
-            )
-        )
 
     def health(self):
         epoch = self.epoch
@@ -1002,7 +947,8 @@ class Center:
         def restarted(_, error):
             if epoch != self.epoch:
                 return
-            self.message(error or "已请求重启候选窗，输入可以继续", bool(error))
+            if error:
+                self.message(error, True)
 
             def refresh_later():
                 if epoch == self.epoch:
@@ -1037,12 +983,7 @@ class Center:
                 line(
                     "恢复输入设置与快捷键",
                     btn("恢复默认…", self.reset_input),
-                    "保留个人词库、应用规则和主题。",
                 ),
-            ),
-            label(
-                "仅在本机统计最近 128 次耗时，不记录输入内容。画面确认以 GNOME 扩展回执为准。",
-                "minor",
             ),
         )
         run(False)
@@ -1059,7 +1000,6 @@ class Center:
                 return
             win.destroy()
             self.show(self.page)
-            self.message("已恢复默认输入设置与快捷键")
 
         win.set_child(
             col(
@@ -1074,84 +1014,6 @@ class Center:
         )
         win.present()
 
-    def find_settings(self, entry):
-        # Keywords include the actions hidden below the fold and in dialogs.
-        query = entry.get_text().strip().casefold()
-        terms = [
-            "拼音 全拼 双拼 小鹤 纠错 模糊音 混输 英文 标点 切换 shift 数字 路径",
-            "键盘 组合键 热键 " + " ".join(TITLES.values()),
-            "词表 词频 导入 导出 简拼 词语 备份 学习 专业",
-            "排序 调频 上下文 整句 识别 时间 读音 音节 记忆 无痕 隐私 预测 联想 混排",
-            "应用 规则 中英文 记忆 原生候选 邮箱 终端",
-            "皮肤 样式 动画 渲染 轻量 rune gpu cpu 主题",
-            "性能 延迟 内存 诊断 重启 恢复 默认",
-            "环境 初次 使用 配置 设置 导出 导入 备份 恢复 升级 安装",
-        ]
-        for b, (title, _, _), words in zip(self.nav, self.pages, terms):
-            b.set_visible(query in (title + " " + words).casefold())
-        self.empty_search.set_visible(not any(b.get_visible() for b in self.nav))
-
-    def go_result(self, entry):
-        for i, b in enumerate(self.nav):
-            if b.get_visible():
-                entry.set_text("")
-                self.show(i)
-                break
-
-    def setup(self):
-        report = label("正在检查本机环境…", "minor", wrap=True)
-
-        def check():
-            report.set_text("检查中…")
-            background(
-                diagnostics.environment,
-                lambda data, error: report.set_text(error or data),
-            )
-
-        self.add(
-            card(
-                line(
-                    "开始输入",
-                    btn(lib.install_label(), self.trial, "primary"),
-                    "安装后重新登录，在 Fcitx5 选择 InkFlow。试打 nihao，再按空格确认。",
-                ),
-                line(
-                    "如何切换中英文",
-                    btn("输入与语言", lambda: self.show(0)),
-                    "可以单独指定切换键。若左 Shift 被桌面占用，试试右 Shift。",
-                ),
-                line(
-                    "选词和改字",
-                    btn("快捷键", lambda: self.show(1)),
-                    "默认用 Tab 展开候选，Shift 加方向键按音节移动，F2 在整句中改字。",
-                ),
-            ),
-            label("本机环境", "h"),
-            card(line("依赖与连接", btn("重新检查", check)), report),
-            label("迁移与恢复", "h"),
-            card(
-                line(
-                    "输入偏好",
-                    box(
-                        btn("导出设置", lambda: self.profile(True)),
-                        btn("导入设置", lambda: self.profile(False)),
-                    ),
-                    "包含输入选项、快捷键和应用规则。导入前自动备份当前设置。",
-                ),
-                line(
-                    "个人词库",
-                    btn("词条管理", lambda: self.show(2)),
-                    "个人词条和学习数据不随设置迁移。个人词条可单独备份和合并。",
-                ),
-                line(
-                    "本地数据",
-                    btn("隐私选项", lambda: self.show(3)),
-                    "配置文件可能含应用名称，不含正文、API 密钥或输入历史。",
-                ),
-            ),
-        )
-        check()
-
     def profile(self, export):
         picker = Gtk.FileDialog(title="导出设置" if export else "导入设置")
 
@@ -1163,7 +1025,6 @@ class Center:
                 path = Path(file.get_path())
                 if export:
                     lib.put(path, lib.dump(lib.profile_data()))
-                    self.message("设置已导出")
                     return
                 data = lib.read_profile(path)
             except GLib.Error:
@@ -1196,7 +1057,6 @@ class Center:
                     return
                 win.destroy()
                 self.show(self.page)
-                self.message("导入完成，旧设置已备份")
                 if lib.installed():
                     background(diagnostics.reload_display, lambda *_: None)
 
@@ -1221,27 +1081,95 @@ class Center:
             picker.open(self.window, None, selected)
 
     def appearance(self):
-        self.add(
-            card(
-                line(
-                    "候选窗渲染",
-                    dropdown(
-                        ["轻量 · Fcitx5", "标准 · Rune 静态", "高级 · Rune 动画"],
-                        lib.RENDERERS.index(self.opts["renderer"]),
-                        lambda i: self.setting("renderer", lib.RENDERERS[i]),
+        files = night.active_files()
+        m = lib.conf(files)
+        style = "ink" if lib.current() == "nocturne" else m.get("nightStyle")
+        size = int(m.get("fontSize", 17)) if style else 17
+        numbers = m.get("showNumbers", True)
+
+        def select(mode, px, nums):
+            try:
+                night.select_variant(mode, px, nums)
+                self.show(3)
+            except (ValueError, OSError) as exc:
+                self.message(str(exc), True)
+
+        current = lib.current()
+        variants = list(night.STYLES)
+        custom = lib.load(night.CHOICE)
+        themes = [k for k in lib.items() if k not in ("nocturne", custom)]
+        names = list(night.STYLES.values()) + [
+            lib.title(lib.original(k)) for k in themes
+        ]
+        if style in variants:
+            selected = variants.index(style)
+        elif current in themes:
+            selected = len(variants) + themes.index(current)
+        else:
+            selected = len(names)
+            names.append(lib.title(files))
+            themes.append(current)
+
+        def change(i):
+            if i < len(variants):
+                select(variants[i], size, numbers)
+                return
+            key = themes[i - len(variants)]
+            try:
+                if lib.installed():
+                    lib.theme.select(key)
+                lib.put(lib.HOME / "selection.json", lib.dump(key))
+            except (OSError, ValueError) as exc:
+                self.message(str(exc), True)
+            self.show(3)
+
+        count = int(self.opts["count"])
+
+        def adjust(n, lo, hi, action):
+            minus = btn("−", lambda: action(n - 1))
+            plus = btn("+", lambda: action(n + 1))
+            minus.set_sensitive(n > lo)
+            plus.set_sensitive(n < hi)
+            return box(minus, label(str(n)), plus, gap=14)
+
+        counter = adjust(count, 3, 9, lambda n: self.setting("count", str(n)))
+        nums = Gtk.Switch(active=numbers)
+        nums.connect(
+            "notify::active", lambda sw, *_: select(style, size, sw.get_active())
+        )
+        controls = [
+            line("候选样式", dropdown(names, selected, change)),
+            line("每页候选数", counter),
+        ]
+        if style:
+            controls.extend(
+                [
+                    line(
+                        "文字大小",
+                        adjust(size, 14, 22, lambda n: select(style, n, numbers)),
                     ),
-                    "轻量模式不启动 Rune。标准模式用 CPU 绘制静态主题，高级模式用 GPU 渲染并支持动画。",
-                ),
-                line(
-                    "候选条与主题",
-                    btn("打开工作台", self.studio, "primary"),
-                    "挑选日常主题，调整字体和颜色，或使用 AI 设计。",
+                    line("显示序号", nums),
+                ]
+            )
+        controls.append(
+            line(
+                "渲染方式",
+                dropdown(
+                    ["系统候选", "Rune 静态", "Rune 动画"],
+                    lib.RENDERERS.index(self.opts["renderer"]),
+                    lambda i: self.setting("renderer", lib.RENDERERS[i]),
                 ),
             )
         )
-        for name in lib.DAILY:
-            info = lib.conf(lib.original(name))
-            self.add(line(info["name"], label(info.get("description", ""), "minor")))
+        controls.append(line("自定义主题", btn("AI 设计", self.ai_dialog)))
+        self.add(card(*controls))
+
+    def ai_dialog(self):
+        import designer
+
+        win = self.dialog("AI 设计", 500, 530)
+        win.set_child(designer.panel(self, win))
+        win.present()
 
     def learned_words(self):
         win = self.dialog("已学习词频")
@@ -1260,11 +1188,11 @@ class Center:
                 for r in items
                 if term in (r["key"] + r["value"]).replace("'", "").replace(" ", "")
             ]
-            feedback.set_text(f"{len(rows)} 个基础词有调频记录，数值是水杉的排序权重。")
+            feedback.set_text(f"{len(rows)} 条")
             if not rows:
                 results.append(
                     label(
-                        "试试开启本地词频学习，重复选择一个非首位的多字词。",
+                        "暂无记录",
                         "minor",
                         wrap=True,
                     )
@@ -1278,7 +1206,6 @@ class Center:
                             btn("调整", lambda r=row: edit(r)),
                             btn("移除", lambda r=row: edit(r, True), "flatbtn"),
                         ),
-                        row["key"],
                     )
                 )
             pages = box()
@@ -1326,7 +1253,7 @@ class Center:
                         dialog.set_sensitive(True)
                         return
                     dialog.destroy()
-                    self.changed_words("已更新词频")
+                    self.changed_words()
                     reload()
 
                 background(
@@ -1357,11 +1284,6 @@ class Center:
         view = tall(scroll(results))
         win.set_child(
             col(
-                label(
-                    "仅显示基础词库里学过或调过权重的多字词。自建词语在个人词库管理。",
-                    "minor",
-                    wrap=True,
-                ),
                 query,
                 feedback,
                 view,
@@ -1377,8 +1299,8 @@ class Center:
         if self.opts["personal"] != "1":
             self.add(
                 line(
-                    "个人词库当前停用。仍可编辑，启用后参与选词。",
-                    btn("去启用", lambda: self.show(3)),
+                    "个人词库已停用",
+                    btn("去启用", lambda: self.show(4)),
                 )
             )
         self.word_rows = []
@@ -1392,17 +1314,14 @@ class Center:
                 line(
                     "已学习词频",
                     btn("查看与调整", self.learned_words),
-                    "查看水杉已调频的多字词，调整权重或移除候选。",
                 ),
                 line(
                     "简拼与英文写法",
                     btn("编辑词表", self.edit_vocabulary),
-                    "例如 srf → 输入法、vscode → VS Code，可自定义。",
                 ),
                 line(
                     "专业词库",
                     btn("选择词库", self.packs),
-                    "按需添加计算机、医学或游戏术语。",
                 ),
             ),
             box(self.search, btn("添加词条", self.edit_word, "primary")),
@@ -1437,29 +1356,16 @@ class Center:
             if q in (r["key"] + r["value"]).casefold().replace("'", "").replace(" ", "")
         ]
         self.filtered = rows
-        self.word_count.set_text(f"{len(rows)} 条  ·  本机保存")
+        self.word_count.set_text(f"{len(rows)} 条")
         if not rows:
-            self.listbox.append(
-                card(
-                    label("没有匹配的词条" if q else "记住常用的名字、英文和短语", "h"),
-                    label(
-                        "拼音按音节分开，如 mo liu → 墨流。英文可保留大小写。", "minor"
-                    ),
-                    label(
-                        "短语可用 "
-                        + key_name(self.keys["quick"])
-                        + " 进入，再输入缩写选词。",
-                        "minor",
-                    ),
-                )
-            )
+            self.listbox.append(label("没有匹配的词条" if q else "暂无词条", "minor"))
         for row in rows[offset : offset + 30]:
             title = label(row["value"], "h", clip=True)
             title.set_tooltip_text(row["value"])
             self.listbox.append(
                 box(
                     label(KINDS.get(row["kind"], row["kind"]), "badge"),
-                    wide(col(title, label(row["key"], "minor", clip=True), gap=3)),
+                    wide(box(title, label(row["key"], "minor", clip=True), gap=12)),
                     btn("编辑", lambda r=row: self.edit_word(r), "flatbtn"),
                     css(
                         btn("删除", lambda r=row: self.edit_word(r, True), "flatbtn"),
@@ -1478,18 +1384,10 @@ class Center:
 
     def edit_word(self, old=None, delete=False):
         win = self.dialog("删除词条" if delete else "编辑词条" if old else "添加词条")
-        tip = label("", "minor", wrap=True)
         name = Gtk.Entry(text=old["key"] if old else "")
         value = Gtk.Entry(text=old["value"] if old else "")
 
         def change(i):
-            tip.set_text(
-                [
-                    "每个汉字对应一个音节，音节用空格隔开。",
-                    "输入码用小写英文字母，内容可保留大小写。",
-                    "输入码使用字母，按快捷短语键后输入。",
-                ][i]
-            )
             name.set_placeholder_text(["mo liu", "inkflow", "yx"][i])
             value.set_placeholder_text(["墨流", "InkFlow", "hello@example.org"][i])
 
@@ -1522,7 +1420,7 @@ class Center:
                     error.set_text("未保存，请检查输入码和内容。\n" + problem)
                     return
                 win.destroy()
-                self.changed_words("已删除" if delete else "词条已保存")
+                self.changed_words()
 
             background(lambda: dictionary(action="edit", old=old, new=after), done)
 
@@ -1537,7 +1435,6 @@ class Center:
                 name,
                 label("内容", "h"),
                 value,
-                tip,
             ]:
                 layout.append(child)
         layout.append(error)
@@ -1551,12 +1448,11 @@ class Center:
         win.set_child(layout)
         win.present()
 
-    def changed_words(self, message):
+    def changed_words(self):
         # Explicit dictionary maintenance invalidates outstanding session caches at the next composition.
         lib.save_settings(lib.settings())
         if self.page == 2:
             self.show(2)
-        self.message(message)
 
     def edit_vocabulary(self):
         win = self.dialog("简拼与英文写法")
@@ -1565,7 +1461,7 @@ class Center:
         buf.set_text(lib.vocabulary())
         pane = Gtk.ScrolledWindow(min_content_height=315, child=view)
         info = label(
-            "每行输入小写编码、空格和词条。中文用于全拼简拼，英文用于修正写法。",
+            "",
             "minor",
             wrap=True,
         )
@@ -1579,7 +1475,6 @@ class Center:
                 info.set_text(str(exc))
                 return
             win.destroy()
-            self.message("已更新简拼与英文写法")
 
         win.set_child(
             col(
@@ -1605,7 +1500,6 @@ class Center:
 
         win.set_child(
             col(
-                label("选择一个词表合并到本机个人词库。", "minor"),
                 card(
                     *(
                         line(title, btn("查看并导入", lambda n=name: choose(n)))
@@ -1632,7 +1526,7 @@ class Center:
 
     def cleanup(self):
         if not self.filtered:
-            self.message("没有要清理的词条")
+            self.message("没有可清理的词条", True)
             return
         self.batch(list(self.filtered), True)
 
@@ -1660,15 +1554,10 @@ class Center:
                 return total
 
             def done(n, error):
+                self.changed_words()
                 if error:
-                    self.changed_words(f"操作已停止，前面批次可能已保存。{error}")
-                else:
-                    msg = "已清理" if remove else "已导入"
-                    self.changed_words(
-                        f"{msg} {n} 条，跳过 {len(rows) - n + skipped} 条"
-                    )
+                    self.message(str(error), True)
 
-            self.message("正在处理词库…")
             background(job, done)
 
         win.set_child(
@@ -1711,7 +1600,7 @@ class Center:
                     lib.put(path, lib.dump(entries))
 
                 background(
-                    write, lambda _, err: self.message(err or "导出完成", bool(err))
+                    write, lambda _, err: self.message(err, True) if err else None
                 )
                 return
             self.import_file(path)

@@ -1,0 +1,16 @@
+{
+  "api": 2,
+  "name": "鎏金",
+  "height": 52,
+  "fontSize": 18,
+  "weight": 600,
+  "maxChars": 6,
+  "center": false,
+  "fps": 0,
+  "studioAccent": "#F2D392",
+  "studioBase": "#24221F",
+  "description": "墨黑细金边",
+  "fontFamily": "Noto Serif CJK SC",
+  "studioDark": true,
+  "maxTextWidth": 170
+}

@@ -1,2 +1,60 @@
-# rune-ime
-基于水杉输入引擎与 Rune 的中文拼音输入法原型，支持自定义候选窗。
+# InkFlow
+
+InkFlow 是一款可以用 TypeScript 和 TSX 设计候选窗的中文拼音输入法。用水杉在本地查词，用 Rune 绘制候选条。按 F6 就能在组词时切换外观。
+
+**v0.4.0 · Linux 试用版** 目前验证的平台是 Ubuntu 26.04 x86_64、GNOME Shell 50 Wayland、Fcitx5 5.1.19。尚未提供 Windows 或 macOS 版本。
+
+![InkFlow 在文档光标下方显示青岚候选条](docs/preview.png)
+
+## 先体验
+
+如果你已有打包好的 `InkFlow-0.4.0-Ubuntu26.04-x86_64.tar.gz`，完整解压，在解压后的目录执行 `bash start.sh`。工作台可以独立试打，不会自动安装插件或修改系统输入法。
+
+打开文档，输入 `xihu`，点击“西湖”把词插入正文。切到聊天或代码场景，试试光标靠近边缘时的定位。打开“全部对比”可以用同一组词比较十套日常主题。
+
+- 支持全拼、小鹤、自然码、微软、手道和智能 ABC 双拼。
+- 可以改颜色和字体，也可以直接编辑 TSX，控制布局、曲线、动画和点击区域。编辑出错时保留上一帧。
+- 内置 10 套日常横排和 5 套实验主题。可将主题另存副本、导出、导入和恢复旧版本。
+- “AI 设计”可复制提示词或连接兼容 Chat Completions 的接口。只有主动提交设计请求才会调用模型，打字与选词在本地完成。主题脚本可读取当前拼音，建议仅运行可信代码。
+
+[使用、安装与卸载](docs/GUIDE.md) · [主题开发](sdk/README.md) · [底层架构](source/README.md) · [隔离桌面验证记录](docs/VERIFICATION.md)
+
+## 从源码构建
+
+GitHub 的源码归档不含预编译程序和词库。准备 Python 3.12 以上、C++20、Fcitx5 开发头文件、binutils、Rustup 和 Rust 1.99.1。运行工作台还需要 GTK 4、PyGObject、Pycairo、中文字体及可用的图形后端。系统安装另需 GNOME Shell 50、已配置的 Fcitx5 和 GTK 4 输入模块。
+
+```bash
+git clone https://github.com/1797127235/inkflow.git
+cd inkflow
+rustup toolchain install 1.99.1 --profile minimal --component rustfmt
+bash build.sh
+tar -xzf build/InkFlow-0.4.0-Ubuntu26.04-x86_64.tar.gz -C build/
+cd build/InkFlow-0.4.0-Ubuntu26.04-x86_64
+bash start.sh
+```
+
+首次构建会下载 [水杉 C API 与全拼词库](https://github.com/metasequoiaime/msime/releases/tag/msime-engine-capi-v0.1.2)、[Rune](https://github.com/anomalyco/rune)、[PsychoScript](https://github.com/anomalyco/psychoscript) 和 Cargo 依赖。版本和水杉归档的 SHA-256 见 [pins.json](source/pins.json)。构建不需要 sudo，也不会自动安装输入法。
+
+## 开发与验证
+
+在已构建的仓库根目录执行下列命令。测试使用临时数据目录，不安装输入法。TypeScript 检查需要另备 `tsc`。
+
+```bash
+bash tests/check.sh
+CARGO_TARGET_DIR="$PWD/source/target" cargo +1.99.1 test --locked --profile prototype --manifest-path source/ui/Cargo.toml
+python3 source/bindings/generate.py --scan source/rune --check
+tsc -p tsconfig.json
+```
+
+| 目录或入口 | 职责 |
+| --- | --- |
+| [studio.py](studio.py) | GTK 工作台、场景预览和主题编辑 |
+| [source/plugin](source/plugin) | Fcitx5 插件与水杉查词进程 |
+| [source/ui](source/ui) | Rust 渲染进程、主题热更新和几何命中测试 |
+| [extension](extension) | GNOME Shell 候选窗、光标定位和点击转发 |
+| [sdk](sdk) 和 [themes](themes) | 主题 SDK、示例和内置主题 |
+| [source/bindings](source/bindings) | 绑定生成器、导出策略和上游 API 检查 |
+
+## 第三方组件
+
+框架、引擎、词库、字体及依赖各自遵循其原有许可。渲染器和 Fcitx5 的声明见 [licenses](licenses/)，构建脚本会将水杉的许可和来源说明随对应组件放进安装包。本仓库尚未为 InkFlow 自有代码指定开源许可证。

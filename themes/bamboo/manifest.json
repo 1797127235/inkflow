@@ -1,0 +1,15 @@
+{
+  "api": 2,
+  "name": "竹墨",
+  "height": 56,
+  "fontSize": 18,
+  "weight": 600,
+  "maxChars": 6,
+  "center": false,
+  "fps": 0,
+  "studioAccent": "#A13224",
+  "studioBase": "#FBF7E9",
+  "description": "宣纸朱印",
+  "fontFamily": "Noto Serif CJK SC",
+  "maxTextWidth": 170
+}

@@ -1,0 +1,14 @@
+{
+  "api": 2,
+  "name": "潮汐",
+  "height": 54,
+  "fontSize": 18,
+  "weight": 550,
+  "maxChars": 6,
+  "center": false,
+  "fps": 0,
+  "studioAccent": "#1268AC",
+  "studioBase": "#E9F6FF",
+  "description": "深海波纹",
+  "maxTextWidth": 170
+}

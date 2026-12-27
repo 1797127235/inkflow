@@ -1,0 +1,15 @@
+{
+  "api": 2,
+  "name": "星河",
+  "height": 56,
+  "fontSize": 18,
+  "weight": 500,
+  "maxChars": 6,
+  "center": false,
+  "fps": 8,
+  "studioAccent": "#C9BCFF",
+  "studioBase": "#222345",
+  "description": "微光弦月",
+  "studioDark": true,
+  "maxTextWidth": 170
+}

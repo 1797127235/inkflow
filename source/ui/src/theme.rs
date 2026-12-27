@@ -1,0 +1,321 @@
+use inkflow_panel::join::{Config, H, Page, Panel};
+use rune_psychoscript::Sources;
+use serde_json::{Value, json};
+use std::{fs, io::Read, path::Path, time::Instant};
+const ENTRY: &str = "themes/live/index.tsx";
+const STOCK: [&str; 10] = [
+    "jade", "paper", "lilac", "blossom", "brass", "tide", "apricot", "bamboo", "terminal", "dusk",
+];
+fn library() -> Sources {
+    Sources::new()
+        .with("sdk/sdk.tsx", include_str!("../../../sdk/sdk.tsx"))
+        .with("sdk/graphics.ts", include_str!("../../../sdk/graphics.ts"))
+        .entry(ENTRY)
+}
+fn config(s: &str) -> Result<Config, String> {
+    let m: Value = serde_json::from_str(s).map_err(|_| "E_JSON")?;
+    let integer = |k: &str, lo: u64, hi: u64| -> Result<u64, String> {
+        m[k].as_u64()
+            .filter(|v| (lo..=hi).contains(v))
+            .ok_or_else(|| format!("E_MANIFEST_{}", k.to_uppercase()))
+    };
+    integer("api", 2, 2)?;
+    if !m["name"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty() && s.len() <= 96)
+    {
+        return Err("E_NAME".into());
+    }
+    let name = match m.get("fontFamily") {
+        None => "",
+        Some(v) => v
+            .as_str()
+            .filter(|s| s.len() <= 160 && !s.contains(['\n', '\r', '\0']))
+            .ok_or("E_FAMILY")?,
+    };
+    let font = rune::Family::try_intern(name).ok_or("E_FONT_POOL")?;
+    let tracking = match m.get("tracking") {
+        None => 0.,
+        Some(v) => v
+            .as_f64()
+            .filter(|x| (-1.0..=4.0).contains(x))
+            .ok_or("E_TRACKING")? as f32,
+    };
+    Ok(Config {
+        font,
+        tracking,
+        height: integer("height", 32, H as u64)? as usize,
+        size: integer("fontSize", 12, 27)? as f32,
+        weight: integer("weight", 300, 800)? as f32,
+        limit: integer("maxChars", 2, 12)? as usize,
+        max_text_width: if m.get("maxTextWidth").is_some() {
+            integer("maxTextWidth", 80, 1152)? as f32
+        } else {
+            1152.
+        },
+        center: m["center"].as_bool().ok_or("E_CENTER")?,
+        fps: integer("fps", 0, 24)? as u32,
+    })
+}
+fn safe_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 48
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+fn read(p: &Path, limit: u64) -> Result<String, String> {
+    let m = p.symlink_metadata().map_err(|_| "E_MISSING")?;
+    if !m.is_file() || m.len() > limit {
+        return Err("E_FILE".into());
+    }
+    let mut text = String::new();
+    fs::File::open(p)
+        .map_err(|_| "E_OPEN")?
+        .take(limit + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| "E_UTF8")?;
+    if text.len() as u64 > limit {
+        return Err("E_SIZE".into());
+    }
+    Ok(text)
+}
+#[derive(Clone, PartialEq, Eq)]
+pub struct Bundle {
+    pub id: String,
+    manifest: String,
+    files: Sources,
+}
+impl Bundle {
+    pub fn draft(files: &Value) -> Result<Self, String> {
+        let values = files
+            .as_object()
+            .filter(|o| o.len() <= 25)
+            .ok_or("E_PACKAGE_SIZE")?;
+        let manifest = files["manifest.json"]
+            .as_str()
+            .filter(|s| s.len() <= 4096)
+            .ok_or("E_MANIFEST")?
+            .to_owned();
+        let mut sources = library();
+        let mut total = 0;
+        for (name, source) in values {
+            if name == "manifest.json" {
+                continue;
+            }
+            let (stem, ext) = name.rsplit_once('.').ok_or("E_MODULE_NAME")?;
+            if !safe_name(stem) || !matches!(ext, "ts" | "tsx") {
+                return Err("E_MODULE_NAME".into());
+            }
+            let text = source
+                .as_str()
+                .filter(|s| s.len() <= 65536)
+                .ok_or("E_FILE")?;
+            total += text.len();
+            if total > 196608 {
+                return Err("E_PACKAGE_SIZE".into());
+            }
+            sources.insert(format!("themes/live/{name}"), text.to_owned());
+        }
+        Ok(Self {
+            id: "draft".into(),
+            manifest,
+            files: sources,
+        })
+    }
+    fn rescue() -> Self {
+        Self {
+            id: "builtin".into(),
+            manifest: include_str!("../../../themes/minimal/manifest.json").into(),
+            files: library().with(ENTRY, include_str!("../../../themes/minimal/index.tsx")),
+        }
+    }
+    pub fn load(root: &Path, id: &str) -> Result<Self, String> {
+        if !safe_name(id) {
+            return Err("E_ID".into());
+        }
+        let dir = root.join("themes").join(id);
+        if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            return Err("E_THEME_DIR".into());
+        }
+        let manifest = read(&dir.join("manifest.json"), 4096)?;
+        let mut files = library();
+        let mut count = 0;
+        let mut total = 0;
+        for item in fs::read_dir(&dir).map_err(|_| "E_DIR")? {
+            let item = item.map_err(|_| "E_DIR")?;
+            let name = item.file_name().to_string_lossy().to_string();
+            if name.starts_with('.') || name.ends_with(".d.ts") {
+                continue;
+            }
+            let Some((stem, ext)) = name.rsplit_once('.') else {
+                continue;
+            };
+            if !matches!(ext, "ts" | "tsx") {
+                continue;
+            }
+            if !safe_name(stem) {
+                return Err("E_MODULE_NAME".into());
+            }
+            let text = read(&item.path(), 65536)?;
+            total += text.len();
+            count += 1;
+            if count > 24 || total > 196608 {
+                return Err("E_PACKAGE_SIZE".into());
+            }
+            files.insert(format!("themes/live/{name}"), text);
+        }
+        Ok(Self {
+            id: id.to_owned(),
+            manifest,
+            files,
+        })
+    }
+    pub fn compile(&self, p: Option<&Page>) -> Result<Panel, String> {
+        let mut panel = Panel::new(config(&self.manifest)?, self.files.clone())?;
+        let mut probe = Page::sample();
+        panel.present(&probe, 0.)?;
+        probe.words.truncate(1);
+        panel.present(&probe, 0.33)?;
+        if let Some(page) = p {
+            panel.present(page, 0.)?;
+        }
+        Ok(panel)
+    }
+}
+/// Run off the input path, before enabling Apply in Studio and during CLI checks.
+pub fn verify(panel: &mut Panel) -> Result<(), String> {
+    let mut page = Page::sample();
+    for n in (1..=5).rev() {
+        page.words.truncate(n);
+        for i in 0..n {
+            page.selected = i;
+            let map = panel
+                .present(&page, i as f64 / 10.)
+                .map_err(|e| format!("{e} (items={n}, selected={i})"))?;
+            for b in &map.bands {
+                let at = map.selected((b[0] + b[2]) as f32 * 0.5, (b[1] + b[3]) as f32 * 0.5);
+                if at != Some(b[4]) {
+                    return Err(format!("E_HIT {b:?}"));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub struct Live {
+    pub panel: Panel,
+    pub id: String,
+    pub started: Instant,
+    pub generation: u64,
+    last: Option<Result<Bundle, String>>,
+    active: Bundle,
+    previous: Option<Bundle>,
+    pub requested: String,
+}
+impl Live {
+    pub fn new() -> Self {
+        let active = Bundle::rescue();
+        Self {
+            panel: active.compile(None).expect("built-in theme"),
+            id: active.id.clone(),
+            started: Instant::now(),
+            generation: 0,
+            last: None,
+            active,
+            previous: None,
+            requested: String::new(),
+        }
+    }
+    fn report(&self, root: &Path, error: Option<&str>) {
+        let state = root.join("state");
+        let reason = error.map(|e| e.split_whitespace().next().unwrap_or("E_THEME"));
+        let status = json!({"api":2,"active":self.id,"requested":self.requested,"generation":self.generation,
+            "error":reason,"pid":std::process::id(),"fps":self.panel.cfg.fps});
+        let tmp = state.join(format!(".ui-{}.tmp", std::process::id()));
+        if fs::write(&tmp, status.to_string()).is_ok() {
+            let _ = fs::rename(tmp, state.join("ui.json"));
+        }
+        if std::env::var_os("INKFLOW_PRIVATE_TEST").is_some() {
+            eprintln!("Theme {status} {error:?}");
+        }
+    }
+    pub fn cycle(&self, root: &Path) {
+        let i = STOCK
+            .iter()
+            .position(|x| *x == self.id)
+            .map(|x| (x + 1) % STOCK.len())
+            .unwrap_or(0);
+        let tmp = root.join(".switch");
+        if fs::write(&tmp, STOCK[i]).is_ok() {
+            let _ = fs::rename(tmp, root.join("active"));
+        }
+    }
+    pub fn check(&mut self, root: &Path, page: Option<&Page>) -> bool {
+        let selected = read(&root.join("active"), 96).unwrap_or_default();
+        let id = selected.trim();
+        let next = Bundle::load(root, id);
+        if self.requested == id && self.last.as_ref() == Some(&next) {
+            return false;
+        }
+        self.last = Some(next.clone());
+        self.requested = if safe_name(id) { id.into() } else { "?".into() };
+        match next.and_then(|b| b.compile(page).map(|p| (b, p))) {
+            Ok((b, p)) => {
+                self.previous = Some(std::mem::replace(&mut self.active, b));
+                self.panel = p;
+                self.id = self.active.id.clone();
+                self.generation += 1;
+                self.started = Instant::now();
+                self.report(root, None);
+                true
+            }
+            Err(e) => {
+                self.report(root, Some(&e));
+                false
+            }
+        }
+    }
+    pub fn recover(&mut self, root: &Path, page: &Page, error: &str) {
+        let previous = self
+            .previous
+            .take()
+            .and_then(|b| b.compile(Some(page)).ok().map(|p| (b, p)));
+        let (b, p) = previous.unwrap_or_else(|| {
+            let safe = Bundle::rescue();
+            let p = safe.compile(None).unwrap();
+            (safe, p)
+        });
+        self.id = b.id.clone();
+        self.active = b;
+        self.panel = p;
+        self.generation += 1;
+        self.started = Instant::now();
+        self.report(root, Some(error));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn manifest_limits() {
+        let base = Bundle::rescue();
+        let mut m: Value = serde_json::from_str(&base.manifest).unwrap();
+        assert!(config(&m.to_string()).is_ok());
+        for (key, value) in [
+            ("fps", json!(99)),
+            ("height", json!(385)),
+            ("tracking", json!(-2)),
+            ("fontFamily", json!([])),
+            ("api", json!(1)),
+        ] {
+            let old = m[key].take();
+            m[key] = value;
+            assert!(config(&m.to_string()).is_err());
+            m[key] = old;
+        }
+        assert!(!safe_name("../foo"));
+        assert!(safe_name("local-A_1"));
+    }
+}

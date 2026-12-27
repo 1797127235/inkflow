@@ -1,0 +1,250 @@
+"""Storage for the InkFlow workbench. No writes into the extracted distribution."""
+
+import ctypes, json, os, re, shutil, tempfile, time, uuid
+from pathlib import Path
+import theme
+
+HERE = Path(__file__).resolve().parent
+BASE = theme.root
+HOME = BASE.parent / "inkflow-studio"
+CACHE = (
+    Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    / "inkflow-studio"
+)
+IDENT = "InkFlow 0.4"
+DAILY = theme.stock
+EXTRAS = theme.extras
+STOCK = DAILY + EXTRAS
+SCHEMES = ["quanpin", "xiaohe", "ziranma", "microsoft", "shoudao", "smart_abc"]
+DEFAULTS = dict(scheme="quanpin", count="5", chinese="1", fuzzy="0", correct="0")
+HEX = re.compile(r"#[a-fA-F0-9]{6}(?![0-9a-fA-F])")
+
+
+def installed():
+    try:
+        return (BASE / ".managed").read_text() == IDENT
+    except OSError:
+        return False
+
+
+def put(path, text):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        dir=path.parent, mode="w", encoding="utf-8", delete=False
+    ) as f:
+        f.write(text)
+    os.replace(f.name, path)
+
+
+def dump(v):
+    return json.dumps(v, ensure_ascii=False, indent=2) + "\n"
+
+
+def load(path, default=None):
+    try:
+        if not path.is_symlink() and path.stat().st_size < 1200000:
+            return json.loads(path.read_text())
+    except (OSError, ValueError):
+        pass
+    return default
+
+
+def settings():
+    values = load(HOME / "settings.json", {})
+    result = DEFAULTS.copy()
+    if isinstance(values, dict):
+        for k in result:
+            if values.get(k) in (
+                SCHEMES
+                if k == "scheme"
+                else ["3", "4", "5"]
+                if k == "count"
+                else ["0", "1"]
+            ):
+                result[k] = values[k]
+    return result
+
+
+def save_settings(values):
+    put(HOME / "settings.json", dump(values))
+    content = "".join(f"{k}={values[k]}\n" for k in DEFAULTS)
+    put(CACHE / "input.conf", content)
+    if installed():
+        put(BASE / "input.conf", content)
+
+
+def read_theme(path):
+    if path.is_symlink():
+        raise ValueError("不读取软链接主题")
+    return {
+        p.name: p.read_text()
+        for p in sorted(path.iterdir())
+        if (
+            p.name == "manifest.json"
+            or re.fullmatch(r"[\w-]{1,48}\.tsx?", p.name, re.ASCII)
+        )
+        and not p.is_symlink()
+        and p.is_file()
+        and p.stat().st_size <= 65536
+    }
+
+
+def valid(f):
+    return (
+        isinstance(f, dict)
+        and "index.tsx" in f
+        and "manifest.json" in f
+        and len(f) <= 25
+        and all(
+            (k == "manifest.json" or re.fullmatch(r"[\w-]{1,48}\.tsx?", k, re.ASCII))
+            and isinstance(v, str)
+            for k, v in f.items()
+        )
+    )
+
+
+def conf(files):
+    try:
+        m = json.loads(files["manifest.json"])
+        if isinstance(m, dict):
+            return m
+    except (ValueError, KeyError):
+        pass
+    return {}
+
+
+def title(files):
+    name = conf(files).get("name")
+    return name.strip()[:28] if isinstance(name, str) and name.strip() else "未命名"
+
+
+def custom(key):
+    return isinstance(key, str) and bool(re.fullmatch("studio-[a-f0-9]{16}", key))
+
+
+def items():
+    keys = list(STOCK)
+    for p in sorted(
+        (HOME / "themes").glob("studio-*.json"),
+        key=lambda p: p.stat().st_mtime_ns,
+        reverse=True,
+    ):
+        if custom(p.stem) and valid(load(p)):
+            keys.append(p.stem)
+    return keys
+
+
+def original(key):
+    if key in STOCK:
+        return read_theme(HERE / "themes" / key)
+    if not custom(key):
+        raise ValueError("主题编号无效")
+    obj = load(HOME / "themes" / (key + ".json"))
+    if not valid(obj):
+        raise ValueError("主题文件已移走或无法读取")
+    return obj
+
+
+def current():
+    try:
+        if installed():
+            return (BASE / "active").read_text().strip()
+    except OSError:
+        pass
+    return load(HOME / "selection.json", "jade")
+
+
+def draft(key):
+    f = load(HOME / "drafts" / (key + ".json"))
+    return f if valid(f) else original(key)
+
+
+def store_draft(key, f):
+    if not (key in STOCK or custom(key)) or not valid(f):
+        raise ValueError("主题格式无效")
+    put(HOME / "drafts" / (key + ".json"), dump(f))
+
+
+def history(key):
+    if not custom(key):
+        return []
+    return sorted((HOME / "history" / key).glob("*.json"), reverse=True)
+
+
+def publish(key, files):
+    # Switch multi-module bundles as a single directory, including removed modules.
+    if not custom(key) or not valid(files):
+        raise ValueError("主题内容无效")
+    root = BASE / "themes"
+    dest = root / key
+    tmp = Path(tempfile.mkdtemp(dir=root, prefix=".studio-"))
+    try:
+        for name, source in files.items():
+            put(tmp / name, source)
+        if dest.is_symlink():
+            raise ValueError("目录冲突，请另存副本")
+        if dest.exists():
+            known = load(HOME / "applied" / (key + ".json"))
+            if read_theme(dest) != known or set(p.name for p in dest.iterdir()) != set(
+                known
+            ):
+                raise ValueError("检测到外部编辑。请另存副本，以保留原文件。")
+            exchange = ctypes.CDLL(None, use_errno=True).renameat2
+            if exchange(-100, os.fsencode(tmp), -100, os.fsencode(dest), 2):
+                raise OSError(ctypes.get_errno(), "无法原子切换主题")
+        else:
+            tmp.rename(dest)
+        put(HOME / "applied" / (key + ".json"), dump(files))
+    finally:
+        if tmp.exists():
+            shutil.rmtree(tmp)
+
+
+def save(key, files, clone=False):
+    if not valid(files):
+        raise ValueError("主题文件不全")
+    old = original(key)
+    change = files != old
+    new = clone or (key in STOCK and change)
+    source = key
+    if new:
+        key = "studio-" + uuid.uuid4().hex[:16]
+    if installed():
+        if custom(key):
+            publish(key, files)
+        theme.select(key)
+    if new or change:
+        if not new:
+            put(HOME / "history" / key / (str(time.time_ns()) + ".json"), dump(old))
+        put(HOME / "themes" / (key + ".json"), dump(files))
+        for path in history(key)[20:]:
+            path.unlink()
+    put(HOME / "selection.json", dump(key))
+    if not clone or change:
+        (HOME / "drafts" / (source + ".json")).unlink(missing_ok=True)
+    return key
+
+
+def restore_install():
+    # Bring the user's last explicitly saved choice over, never their draft.
+    if (HOME / "settings.json").exists():
+        save_settings(settings())
+    key = load(HOME / "selection.json")
+    if key in items():
+        if custom(key):
+            publish(key, original(key))
+        theme.select(key)
+
+
+def create_design(files):
+    """Keep fresh, unverified code separate from saved themes and other drafts."""
+    if not valid(files):
+        raise ValueError("设计文件不完整")
+    key = "studio-" + uuid.uuid4().hex[:16]
+    base = read_theme(HERE / "themes" / "minimal")
+    info = conf(base)
+    info["name"] = "草稿 · " + title(files)[:20]
+    base["manifest.json"] = dump(info)
+    put(HOME / "themes" / (key + ".json"), dump(base))
+    store_draft(key, files)
+    return key

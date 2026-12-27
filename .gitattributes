@@ -1,0 +1,2 @@
+# Preserve the original newline style and spacing of upstream license notices.
+licenses/** -text -whitespace

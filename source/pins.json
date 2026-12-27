@@ -1,0 +1,12 @@
+{
+  "version": "0.4.0",
+  "rune": "fe9b5cfd5409a32d66958d3ecad4645197ae2c75",
+  "psychoscript": "8e22e3f360341c831c7483b6fa3589da310fd180",
+  "msime": {
+    "release": "msime-engine-capi-v0.1.2",
+    "archives": {
+      "msime-engine-capi-0.1.2-linux-x86_64.tar.gz": "34e37dde0904452bce487171c0161349982639f9f66f214c0655fd026776b7eb",
+      "msime-engine-data-quanpin-2.0.41.tar.gz": "6d6a4aa5bda8cad1889731817bfb9384f0a8c3e13b56b19bae4d295f4cfc7ccb"
+    }
+  }
+}

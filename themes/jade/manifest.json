@@ -1,0 +1,14 @@
+{
+  "api": 2,
+  "name": "青岚",
+  "height": 54,
+  "fontSize": 18,
+  "weight": 500,
+  "maxChars": 6,
+  "center": false,
+  "fps": 0,
+  "studioAccent": "#146454",
+  "studioBase": "#F4FCF7",
+  "description": "远山日出",
+  "maxTextWidth": 170
+}

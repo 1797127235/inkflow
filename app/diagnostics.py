@@ -9,7 +9,7 @@ from gi.repository import Gio, GLib
 def _call(method, signature):
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     try:
-        return bus.call_sync(
+        reply = bus.call_sync(
             "org.fcitx.Fcitx5",
             "/org/fcitx/Fcitx5/InkFlow",
             "org.inkflow.Diagnostics",
@@ -19,7 +19,8 @@ def _call(method, signature):
             Gio.DBusCallFlags.NO_AUTO_START,
             900,
             None,
-        ).unpack()[0]
+        ).unpack()
+        return reply[0] if reply else None
     except GLib.Error as exc:
         raise RuntimeError(
             "未连接到 InkFlow，请在 Fcitx5 中切换到 InkFlow 后刷新。"
@@ -46,6 +47,10 @@ def snapshot():
     return data
 
 
+def reload_display():
+    _call("ReloadDisplay", "()")
+
+
 def restart():
     if not _call("RestartPanel", "(b)"):
         raise RuntimeError("正在恢复或 GNOME Shell 不可用，请稍后刷新。")
@@ -53,12 +58,16 @@ def restart():
 
 
 def state(data):
+    if data.get("renderer") == "native":
+        return "轻量 · Fcitx5 原生候选"
     if data["recovering"]:
         return "正在恢复 · 原生候选"
     if data["asleep"]:
         return "已休眠 · 输入时唤醒"
     if data["bound"] and data["ready"]:
-        return "Rune 已连接"
+        return (
+            "标准 · Rune 静态" if data.get("renderer") == "cpu" else "高级 · Rune 动画"
+        )
     if data["panel"] > 0 and not data["ready"]:
         return "正在启动 · 原生候选"
     return "原生候选 · 未连接扩展"

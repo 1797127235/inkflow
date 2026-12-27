@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-import os, re, sys, shutil, subprocess, platform, time, tempfile
+import os, re, sys, shutil, subprocess, platform, time, tempfile, fcntl
 from pathlib import Path
 import library
 from gi.repository import Gio
@@ -29,7 +29,7 @@ def require(c, reason):
 def atomic(path, b):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-        f.write(b.encode())
+        f.write(b if isinstance(b, bytes) else b.encode())
     os.replace(f.name, path)
 
 
@@ -127,36 +127,109 @@ def stopped():
                 print("Fcitx5 未自动启动。请重新登录。")
 
 
+managed = (base, ext, addon, im, desktop)
+
+
+def installed_version():
+    """Only replace complete sets of files from a known InkFlow installation."""
+    if not any(p.exists() or p.is_symlink() for p in managed):
+        return None
+    version = None
+    for p in managed:
+        stamp = p / ".managed" if p in (base, ext) else p
+        require(
+            not p.is_symlink() and not stamp.is_symlink() and stamp.is_file(),
+            f"安装不完整或含有链接，未更改 {p}。",
+        )
+        first = stamp.read_text().partition("\n")[0]
+        if version is None:
+            version = first
+            require(
+                version in ("InkFlow 0.10", ident),
+                "仅支持从 InkFlow 0.10 升级或重装当前版本。",
+            )
+        require(
+            first == (version if p in (base, ext) else "# " + version),
+            f"版本或归属不一致，未更改 {p}。",
+        )
+    themes = base / "themes"
+    require(
+        themes.is_dir()
+        and not themes.is_symlink()
+        and not any(p.is_symlink() for p in themes.rglob("*"))
+        and not (base / "active").is_symlink(),
+        "主题目录异常，请先备份并检查。",
+    )
+    return version
+
+
+def migrate(old):
+    # Studio data and the user dictionary live outside the replaced application.
+    # Refresh the runtime files, keeping the last applied themes, never drafts.
+    library.save_settings(library.settings())
+    library.save_keys(library.keymap())
+    shutil.copytree(old / "themes", base / "themes", dirs_exist_ok=True)
+    if (old / "active").is_file():
+        key = (old / "active").read_text().strip()
+        if library.theme.valid_id(key) and (base / "themes" / key).is_dir():
+            atomic(base / "active", key)
+
+
 @contextmanager
-def install_transaction(settings):
+def install_transaction(settings, upgrading):
     if not install:
-        yield
+        yield None
         return
-    before = profile.read_text()
+    files = [profile, library.CACHE / "input.conf"] + [
+        library.HOME / name
+        for name in ("settings.json", "keymap.json", "applications.conf")
+    ]
+    before = {}
+    for path in files:
+        require(
+            not path.is_symlink() and (not path.exists() or path.is_file()),
+            f"无法安全更新 {path}",
+        )
+        before[path] = path.read_bytes() if path.exists() else None
     previous = {
         k: settings.get_strv(k) for k in ("enabled-extensions", "disabled-extensions")
     }
+    data.mkdir(parents=True, exist_ok=True)
+    temp = Path(tempfile.mkdtemp(prefix=".inkflow-upgrade-", dir=data))
+    saved = {}
+    started = False
     try:
-        yield
+        if upgrading:
+            for i, path in enumerate(managed):
+                dest = temp / str(i)
+                os.replace(path, dest)
+                saved[path] = dest
+        started = True
+        yield saved.get(base)
     except BaseException:
-        print("安装未完成，正在恢复用户设置。", file=sys.stderr)
-        if profile.read_text() != before:
-            atomic(profile, before)
-        for k, v in previous.items():
-            if list(settings.get_strv(k)) != list(v):
-                settings.set_strv(k, v)
-        Gio.Settings.sync()
-        for p in (addon, im, desktop):
-            if p.is_file() and p.read_text().startswith(marker):
-                p.unlink()
-        for p in (base, ext):
-            if (
-                not p.is_symlink()
-                and (p / ".managed").is_file()
-                and (p / ".managed").read_text() == ident
-            ):
-                shutil.rmtree(p)
+        print("安装未完成，正在恢复旧文件与用户设置。", file=sys.stderr)
+        try:
+            if started:
+                for i, path in enumerate(managed):
+                    if path.exists() or path.is_symlink():
+                        os.replace(path, temp / ("new-" + str(i)))
+            for path, dest in saved.items():
+                os.replace(dest, path)
+            for path, content in before.items():
+                if content is None:
+                    path.unlink(missing_ok=True)
+                elif not path.exists() or path.read_bytes() != content:
+                    atomic(path, content)
+            for k, v in previous.items():
+                if list(settings.get_strv(k)) != list(v):
+                    require(settings.set_strv(k, v), "无法恢复扩展设置。")
+            Gio.Settings.sync()
+        except BaseException:
+            print("恢复未完成，请保留备份目录", temp, file=sys.stderr)
+            raise
+        shutil.rmtree(temp, ignore_errors=True)
         raise
+    shutil.rmtree(temp, ignore_errors=True)
 
 
 def main():
@@ -179,11 +252,22 @@ def main():
         "仅支持 Linux x86_64。",
     )
     settings = Gio.Settings.new("org.gnome.shell")
+    # The settings centre and studio can both start this short-lived program.
+    # Hold a process-scoped lock until exit, including the Fcitx restart.
+    data.mkdir(parents=True, exist_ok=True)
+    lock = os.open(data, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SystemExit("已有安装或卸载操作正在进行，请稍后重试。")
+    version_before = installed_version() if install else None
     if install:
-        for p in [base, ext, addon, im, desktop]:
-            require(
-                not p.exists() and not p.is_symlink(), f"{p} 已存在，请先卸载旧版本。"
-            )
+        require(
+            shutil.which("gnome-shell") and shutil.which("ldd"),
+            "缺少 GNOME Shell 或 ldd。",
+        )
+        if version_before:
+            print(f"正在从 {version_before} 更新至 {ident}，保留个人数据和主题。")
         require(
             re.search(
                 r"\b50\.",
@@ -213,7 +297,8 @@ def main():
                 "缺少依赖 " + str(f) + "\n" + ld.stdout + ld.stderr,
             )
         require(
-            shutil.disk_usage(Path.home()).free > 300 * 1024**2,
+            shutil.disk_usage(next(p for p in (data, *data.parents) if p.is_dir())).free
+            > 300 * 1024**2,
             "请至少留出 300 MiB 可用空间。",
         )
     else:
@@ -234,7 +319,7 @@ def main():
                     "配置文件归属不明确，已停止。",
                 )
     profile_text(profile.read_text())
-    with stopped(), install_transaction(settings):
+    with stopped(), install_transaction(settings, version_before) as previous_install:
         if not install and (base / "themes").is_dir():
             save = data / ("inkflow-themes-" + str(time.time_ns()))
             shutil.copytree(base / "themes", save, symlinks=True)
@@ -250,7 +335,15 @@ def main():
         if install:
             base.mkdir(parents=True)
             atomic(base / ".managed", ident)
-            for name in ("resources", "lib", "licenses", "themes", "sdk", "docs", "app"):
+            for name in (
+                "resources",
+                "lib",
+                "licenses",
+                "themes",
+                "sdk",
+                "docs",
+                "app",
+            ):
                 shutil.copytree(root / name, base / name)
             for name in ("state", "cache"):
                 (base / name).mkdir()
@@ -260,7 +353,10 @@ def main():
             for name in ("start.sh", "try.sh", "theme.sh", "uninstall.sh"):
                 shutil.copy2(root / "scripts" / name, base / "scripts" / name)
                 shutil.copy2(root / name, base / name)
-            library.restore_install()
+            if previous_install:
+                migrate(previous_install)
+            else:
+                library.restore_install()
             escaped = (
                 str(base)
                 .replace("%", "%%")
@@ -292,7 +388,7 @@ Keywords=InkFlow;Pinyin;水杉;拼音;输入法;
                 + f"""[Addon]
 Name=InkFlow
 Category=InputMethod
-Version=0.10.0
+Version=0.11.0
 Library={base}/lib/libinkflow
 Type=SharedLibrary
 OnDemand=True
@@ -305,6 +401,7 @@ Configurable=False
 [Addon/OptionalDependencies]
 0=chttrans
 1=fullwidth
+2=emoji
 """,
             )
             atomic(
@@ -323,6 +420,8 @@ Configurable=False
         if old != new:
             atomic(profile, new)
         for key in ["enabled-extensions", "disabled-extensions"]:
+            if previous_install:
+                break  # Preserve the user's extension state on upgrade.
             values = [s for s in settings.get_strv(key) if s != uuid]
             if key == "enabled-extensions" and install:
                 values.append(uuid)
@@ -341,7 +440,9 @@ Configurable=False
             if settings.get_boolean("disable-user-extensions"):
                 print("请在 GNOME 扩展管理器里开启用户扩展。")
     print(
-        "安装完成。请注销并登录，再从 Fcitx5 切换至“InkFlow”。"
+        "升级完成。请注销并登录以重新加载 GNOME 扩展。"
+        if version_before
+        else "安装完成。请注销并登录，再从 Fcitx5 切换至“InkFlow”。"
         if install
         else "卸载完成。个人词库和工作台设置已保留。重新登录可清除已加载的扩展。"
     )

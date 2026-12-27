@@ -61,7 +61,7 @@ class Applications {
     struct Choice {
         std::string app;
         Field field = Field::Text;
-        bool english = false, remember = false;
+        bool english = false, remember = false, nativePanel = false;
         uint64_t generation = 0;
     };
     uint64_t generation = 0;
@@ -76,6 +76,12 @@ class Applications {
         rules = read(dir / "applications.conf");
         modes = read(dir / "modes.conf");
         ++generation;
+    }
+    std::string renderer() const {
+        auto it = rules.find("renderer");
+        if (it != rules.end() && (it->second == "native" || it->second == "gpu"))
+            return it->second;
+        return "cpu";
     }
     bool context() const { return enabled("surrounding", false); }
     bool paired() const { return enabled("paired"); }
@@ -100,6 +106,7 @@ class Applications {
             c.field = Field::Terminal;
         const auto found = rules.find("rule." + c.app);
         const auto policy = found == rules.end() ? "" : found->second;
+        c.nativePanel = policy == "native";
         // Special fields are temporary: their language never replaces the
         // app's last explicit choice. Explicit app rules override terminal hints.
         if (enabled("smart") && (c.field == Field::Number || c.field == Field::Address)) {

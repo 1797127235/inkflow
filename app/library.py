@@ -12,12 +12,14 @@ HOME = BASE.parent / "inkflow-studio"
 CACHE = (
     Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "inkflow-studio"
 )
-IDENT = "InkFlow 0.10"
+IDENT = "InkFlow 0.11"
 DAILY = theme.stock
 EXTRAS = theme.extras
 STOCK = DAILY + EXTRAS
 SCHEMES = ["quanpin", "xiaohe", "ziranma", "microsoft", "shoudao", "smart_abc"]
+RENDERERS = ["native", "cpu", "gpu"]
 DEFAULTS = dict(
+    renderer="cpu",
     scheme="quanpin",
     count="5",
     chinese="1",
@@ -51,11 +53,21 @@ DEFAULTS = dict(
 HEX = re.compile(r"#[a-fA-F0-9]{6}(?![0-9a-fA-F])")
 
 
-def installed():
+def installed_version():
     try:
-        return (BASE / ".managed").read_text() == IDENT
-    except OSError:
-        return False
+        return (BASE / ".managed").read_text()
+    except (OSError, UnicodeError):
+        return None
+
+
+def installed():
+    return installed_version() == IDENT
+
+
+def install_label():
+    if installed():
+        return "系统试打"
+    return "升级至 0.11" if installed_version() == "InkFlow 0.10" else "安装输入法"
 
 
 def put(path, text):
@@ -86,7 +98,9 @@ def settings():
     if isinstance(values, dict):
         for k in result:
             if values.get(k) in (
-                SCHEMES
+                RENDERERS
+                if k == "renderer"
+                else SCHEMES
                 if k == "scheme"
                 else list("3456789")
                 if k == "count"
@@ -117,6 +131,18 @@ def keymap():
                 and re.fullmatch(r"[A-Za-z0-9_+,]{0,96}", value)
             ):
                 keys[name] = value
+        # New actions must never displace existing custom bindings during an upgrade.
+        assigned = {
+            key.lower()
+            for name in saved
+            if name in keys
+            for key in keys[name].split(",")
+            if key
+        }
+        for name in keys.keys() - saved.keys():
+            keys[name] = ",".join(
+                key for key in keys[name].split(",") if key.lower() not in assigned
+            )
     return keys
 
 
@@ -136,7 +162,7 @@ def rules():
     return {
         k: v
         for k, v in data.items()
-        if APP_ID.fullmatch(k) and v in ("zh", "en", "remember")
+        if APP_ID.fullmatch(k) and v in ("zh", "en", "remember", "native")
     }
 
 
@@ -161,7 +187,15 @@ def save_rules(data):
 def publish_applications(values, force=False):
     lines = [
         f"{k}={values[k]}"
-        for k in ("smart", "remember", "english", "numbers", "paired", "paths")
+        for k in (
+            "smart",
+            "remember",
+            "english",
+            "numbers",
+            "paired",
+            "paths",
+            "renderer",
+        )
     ]
     lines.append(
         "surrounding="

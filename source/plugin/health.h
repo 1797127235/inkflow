@@ -24,7 +24,7 @@ struct Health {
     Timings keys, frames;
     uint64_t skipped = 0, fallback = 0, failures = 0, retries = 0, errors = 0;
     std::string status(int host, int panel, bool ready, bool bound, bool asleep, bool recovering,
-                       bool personal, bool incognito) const {
+                       bool personal, bool incognito, const std::string &mode) const {
         std::ostringstream out;
         out << "{\"host\":" << host << ",\"panel\":" << panel << ",\"ready\":" << ready
             << ",\"bound\":" << bound << ",\"asleep\":" << asleep
@@ -33,7 +33,7 @@ struct Health {
             << ",\"fallback\":" << fallback << ",\"failures\":" << failures
             << ",\"retries\":" << retries << ",\"errors\":" << errors << ",\"keys\":";
         keys.write(out);
-        out << ",\"frames\":";
+        out << ",\"renderer\":\"" << mode << "\",\"frames\":";
         frames.write(out);
         out << "}";
         return out.str();

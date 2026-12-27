@@ -27,14 +27,15 @@ enum InkKey {
     INK_REMOVE,
     INK_UNFIX,
     INK_FIX_1, INK_FIX_2, INK_FIX_3, INK_FIX_4, INK_FIX_5,
-    INK_FIRST, INK_LAST, INK_FINISH, INK_QUICK, INK_PUNCT
+    INK_FIRST, INK_LAST, INK_FINISH, INK_QUICK, INK_PUNCT,
+    INK_UNICODE, INK_EXPRESSION, INK_DATE, INK_SYMBOL, INK_CHAIZI
 };
 // UTF-8, borrowed until the session's next key/reset/destruction. Cursor/range are byte offsets.
 typedef struct InkFrame {
     uint64_t token;
     uint32_t handled, diagnostic, caret, focus_end, offset, selected, page_size, count;
     const char *commit, *raw, *display, *words[9];
-    uint32_t actions[9], chinese, url, prediction;
+    uint32_t actions[9], chinese, url, prediction, tool;
 } InkFrame;
 // Single event-loop thread. Absolute UTF-8 paths. NULL profile forces read-only preview.
 InkRuntime *ink_runtime_new(const char *resources, const char *work, const char *profile);

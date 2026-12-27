@@ -198,7 +198,9 @@ impl Options {
             opts.quick_phrase_table = self
                 .vocabulary
                 .iter()
-                .filter(|(_, v)| !v.is_ascii())
+                // Exact longer English spellings can also be absent from the
+                // native English dictionary. Keep short codes like ai as pinyin.
+                .filter(|(k, v)| !v.is_ascii() || (self.mixed && k.len() >= 4))
                 .map(|(k, v)| QuickPhraseEntry {
                     key: k.clone(),
                     text: v.clone(),
@@ -215,7 +217,10 @@ impl Options {
         opts.sentence_association.neural_keyboard = self.neural;
         opts.sentence_association.show_next_on_duplicate = false;
         opts.next_word_prediction = self.predict;
-        // Only the host's configured quick-phrase shortcut sends shifted K.
+        // The host sends explicit mode commands. Uppercase letters inside
+        // ordinary input still go through the multilingual composer.
+        opts.local_modes.expression = true;
+        opts.local_modes.chaizi = true;
         opts.local_modes.shift_letter_entry = true;
         opts.local_modes.date_time_inline = false;
         opts.local_modes.date_time_menu = false;

@@ -287,6 +287,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "inkflow-panel"
+version = "0.11.0"
+dependencies = [
+ "libc",
+ "memmap2",
+ "rune",
+ "rune-psychoscript",
+ "rune-shape",
+ "rune-staging",
+ "rune-text",
+ "serde_json",
+]
+
+[[package]]
 name = "itertools"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -746,6 +760,7 @@ dependencies = [
  "procwatch",
  "raw-window-handle",
  "rune-core",
+ "rune-cpu-boot",
  "rune-devtools",
  "rune-el",
  "rune-gpu",
@@ -791,6 +806,18 @@ dependencies = [
  "rune-win32",
  "wasm-bindgen",
  "web-sys",
+]
+
+[[package]]
+name = "rune-cpu-boot"
+version = "0.0.1"
+dependencies = [
+ "bytemuck",
+ "procwatch",
+ "rune-core",
+ "rune-image",
+ "rune-paint",
+ "rune-text",
 ]
 
 [[package]]
@@ -877,6 +904,7 @@ dependencies = [
  "procwatch",
  "raw-window-handle",
  "rune-core",
+ "rune-cpu-boot",
  "rune-el",
  "rune-gpu",
  "rune-image",
@@ -939,20 +967,6 @@ dependencies = [
  "bytemuck",
  "rune-core",
  "rune-motion",
-]
-
-[[package]]
-name = "inkflow-panel"
-version = "0.10.0"
-dependencies = [
- "libc",
- "memmap2",
- "rune",
- "rune-psychoscript",
- "rune-shape",
- "rune-staging",
- "rune-text",
- "serde_json",
 ]
 
 [[package]]

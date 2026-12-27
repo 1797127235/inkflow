@@ -2,11 +2,18 @@
 
 InkFlow 是一款本地运行的中文拼音输入法，支持全拼、五种双拼、个人词频学习、按应用记忆中英文、离线整句排序、全拼纠错和上屏前整句修改。Rust 输入核心直接调用水杉原生 API，Rune 负责绘制可定制的候选条。
 
-**v0.10.0 · Linux 试用版** 目前验证的平台是 Ubuntu 26.04 x86_64、GNOME Shell 50 Wayland、Fcitx5 5.1.19。尚未提供 Windows 或 macOS 版本。
+**v0.11.0 · Linux 试用版** 目前验证的平台是 Ubuntu 26.04 x86_64、GNOME Shell 50 Wayland、Fcitx5 5.1.19。尚未提供 Windows 或 macOS 版本。
 
 ![InkFlow 在文档光标下方显示青岚候选条](docs/preview.png)
 
-## v0.10 输入响应与恢复
+## v0.11 日常输入与轻量候选
+
+- 默认用 Rune 的 CPU 绘制静态主题。**外观与主题** 还能切换到 Fcitx5 原生候选或 Rune GPU 动画。个别应用候选窗错位时，可在 **应用偏好** 为它指定原生候选。
+- 全拼模式下，输入 `openai`、`inkflow` 可优先得到 OpenAI、InkFlow。词表和混输开关在设置中心，短码、个人词条和固定位置仍有各自的优先规则。
+- 中文模式下按 Shift + V 再输 `2*(3+4)` 可以得到 14。还支持金额大写、日期、Unicode、符号、拆字与表情。参见 [日常工具](docs/GUIDE.md#日常工具)。
+- 从 v0.10 升级时，关闭旧版设置窗口，解压新版，执行 `bash start.sh`，直接点 **升级至 0.11**。升级保留个人数据、已应用的主题和原有扩展开关。命令行入口为 `bash install.sh`。完成后请注销再登录。
+
+## 输入响应与恢复
 
 - 激活时在后台准备词库。系统根据处理器能力选择同一套水杉引擎的通用版或 x86-64-v3 版，保留本地整句模型。
 - 连续输入时只绘制仍然有效的候选页。结束组词、停打约 30 秒后释放 Rune 进程。唤醒或重启期间可用原生候选继续输入。
@@ -21,14 +28,14 @@ InkFlow 是一款本地运行的中文拼音输入法，支持全拼、五种双
 
 ## 先体验
 
-如果你已有打包好的 `InkFlow-0.10.0-Ubuntu26.04-x86_64.tar.gz`，完整解压，在解压后的目录执行 `bash start.sh`。打开设置中心。点击“主题工作台”可以独立试打，启动时不会自动安装插件或修改系统输入法。
+如果你已有打包好的 `InkFlow-0.11.0-Ubuntu26.04-x86_64.tar.gz`，完整解压，在解压后的目录执行 `bash start.sh`。打开设置中心。点击“主题工作台”可以独立试打，启动时不会自动安装插件或修改系统输入法。
 
 - **输入与语言** 可选左 Shift、右 Shift、两侧 Shift、Ctrl、录制组合键或禁用。Fcitx5 默认占用左 Shift，建议用右 Shift 体验 InkFlow 内部中英文切换。
 - **应用偏好** 记住每个应用上次手动选择的中英文，也可单独指定默认语言。终端、邮箱、网址和数值框默认使用英文，识别取决于应用向 Fcitx5 提供的信息。
 - **快捷键** 支持录制、检查重复绑定、禁用和恢复默认。Fcitx5 的全局快捷键优先。
 - **个人词库** 支持拼音、英文和快捷短语。添加读音 `mo liu`、内容“墨流”，保存后在系统里输入 `moliu`。短语默认按 Shift + K 后输入缩写。
 - **候选与学习** 可调整候选数量、个人词库和自动学习。系统候选条上右键管理词条，支持置顶、固定位置、解除固定、移除和以词定字。
-- **外观与主题** 打开原来的主题工作台，在不接触个人词库的情况下试打。
+- **外观与主题** 可选择渲染模式，也可打开主题工作台，在不接触个人词库的情况下试打。
 
 试试 `woyonggithub` 或 `nihoa`，分别会看到“我用 GitHub”和“你好”。工作台只预览候选，不读取或更新个人词库。
 
@@ -52,8 +59,8 @@ git clone https://github.com/1797127235/inkflow.git
 cd inkflow
 rustup toolchain install 1.99.1 --profile minimal --component rustfmt
 bash build.sh
-tar -xzf build/InkFlow-0.10.0-Ubuntu26.04-x86_64.tar.gz -C build/
-cd build/InkFlow-0.10.0-Ubuntu26.04-x86_64
+tar -xzf build/InkFlow-0.11.0-Ubuntu26.04-x86_64.tar.gz -C build/
+cd build/InkFlow-0.11.0-Ubuntu26.04-x86_64
 bash start.sh
 ```
 

@@ -171,7 +171,13 @@ impl Bundle {
         })
     }
     pub fn compile(&self, p: Option<&Page>) -> Result<Panel, String> {
+        self.compile_for(p, false)
+    }
+    fn compile_for(&self, p: Option<&Page>, cpu: bool) -> Result<Panel, String> {
         let mut panel = Panel::new(config(&self.manifest)?, self.files.clone())?;
+        if cpu {
+            panel.static_mode();
+        }
         let mut probe = Page::sample();
         panel.present(&probe, 0.)?;
         probe.words.truncate(1);
@@ -204,6 +210,7 @@ pub fn verify(panel: &mut Panel) -> Result<(), String> {
 }
 
 pub struct Live {
+    cpu: bool,
     pub panel: Panel,
     pub id: String,
     pub started: Instant,
@@ -214,10 +221,11 @@ pub struct Live {
     pub requested: String,
 }
 impl Live {
-    pub fn new() -> Self {
+    pub fn new(cpu: bool) -> Self {
         let active = Bundle::rescue();
         Self {
-            panel: active.compile(None).expect("built-in theme"),
+            cpu,
+            panel: active.compile_for(None, cpu).expect("built-in theme"),
             id: active.id.clone(),
             started: Instant::now(),
             generation: 0,
@@ -231,7 +239,7 @@ impl Live {
         let state = root.join("state");
         let reason = error.map(|e| e.split_whitespace().next().unwrap_or("E_THEME"));
         let status = json!({"api":2,"active":self.id,"requested":self.requested,"generation":self.generation,
-            "error":reason,"pid":std::process::id(),"fps":self.panel.cfg.fps});
+            "error":reason,"pid":std::process::id(),"backend":if self.cpu {"cpu"}else{"gpu"},"fps":self.panel.cfg.fps});
         let tmp = state.join(format!(".ui-{}.tmp", std::process::id()));
         if fs::write(&tmp, status.to_string()).is_ok() {
             let _ = fs::rename(tmp, state.join("ui.json"));
@@ -260,7 +268,7 @@ impl Live {
         }
         self.last = Some(next.clone());
         self.requested = if safe_name(id) { id.into() } else { "?".into() };
-        match next.and_then(|b| b.compile(page).map(|p| (b, p))) {
+        match next.and_then(|b| b.compile_for(page, self.cpu).map(|p| (b, p))) {
             Ok((b, p)) => {
                 self.previous = Some(std::mem::replace(&mut self.active, b));
                 self.panel = p;
@@ -280,10 +288,10 @@ impl Live {
         let previous = self
             .previous
             .take()
-            .and_then(|b| b.compile(Some(page)).ok().map(|p| (b, p)));
+            .and_then(|b| b.compile_for(Some(page), self.cpu).ok().map(|p| (b, p)));
         let (b, p) = previous.unwrap_or_else(|| {
             let safe = Bundle::rescue();
-            let p = safe.compile(None).unwrap();
+            let p = safe.compile_for(None, self.cpu).unwrap();
             (safe, p)
         });
         self.id = b.id.clone();

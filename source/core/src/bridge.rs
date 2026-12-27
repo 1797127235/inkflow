@@ -28,6 +28,7 @@ pub struct Frame {
     chinese: u32,
     url: u32,
     prediction: u32,
+    tool: u32,
 }
 pub struct Handle {
     session: Session,
@@ -189,6 +190,7 @@ pub unsafe extern "C" fn ink_key(
                 chinese: p.chinese as u32,
                 url: p.url as u32,
                 prediction: p.prediction as u32,
+                tool: p.tool,
             }
         };
         0

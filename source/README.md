@@ -1,5 +1,8 @@
-# InkFlow 0.10 源码与构建
+# InkFlow 0.11 源码与构建
 
+- `app/manage.py` 先核对五处安装标记。升级时在同一个数据目录暂存原件，保留用户目录中的词库和主题记录，重建运行配置。安装期异常会触发恢复。配置写入依赖原子替换，多文件升级不能抵抗断电。
+- `InkFrame.tool` 同步当前本地模式。计算、日期、Unicode、符号、拆字均通过水杉 Session 的字符入口处理，表情按需调用 Fcitx5 的 IEmoji::query。英文词表复用水杉 QuickPhrase，保留原候选索引供点击和上屏。
+- `applications.conf` 的 `renderer` 接受 native、cpu、gpu，单应用 `rule.<id>=native` 走原生列表。切换时释放上一套画面和 IPC。卸载插件时直接回收子进程，避免重新启用已停止的 Fcitx5 事件循环。
 - `core/src/config.rs` 把纠错、光标后编辑、英文候选数量、符号及快捷短语映射到水杉的 `SessionOptions`。简拼使用 `QuickPhraseEntry` 和原生词行。`core/src/session.rs` 只改动首选顺序和显示写法，统一处理点选、按键和上屏。避免依赖上游为自家产品保留的隐藏 host 接口。
 - `core/input.h` 和 Rust 的帧结构支持 9 项。固定位置仍限制在 1～5。插件、查词程序、Rune 面板和 Shell 扩展须一起升级。旧 ABI 不能混用。Fcitx5 支持定位提交时调用 `commitStringWithCursor`，否则用客户端预编辑暂存右符号。失焦、离开输入法、敏感字段和显式取消均需丢弃它。
 - `app/lexicon.py` 仅读取文本数据，词条交给 `inkflow-dict` 按水杉公开接口校验和写入。批量清理先在本地备份，然后再次对比词条内容和权重。无痕模式由插件在当前进程维护，核心切换到基础会话时丢弃正在使用的个人会话。
@@ -14,7 +17,7 @@
 - plugin/applications.h 根据 Fcitx5 的 `program()` 与 `capabilityFlags()` 选择输入模式。应用策略由设置中心发布到 inkflow-studio/applications.conf，手动切换的语言由插件使用 `StandardPaths::safeSave` 写入 modes.conf。重获焦点或字段类型变化时丢弃上一段预编辑和临时上下文。
 - 组句复用 `SessionOptions::sentence_association` 和 `set_rescoring_context`。`preferred` 仅在水杉生成的完整整句与神经模型候选具有相同规范读音时提升该模型候选，固定词序优先。英文识别、网址和后续词联想来自水杉。数字键在完整英文词和普通选词之间的分配由 core/src/session.rs 处理。
 - plugin/inkflow.cpp 实现 Fcitx5 输入法引擎、每输入上下文一个水杉会话、候选修订号校验、提交、回退及 Shell 和渲染器之间的协调。
-- ui/src/main.rs 是独立的 Rune 渲染进程。Fcitx5 经 SOCK_SEQPACKET 发送当前页，Rune 在本机 GPU 离屏绘制，回读为预乘 RGBA 后写入三个 memfd 槽位。D-Bus 传递文件描述符、帧号、锚点和点击区域。Shell 异步读出本帧并上传纹理。路径有回读和拷贝。
+- ui/src/main.rs 是独立的 Rune 渲染进程。Fcitx5 经 SOCK_SEQPACKET 发送当前页，标准模式用 Rune 的 CpuPainter、Scene 和文字图集直接绘制，转换预乘 BGRA 为 RGBA。高级模式保留 GPU 离屏绘制和回读。两者都使用三个 memfd 槽位。D-Bus 传递文件描述符、帧号、锚点和点击区域。Shell 异步读出本帧并上传纹理。轻量模式不启动渲染进程。
 - ui/src/theme.rs 处理磁盘主题、试排、热替换与回退。ui/src/join.rs 负责文字与候选布局，将 Rune 轮廓按奇偶规则转换为水平命中条。ui/src/generated.rs 是本版已生成的绑定快照。../sdk 下有 TypeScript 声明、运行时工具及使用指南，../themes 下有十套日常主题和五套实验示例。构建时嵌入 SDK 与兜底的素笺，正常使用时从安装目录读取主题。
 - ../extension/ 是正式 GNOME Shell 扩展，只负责展示、定位和转发选词意图。Fcitx5 核对当前输入上下文、视图和引擎修订号后调用 commitString。../app/trial.py 是普通 GTK 4 文本框，不实现拼音解码或候选绘制。
 - [水杉原生引擎](https://crates.io/crates/msime-engine/0.2.0) 编入 `libinkflow_core.so`，由插件和工作台查词程序共用。安装包内的 ../licenses/input/SOURCE.txt 列出锁定的依赖和源码链接。全拼 2.0.41 数据包见 ../resources/README.md 和 ../resources/licenses/。来源为 [水杉发布页](https://github.com/metasequoiaime/msime/releases/tag/msime-engine-capi-v0.1.2)。

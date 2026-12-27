@@ -446,6 +446,35 @@ impl Panel {
         self.cached.clear();
         self.stage.borrow_mut().labels.clear();
     }
+    pub fn static_mode(&mut self) {
+        self.cfg.fps = 0;
+        self.rt.set_srgb_blend(true);
+        rune::render::cpu_boot::attach_text(&mut self.rt.text.atlas);
+    }
+
+    // CpuPainter retains tile information across calls. Keep one stable BGRA
+    // canvas, never use a rotating shared slot as a retained rendering target.
+    pub fn draw_static(
+        &mut self,
+        painter: &mut rune::render::cpu_boot::CpuPainter,
+        canvas: &mut [u8],
+    ) -> Result<(), rune::render::cpu_boot::NeedsGpu> {
+        use rune::render::cpu_boot::{Scene, Target};
+        let rt = &mut self.rt;
+        let _ = painter.fill_masks(&mut rt.text.atlas);
+        let size = (W as u32, self.cfg.height as u32);
+        let scene = Scene::new(
+            &rt.instances,
+            &rt.text.atlas,
+            &rt.images,
+            size,
+            rt.clear_color(),
+        )
+        .srgb_blend(true)
+        .fade_stops(rt.fade_stops());
+        painter.paint(&scene, &mut Target::new(canvas, size.0, size.1))?;
+        Ok(())
+    }
     pub fn draw_band(
         &mut self,
         gpu: &rune::render::Gpu,

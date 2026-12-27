@@ -49,11 +49,32 @@ int main(int argc, char **argv) {
         Replay r(argv[1], argv[2], argv[3]);
         auto &f = r.frame;
         for (auto [code, text] : {std::pair{"srf", "输入法"}, {"shuruf","输入法"},
-            {"wjtxy","我今天想要"}, {"xi'an","西安"}, {"vscode","VS Code"}, {"wozaixuexiAI","我在学习 AI"}}) {
+            {"openai", "OpenAI"}, {"inkflow", "InkFlow"}, {"wjtxy","我今天想要"}, {"xi'an","西安"}, {"vscode","VS Code"}, {"wozaixuexiAI","我在学习 AI"}}) {
             r.type(code);
             r.first(text);
             r.commit(' ', text);
         }
+        r.key(INK_EXPRESSION);
+        r.type("2*(3+4)");
+        r.commit(' ', "14");
+        r.key(INK_EXPRESSION);
+        r.type("123");
+        r.key(INK_DOWN);
+        r.key(INK_DOWN);
+        r.commit(' ', "壹佰贰拾叁元整");
+        r.key(INK_UNICODE);
+        r.type("+4e2d");
+        r.commit(' ', "中");
+        r.key(INK_SYMBOL);
+        r.type("alpha");
+        r.commit(' ', "α");
+        r.key(INK_CHAIZI);
+        r.type("renmu");
+        r.commit(' ', "休");
+        r.key(INK_DATE);
+        r.type("mingtian");
+        assert(f.count > 0 && f.tool == INK_DATE);
+        r.key(INK_ESC);
         r.type("anzhuangpython");
         r.commit('3',"安装 Python 3");
         r.type("niho"); ink_idle(r.session); r.key(INK_LEFT); r.type("a");

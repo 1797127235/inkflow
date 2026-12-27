@@ -70,3 +70,58 @@ impl Surface {
         buffer.unmap();
     }
 }
+
+use rune::render::cpu_boot::CpuPainter;
+
+pub enum Painter {
+    Static(Box<CpuPainter>, Vec<u8>),
+    Animated(Box<(Gpu, Renderer, Surface)>),
+}
+impl Painter {
+    pub fn new(cpu: bool, height: usize) -> Self {
+        if cpu {
+            return Self::Static(Box::new(CpuPainter::new(1)), Vec::new());
+        }
+        let gpu = Gpu::headless();
+        let renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+        let surface = Surface::new(&gpu, height);
+        Self::Animated(Box::new((gpu, renderer, surface)))
+    }
+    pub fn reset(&mut self) {
+        if let Self::Static(painter, canvas) = self {
+            painter.forget();
+            canvas.clear();
+        }
+    }
+    pub fn draw(&mut self, panel: &mut Panel, width: usize, dst: &mut [u8]) -> bool {
+        let height = panel.cfg.height;
+        match self {
+            Self::Static(painter, canvas) => {
+                canvas.resize(W * height * 4, 0);
+                if let Err(reason) = panel.draw_static(painter, canvas) {
+                    if std::env::var_os("INKFLOW_PRIVATE_TEST").is_some() {
+                        eprintln!("InkFlow CPU paint: {reason:?}");
+                    }
+                    painter.forget();
+                    return false;
+                }
+                for (out, row) in dst
+                    .chunks_exact_mut(width * 4)
+                    .zip(canvas.chunks_exact(W * 4))
+                {
+                    for (a, b) in out.chunks_exact_mut(4).zip(row.chunks_exact(4)) {
+                        a.copy_from_slice(&[b[2], b[1], b[0], b[3]]);
+                    }
+                }
+            }
+            Self::Animated(target) => {
+                let (gpu, renderer, surface) = target.as_mut();
+                if surface.target.height as usize != height {
+                    *surface = Surface::new(gpu, height)
+                }
+                surface.draw(gpu, renderer, panel, width, dst);
+            }
+        }
+        true
+    }
+}

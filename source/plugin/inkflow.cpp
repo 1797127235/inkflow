@@ -13,6 +13,7 @@
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/unixfd.h>
 #include <fcitx-module/dbus/dbus_public.h>
+#include <fcitx-module/emoji/emoji_public.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -67,6 +68,21 @@ struct State final : InputContextProperty {
     uint32_t view = 0, offset = 0, selected = 0, count = 5, caret = 0, focusEnd = 0;
     string raw, shown, pendingClosers;
     std::vector<string> rows;
+    uint32_t tool = 0;
+    struct SavedPage {
+        std::vector<string> words;
+        std::array<uint32_t, 9> actions;
+        uint32_t selected;
+    };
+    std::unique_ptr<SavedPage> emoji;
+    void restorePage() {
+        if (!emoji)
+            return;
+        rows = std::move(emoji->words);
+        selected = emoji->selected;
+        actions = emoji->actions;
+        emoji.reset();
+    }
     bool custom = false, standard = false, english = false, chinese = true;
     std::array<uint32_t, 9> actions{};
     KeySym tap = FcitxKey_None;
@@ -91,6 +107,8 @@ struct State final : InputContextProperty {
     }
     ~State() override { ink_session_free(core); }
     void update(const InkFrame &frame) {
+        emoji.reset();
+        tool = frame.tool;
         token = frame.token;
         prediction = frame.prediction;
         url = frame.url;
@@ -112,6 +130,8 @@ struct State final : InputContextProperty {
         confirmView = 0;
         pathInput = tilde = numeric = url = prediction = history = false;
         ink_clear(core);
+        emoji.reset();
+        tool = 0;
         rows.clear();
         raw.clear();
         shown.clear();
@@ -151,7 +171,7 @@ class Engine final : public InputMethodEngine {
     std::unique_ptr<dbus::ServiceWatcher> watcher;
     std::unique_ptr<dbus::ServiceWatcherEntry> watchShell;
     std::unique_ptr<dbus::Slot> object, binding, frame;
-    string shell;
+    string shell, renderer = "cpu";
     uint32_t counter = 0, rendering = 0, uploading = 0, current = 0, queued = 0, lastRequested = 0;
     bool workerReady = false, bound = false, bindingNow = false;
     Health health;
@@ -169,7 +189,8 @@ class Engine final : public InputMethodEngine {
                inst->inputMethod(ic) == "inkflow";
     }
     bool canDraw(InputContext *ic) {
-        return bound && workerReady && valid(ic) && ic->cursorRect().height() > 0 &&
+        return renderer != "native" && bound && workerReady && valid(ic) &&
+               !state(ic)->choice.nativePanel && ic->cursorRect().height() > 0 &&
                ic->capabilityFlags().test(CapabilityFlag::Preedit);
     }
     bool writeWorker(const string &str) {
@@ -293,8 +314,23 @@ class Engine final : public InputMethodEngine {
             pid = -1;
         }
     }
+    // A mode switch happens between compositions. Hide the previous
+    // surface and cancel its outstanding callbacks before changing backends.
+    void syncRenderer() {
+        auto next = applications.renderer();
+        if (next == renderer)
+            return;
+        hide();
+        retry->setEnabled(false);
+        recovering = false;
+        backoff = 0;
+        dropWorker(true);
+        renderer = next;
+        asleep = false;
+        start();
+    }
     void start() {
-        if (asleep || recovering || pid > 0 || !bus || shell.empty())
+        if (renderer == "native" || asleep || recovering || pid > 0 || !bus || shell.empty())
             return;
         if (!idle->isEnabled())
             arm(idle.get(), 30000000);
@@ -317,7 +353,8 @@ class Engine final : public InputMethodEngine {
         posix_spawn_file_actions_adddup2(&actions, buf.fd(), 4);
         posix_spawn_file_actions_addclosefrom_np(&actions, 5);
         string exe = base + "/lib/inkflow-panel";
-        char *argv[] = {exe.data(), const_cast<char *>("--fcitx-child"), nullptr};
+        char *argv[] = {exe.data(), const_cast<char *>("--fcitx-child"),
+                        renderer == "cpu" ? const_cast<char *>("--static") : nullptr, nullptr};
         int result = posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv, environ);
         posix_spawn_file_actions_destroy(&actions);
         if (result) {
@@ -608,6 +645,7 @@ class Engine final : public InputMethodEngine {
     void applyMode(InputContext *ic, bool focus) {
         auto *s = state(ic);
         applications.reload();
+        syncRenderer();
         auto c = applications.choose(ic->program(), ic->capabilityFlags());
         if (!focus && s->choice.generation == c.generation && s->choice.field == c.field &&
             s->choice.app == c.app)
@@ -712,7 +750,8 @@ class Engine final : public InputMethodEngine {
         ink_private(s->core, privateMode);
         if (s->raw.empty() && key >= 'a' && key <= 'z')
             preceding(ic, s);
-        if ((key >= 'a' && key <= 'z') || key == INK_QUICK) {
+        if ((key >= 'a' && key <= 'z') || key == INK_QUICK ||
+            (key >= INK_UNICODE && key <= INK_CHAIZI)) {
             arm(idle.get(), 30000000);
             asleep = false;
             start();
@@ -780,6 +819,18 @@ class Engine final : public InputMethodEngine {
         auto *s = state(ic);
         if (!serial || s->view != serial || i >= s->rows.size())
             return false;
+        if (s->emoji) {
+            const auto text = s->rows[i];
+            auto closers = std::move(s->pendingClosers);
+            s->clear();
+            s->pendingClosers = std::move(closers);
+            hide();
+            auto ref = ic->watch();
+            ic->commitString(text);
+            if (ref.get() && valid(ic) && !state(ic)->view)
+                publish(ic);
+            return true;
+        }
         return dispatch(ic, INK_PICK, false, i);
     }
     void toggle(InputContext *ic) {
@@ -826,6 +877,39 @@ class Engine final : public InputMethodEngine {
         logTest("candidate action " + std::to_string(action));
         return dispatch(ic, action, false, row);
     }
+    bool showEmoji(InputContext *ic, State *s) {
+        // Query only the selected word on an explicit request. No lookup or
+        // ranking cost on normal keystrokes, and no emoji learning as Hanzi.
+        auto *provider = inst->addonManager().addon("emoji", true);
+        if (!provider) {
+            inst->showCustomInputMethodInformation(ic, "请安装或启用 Fcitx5 Emoji 模块");
+            return true;
+        }
+        std::vector<string> matches;
+        for (const auto &keyword : {s->rows[s->selected], s->raw}) {
+            for (const auto &item : provider->call<IEmoji::query>("zh", keyword, true)) {
+                if (matches.size() >= s->count)
+                    break;
+                if (!item.empty() &&
+                    std::find(matches.begin(), matches.end(), item) == matches.end())
+                    matches.push_back(item);
+            }
+            if (!matches.empty())
+                break;
+        }
+        if (matches.empty()) {
+            inst->showCustomInputMethodInformation(ic, "没有匹配的表情");
+            return true;
+        }
+        s->emoji = std::make_unique<State::SavedPage>(
+            State::SavedPage{std::move(s->rows), s->actions, s->selected});
+        s->rows = std::move(matches);
+        s->actions.fill(0);
+        s->selected = 0;
+        s->confirmView = 0;
+        publish(ic);
+        return true;
+    }
     bool handle(InputContext *ic, Key key, Key raw) {
         if (!valid(ic) || key.isModifier())
             return false;
@@ -849,6 +933,40 @@ class Engine final : public InputMethodEngine {
         // Symbols inside an active URL belong to MSIME, not to page navigation.
         const auto op =
             s->url && key.isSimple() ? string{} : shortcuts.lookup(key, inst->globalConfig());
+        if (s->emoji) {
+            if (op == "emoji" || k == FcitxKey_Escape || k == FcitxKey_BackSpace) {
+                s->restorePage();
+                publish(ic);
+                return true;
+            }
+            if (op == "second" || op == "third") {
+                const unsigned i = op == "second" ? 1 : 2;
+                if (i < s->rows.size())
+                    choose(ic, s->view, i);
+                return true;
+            }
+            if (key.isSimple()) {
+                auto n = s->rows.size();
+                if (k == FcitxKey_space || k == FcitxKey_Return || k == FcitxKey_KP_Enter)
+                    return choose(ic, s->view, s->selected);
+                if (k >= FcitxKey_1 && k <= FcitxKey_9) {
+                    unsigned i = k - FcitxKey_1;
+                    if (i < n)
+                        choose(ic, s->view, i);
+                    return true;
+                }
+                if (k == FcitxKey_Up || k == FcitxKey_Down) {
+                    s->selected = (s->selected + (k == FcitxKey_Up ? n - 1 : 1)) % n;
+                    publish(ic);
+                    return true;
+                }
+            }
+            // Restore the source view before further editing or toggles.
+            s->restorePage();
+            publish(ic);
+            if (!valid(ic))
+                return false;
+        }
         if (op == "switch") {
             toggle(ic);
             return true;
@@ -885,8 +1003,22 @@ class Engine final : public InputMethodEngine {
             action->activate(ic);
             return true;
         }
-        if (op == "quick" && !composing)
-            return dispatch(ic, INK_QUICK);
+        if (!composing && !s->pathInput) {
+            if (op == "quick")
+                return dispatch(ic, INK_QUICK);
+            if (op == "unicode")
+                return dispatch(ic, INK_UNICODE);
+            if (op == "calc")
+                return dispatch(ic, INK_EXPRESSION);
+            if (op == "date")
+                return dispatch(ic, INK_DATE);
+            if (op == "symbol")
+                return dispatch(ic, INK_SYMBOL);
+            if (op == "chaizi")
+                return dispatch(ic, INK_CHAIZI);
+        }
+        if (composing && !s->tool && !s->url && op == "emoji" && !s->rows.empty())
+            return showEmoji(ic, s);
         if (composing) {
             if (op == "theme" && workerReady)
                 return writeWorker("N");
@@ -903,6 +1035,9 @@ class Engine final : public InputMethodEngine {
                 }
                 if (op == "fix" && s->selected >= 5)
                     return true;
+                // Arithmetic '-' is an operand separator, not page navigation.
+                if (s->tool == INK_EXPRESSION && k == FcitxKey_minus && key.isSimple())
+                    return dispatch(ic, '-');
                 if (op == "prev" || op == "next")
                     return dispatch(ic, op == "prev" ? INK_PREV : INK_NEXT);
                 if (op == "remove") {
@@ -1046,6 +1181,8 @@ class Engine final : public InputMethodEngine {
                 if (!key.isRelease() && key.inputContext() == active.get())
                     state(key.inputContext())->tap = FcitxKey_None;
             }));
+        applications.reload();
+        renderer = applications.renderer();
         auto *dbusAddon = inst->addonManager().addon("dbus", true);
         if (!dbusAddon)
             return;
@@ -1054,15 +1191,25 @@ class Engine final : public InputMethodEngine {
             return;
         object = bus->addObject(control, [this](dbus::Message &m) {
             if (m.interface() == "org.inkflow.Diagnostics" && m.signature().empty()) {
+                if (m.member() == "ReloadDisplay") {
+                    auto *ic = active.get();
+                    if (!ic || (state(ic)->raw.empty() && !state(ic)->prediction)) {
+                        applications.reload();
+                        syncRenderer();
+                    }
+                    m.createReply().send();
+                    return true;
+                }
                 auto reply = m.createReply();
                 if (m.member() == "Status") {
                     auto *ic = active.get();
                     reply << health.status(getpid(), pid, workerReady, bound, asleep, recovering,
                                            valid(ic) && ink_personal_active(state(ic)->core),
-                                           privateMode);
+                                           privateMode, renderer);
                 } else if (m.member() == "RestartPanel") {
                     auto stamp = now(CLOCK_MONOTONIC);
-                    bool ok = !recovering && !shell.empty() && stamp - lastRestart > 2000000;
+                    bool ok = renderer != "native" && !recovering && !shell.empty() &&
+                              stamp - lastRestart > 2000000;
                     if (ok) {
                         lastRestart = stamp;
                         recover(true);
@@ -1162,8 +1309,20 @@ class Engine final : public InputMethodEngine {
         }
     }
     ~Engine() override {
-        hide();
-        dropWorker();
+        // Fcitx may have stopped its event loop before unloading add-ons.
+        // Do not arm timers or issue asynchronous D-Bus requests here. Shell
+        // releases the surface when the Fcitx bus owner disappears.
+        socket.give(-1);
+        auto stop = [](pid_t child) {
+            if (child <= 0 || waitpid(child, nullptr, WNOHANG) != 0)
+                return;
+            kill(child, SIGKILL);
+            while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {
+            }
+        };
+        stop(pid);
+        for (const auto child : exiting)
+            stop(child);
         ink_finish_preparation(runtime.get());
         ink_shutdown();
     }

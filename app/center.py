@@ -25,7 +25,7 @@ from visual import (
     scroll,
     divider,
 )
-from studio import background, dropdown
+from studio import background, dropdown, install_dialog
 
 TITLES = {
     "switch": "切换中英文",
@@ -42,6 +42,12 @@ TITLES = {
     "first": "以词定字 · 首字",
     "last": "以词定字 · 末字",
     "quick": "快捷短语",
+    "calc": "计算与金额大写",
+    "date": "日期与时间",
+    "unicode": "Unicode 字符",
+    "symbol": "符号检索",
+    "chaizi": "拆字查字",
+    "emoji": "当前候选的表情",
     "pin": "置顶候选",
     "fix": "固定当前位置",
     "unfix": "取消固定",
@@ -150,7 +156,8 @@ class Center:
         bar = Gtk.HeaderBar()
         bar.set_title_widget(label("输入法设置", "h"))
         bar.pack_start(self.notice)
-        bar.pack_end(btn("系统试打" if lib.installed() else "预览与安装", self.trial))
+        self.install_button = btn(lib.install_label(), self.trial)
+        bar.pack_end(self.install_button)
         self.window.set_titlebar(bar)
         logo = Gtk.Image.new_from_file(str(lib.ASSETS / "inkflow.svg"))
         logo.set_pixel_size(38)
@@ -159,7 +166,7 @@ class Center:
                 logo,
                 col(
                     label("InkFlow", "brand"),
-                    label("拼音输入法   0.10", "minor"),
+                    label("拼音输入法   0.11", "minor"),
                     gap=1,
                 ),
                 gap=12,
@@ -204,12 +211,9 @@ class Center:
                 "item",
             )
         )
-        side.append(
-            label(
-                "已安装  ·  Fcitx5" if lib.installed() else "本地预览  ·  尚未安装",
-                "minor",
-            )
-        )
+        self.install_status = label("", "minor")
+        side.append(self.install_status)
+        self.install_state()
         self.contents = wide(scroll(box()))
         self.window.set_child(box(side, self.contents, gap=0))
         self.timer = 0
@@ -234,9 +238,19 @@ class Center:
     def studio(self):
         subprocess.Popen(["/usr/bin/python3", "-B", str(lib.HERE / "app/studio.py")])
 
+    def install_state(self):
+        self.install_button.set_label(lib.install_label())
+        self.install_status.set_text(
+            "已安装  ·  Fcitx5"
+            if lib.installed()
+            else "可从 0.10 升级"
+            if lib.installed_version() == "InkFlow 0.10"
+            else "本地预览  ·  尚未安装"
+        )
+
     def trial(self):
         if not lib.installed():
-            self.studio()
+            install_dialog(self.window, self.install_state)
             return
         subprocess.Popen(["/bin/bash", str(lib.BASE / "try.sh")])
 
@@ -276,6 +290,8 @@ class Center:
             self.message(str(e), True)
             return
         self.opts = data
+        if k == "renderer" and lib.installed():
+            background(diagnostics.reload_display, lambda *_: None)
         self.message(
             "已保存，下次组词生效" if lib.installed() else "已保存，安装时应用"
         )
@@ -541,6 +557,7 @@ class Center:
                     "remove",
                 ],
             ),
+            ("日常工具", ["calc", "date", "unicode", "symbol", "chaizi", "emoji"]),
             ("编辑与外观", ["edit", "edit_right", "theme"]),
         ]:
             self.add(
@@ -556,6 +573,14 @@ class Center:
                                 ),
                                 "keycap",
                             ),
+                            {
+                                "calc": "输入 2*(3+4) 或 123，按 ↓ 选金额大写",
+                                "date": "输入 rq、sj 或 mingtian",
+                                "unicode": "输入 4e2d 得到「中」",
+                                "symbol": "输入 alpha 或 jt",
+                                "chaizi": "输入 renmu 得到「休」",
+                                "emoji": "先打拼音选中一个词，再查表情。Esc 返回",
+                            }.get(k, ""),
                         )
                         for k in group
                     )
@@ -679,7 +704,12 @@ class Center:
         )
 
     def applications(self):
-        policies = {"zh": "默认中文", "en": "默认英文", "remember": "记住上次"}
+        policies = {
+            "zh": "默认中文",
+            "en": "默认英文",
+            "remember": "记住上次",
+            "native": "原生候选 · 跟随默认语言",
+        }
         rules = lib.rules()
         saved = lib.remembered()
 
@@ -785,7 +815,7 @@ class Center:
             line(
                 "应用规则",
                 btn("添加规则", new_rule, "primary"),
-                "规则在获得焦点时生效。网址、邮箱与数字框优先使用场景设置。",
+                "规则在获得焦点时生效。候选窗错位的应用可单独使用 Fcitx5 原生候选。",
             ),
         )
         if rules:
@@ -843,7 +873,11 @@ class Center:
             if epoch != self.epoch:
                 return
             refresh.set_sensitive(True)
-            reload_button.set_sensitive(bool(data and not data["recovering"]))
+            reload_button.set_sensitive(
+                bool(
+                    data and data.get("renderer") != "native" and not data["recovering"]
+                )
+            )
             if error:
                 status.set_text("未连接")
                 model.set_text("请切换到 InkFlow 后刷新")
@@ -954,10 +988,19 @@ class Center:
         self.add(
             card(
                 line(
+                    "候选窗渲染",
+                    dropdown(
+                        ["轻量 · Fcitx5", "标准 · Rune 静态", "高级 · Rune 动画"],
+                        lib.RENDERERS.index(self.opts["renderer"]),
+                        lambda i: self.setting("renderer", lib.RENDERERS[i]),
+                    ),
+                    "轻量模式不启动 Rune。标准模式用 CPU 绘制静态主题，高级模式用 GPU 渲染并支持动画。",
+                ),
+                line(
                     "候选条与主题",
                     btn("打开工作台", self.studio, "primary"),
                     "挑选日常主题，调整字体和颜色，或使用 AI 设计。",
-                )
+                ),
             )
         )
         for name in lib.DAILY:

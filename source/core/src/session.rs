@@ -34,6 +34,11 @@ pub const LAST: u32 = 280;
 pub const FINISH: u32 = 281;
 pub const QUICK: u32 = 282;
 pub const PUNCT: u32 = 283;
+pub const UNICODE: u32 = 284;
+pub const EXPRESSION: u32 = 285;
+pub const DATE: u32 = 286;
+pub const SYMBOL: u32 = 287;
+pub const CHAIZI: u32 = 288;
 const CAN_PIN: u32 = 1;
 const CAN_REMOVE: u32 = 2;
 const FIXED: u32 = 4;
@@ -59,6 +64,7 @@ pub struct Page {
     pub chinese: bool,
     pub url: bool,
     pub prediction: bool,
+    pub tool: u32,
     pub token: u64,
 }
 // The only change to native order is moving one existing row to the front.
@@ -91,6 +97,23 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
         })
     {
         return index;
+    }
+    // Select a configured English spelling only when the complete key
+    // matches. Never promote an English completion over a full Han dictionary hit.
+    if opt.mixed
+        && s.editing_text.len() >= 4
+        && !(first.source == Source::Database
+            && s.candidate_answers_key[0]
+            && first.corrected_from.is_empty())
+        && let Some(target) = opt.vocabulary.get(&s.editing_text)
+        && target.is_ascii()
+        && let Some(i) = s.candidates.iter().position(|c| {
+            (c.source == Source::QuickPhrase && c.word.as_str() == target)
+                || (c.source == Source::EnglishDictionary
+                    && c.word.as_str().eq_ignore_ascii_case(&s.editing_text))
+        })
+    {
+        return i;
     }
     // A NeuralKeyboard row is MSIME's own rescored winner, not a separate
     // decoder. Only compare the same complete reading. A second segmentation
@@ -180,6 +203,7 @@ struct Active {
     view: Snapshot,
     revision: u64,
     lead: usize,
+    duplicate: Option<usize>,
     chinese: bool,
     // Keep the user's other characters intact if the decoder recalculates neighbors.
     edited: Option<String>,
@@ -196,18 +220,55 @@ impl Active {
             chinese: opt.chinese,
             opt,
             lead: 0,
+            duplicate: None,
             edited: None,
         })
     }
     fn refresh(&mut self) {
         self.revision = self.engine.candidate_revision();
         self.view = self.engine.display_snapshot();
+        // The Unicode provider accepts NUL and control codes. They are not
+        // insertable text and must never reach the C strings or the panel IPC.
+        if self.view.local_mode == LocalInputMode::Unicode
+            && self
+                .view
+                .candidates
+                .iter()
+                .any(|c| c.word.as_str().chars().any(char::is_control))
+        {
+            self.view.candidates.clear();
+        }
         if self.view.conversion.is_empty() {
             self.edited = None;
         }
         self.lead = preferred(&self.view, &self.opt);
+        self.duplicate = None;
+        // A local spelling and an English dictionary entry can have the same
+        // displayed form. Collapse that duplicate only, retaining native indices.
+        if !self.view.candidates.iter().any(|c| c.fixed_position > 0)
+            && let Some(first) = self.view.candidates.get(self.lead)
+            && matches!(
+                first.source,
+                Source::EnglishDictionary | Source::QuickPhrase
+            )
+            && self.opt.vocabulary.contains_key(&self.view.editing_text)
+        {
+            let label = self.label(self.lead);
+            self.duplicate = (1..self.view.candidates.len()).find(|&i| {
+                let row = self.reordered(i);
+                let c = &self.view.candidates[row];
+                matches!(c.source, Source::EnglishDictionary | Source::QuickPhrase)
+                    && self.label(row) == label
+            });
+        }
+    }
+    fn count(&self) -> usize {
+        self.view.candidates.len() - usize::from(self.duplicate.is_some())
     }
     fn native(&self, visible: usize) -> usize {
+        self.reordered(visible + usize::from(self.duplicate.is_some_and(|index| visible >= index)))
+    }
+    fn reordered(&self, visible: usize) -> usize {
         if visible == 0 {
             self.lead
         } else if visible <= self.lead {
@@ -363,7 +424,7 @@ impl Active {
     ) -> Result<KeyResult> {
         let active = !self.view.editing_text.is_empty();
         let converting = !self.view.conversion.is_empty();
-        let count = self.view.candidates.len();
+        let count = self.count();
         let selected = self.native(visible);
         match key {
             PIN => return Ok(self.engine.pin(selected)),
@@ -385,7 +446,17 @@ impl Active {
             FINISH if converting => return Ok(self.commit_edit()),
             FINISH if count > 0 => return self.pick(selected, true),
             FINISH => return Ok(self.engine.command(Command::CommitRawWithoutLearning)),
-            QUICK if !active => return Ok(self.engine.character(b'K', true)),
+            QUICK | UNICODE | EXPRESSION | DATE | SYMBOL | CHAIZI if !active => {
+                let entry = match key {
+                    UNICODE => b'U',
+                    EXPRESSION => b'V',
+                    DATE => b'T',
+                    SYMBOL => b'S',
+                    CHAIZI => b'C',
+                    _ => b'K',
+                };
+                return Ok(self.engine.character(entry, true));
+            }
             PUNCT => {
                 self.punctuation(!self.chinese)?;
                 return Ok(KeyResult::handled());
@@ -399,6 +470,9 @@ impl Active {
             && self.view.local_mode == LocalInputMode::None
             && self.opt.scheme == "quanpin"
             && self.view.caret_position > 0)
+            || (self.view.local_mode == LocalInputMode::Unicode
+                && ch == b'+'
+                && self.view.editing_text == "U")
             || self.view.spelling_symbols.as_bytes().contains(&ch)
             || (ch == b'\'' && self.engine.takes_local_separator());
         if converting && (key == ENTER || (key == 32 && count == 0)) {
@@ -527,10 +601,19 @@ impl Active {
         p.words.clear();
         p.chinese = self.chinese;
         p.url = v.local_mode == LocalInputMode::Url;
+        p.tool = match v.local_mode {
+            LocalInputMode::Expression => EXPRESSION,
+            LocalInputMode::Unicode => UNICODE,
+            LocalInputMode::DateTime => DATE,
+            LocalInputMode::Symbol => SYMBOL,
+            LocalInputMode::Chaizi => CHAIZI,
+            LocalInputMode::QuickPhrase => QUICK,
+            _ => 0,
+        };
         p.prediction = v.prediction;
         p.actions.fill(0);
         let start = p.offset as usize;
-        for i in start..v.candidates.len().min(start + p.size as usize) {
+        for i in start..self.count().min(start + p.size as usize) {
             p.actions[i - start] = self.actions(self.native(i));
             p.words.push(self.label(self.native(i)));
         }
@@ -728,7 +811,7 @@ impl Session {
             if key == NEXT && p.offset == 0 && a.engine.expand_initial_candidates() {
                 a.refresh();
             }
-            if key == NEXT && ((p.offset + p.size) as usize) < a.view.candidates.len() {
+            if key == NEXT && ((p.offset + p.size) as usize) < a.count() {
                 p.offset += p.size;
             }
             if key == PREV {

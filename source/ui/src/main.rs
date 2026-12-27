@@ -3,13 +3,13 @@ mod surface;
 mod theme;
 mod watch;
 use inkflow_panel::join::{Map, Page, SLOT};
-use rune::render::{Gpu, OFFSCREEN_FORMAT, Renderer};
 use std::{
     fs::File,
     io::ErrorKind,
     os::{fd::FromRawFd, unix::net::UnixDatagram},
     time::{Duration, Instant},
 };
+use surface::Painter;
 use theme::{Bundle, Live};
 
 fn main() {
@@ -47,20 +47,16 @@ fn main() {
     assert_eq!(f.metadata().unwrap().len() as usize, SLOT * 3);
     let mut pool = unsafe { memmap2::MmapMut::map_mut(&f).unwrap() };
     drop(f);
-    let gpu = Gpu::headless();
-    let mut live = Live::new();
+    let cpu = args.get(2).is_some_and(|arg| arg == "--static");
+    let mut live = Live::new(cpu);
     let mut watch = watch::Watch::new(root);
     live.check(root, None);
-    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-    let mut target_h = live.panel.cfg.height;
-    let mut target = surface::Surface::new(&gpu, target_h);
+    let mut painter = Painter::new(cpu, live.panel.cfg.height);
     let warm = live.panel.present(&Page::sample(), 0.).unwrap();
-    target.draw(
-        &gpu,
-        &mut renderer,
+    let _ = painter.draw(
         &mut live.panel,
         warm.width,
-        &mut pool[..warm.width * target_h * 4],
+        &mut pool[..warm.width * warm.height * 4],
     );
     live.panel.clear();
     if sock.send(b"READY").is_err() {
@@ -76,6 +72,7 @@ fn main() {
         if watch.due.is_some_and(|deadline| now >= deadline) {
             watch = watch::Watch::new(root);
             if live.check(root, last.as_ref().map(|x| &x.0)) {
+                painter.reset();
                 let visible = last.take().is_some();
                 anim_waiting = false;
                 if visible && sock.send(b"D").is_err() {
@@ -161,8 +158,13 @@ fn main() {
             words: v[6..].iter().map(|s| s.to_string()).collect(),
         };
         let now = Instant::now();
-        let seconds = now.duration_since(live.started).as_secs_f64();
+        let seconds = if cpu {
+            0.
+        } else {
+            now.duration_since(live.started).as_secs_f64()
+        };
         let ret = live.panel.present(&page, seconds).or_else(|e| {
+            painter.reset();
             live.recover(root, &page, &e);
             live.panel.present(&page, 0.)
         });
@@ -171,19 +173,14 @@ fn main() {
             continue;
         };
         let (width, height) = (map.width, map.height);
-        if target_h != height {
-            target_h = height;
-            target = surface::Surface::new(&gpu, height);
-        }
         let offset = n * SLOT;
         let tail = offset + height * width * 4;
-        target.draw(
-            &gpu,
-            &mut renderer,
-            &mut live.panel,
-            width,
-            &mut pool[offset..tail],
-        );
+        if !painter.draw(&mut live.panel, width, &mut pool[offset..tail]) {
+            // A GPU-only effect must not leave the previous page clickable.
+            let _ = sock.send(format!("E {seq}").as_bytes());
+            last = None;
+            continue;
+        }
         pool[tail..tail + 4].copy_from_slice(&seq.to_le_bytes());
         let body = serde_json::json!({"h":height,"center":live.panel.cfg.center,"bands":map.bands});
         last = Some((page, map));

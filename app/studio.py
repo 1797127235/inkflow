@@ -213,7 +213,7 @@ class Studio:
     def update_mode(self):
         ok = lib.installed()
         self.mode.set_label("已安装" if ok else "免安装预览")
-        self.system.set_label("系统试打" if ok else "安装输入法")
+        self.system.set_label(lib.install_label())
         self.save_button.set_label("保存并应用" if ok else "保存主题")
 
     def notify(self, msg, bad=False):
@@ -907,50 +907,68 @@ class Studio:
             background(trial, lambda _, err: self.notify(err, True) if err else None)
             return
 
-        def begin():
-            self.busy = True
-            self.window.get_child().set_sensitive(False)
-            self.header.set_sensitive(False)
-            self.notify("正在校验并安装，请稍候…")
+        def refresh():
+            self.update_mode()
+            self.menu_update()
 
-            def job():
-                p = subprocess.run(
-                    ["bash", str(lib.HERE / "scripts/install.sh")],
-                    text=True,
-                    capture_output=True,
-                    timeout=90,
-                )
-                if p.returncode:
-                    raise ValueError((p.stderr or p.stdout)[-550:])
-                return p.stdout
+        install_dialog(self.window, refresh)
 
-            def done(result, err):
-                self.busy = False
-                self.window.get_child().set_sensitive(True)
-                self.header.set_sensitive(True)
-                self.update_mode()
-                self.menu_update()
-                self.notify(
-                    err or "安装完成  ·  请注销再登录，然后切换到 InkFlow",
-                    bool(err),
-                )
-                win = self.dialog("安装未完成" if err else "安装完成", 430, 225)
-                win.set_child(
-                    col(
-                        tall(label(err or result, wrap=True)),
-                        btn("知道了", win.destroy),
-                        cls="block",
-                    )
-                )
 
-            background(job, done)
-
-        self.confirm(
-            "安装到当前用户",
-            "安装将备份 Fcitx5 配置，添加 InkFlow 和 GNOME 扩展，并临时重启已运行的 Fcitx5。保留默认输入法。请先结束正在输入的文字，完成后注销再登录。",
-            "确认安装",
-            begin,
+def install_dialog(parent, refresh):
+    upgrading = lib.installed_version() == "InkFlow 0.10"
+    action = "升级" if upgrading else "安装"
+    win = Gtk.Window(
+        title=action + " InkFlow",
+        transient_for=parent,
+        modal=True,
+        destroy_with_parent=True,
+    )
+    win.set_default_size(432, 200)
+    text = label(
+        (
+            "将从 0.10 升级到 0.11，保留词库、快捷键和主题。"
+            if upgrading
+            else "将为当前用户添加 InkFlow 和 GNOME 扩展，保留默认输入法。"
         )
+        + "请先结束正在输入的文字。操作会临时重启运行中的 Fcitx5，完成后请注销再登录。",
+        wrap=True,
+    )
+    text.set_max_width_chars(32)
+    buttons = box(wide(Gtk.Box()))
+
+    def begin():
+        win.set_deletable(False)
+        buttons.set_visible(False)
+        text.set_text("正在校验并" + action + "，请稍候…")
+
+        def run():
+            result = subprocess.run(
+                ["bash", str(lib.HERE / "scripts/install.sh")],
+                text=True,
+                capture_output=True,
+            )
+            if result.returncode:
+                raise ValueError((result.stderr or result.stdout)[-550:])
+            return result.stdout.strip()
+
+        def done(message, error):
+            win.set_deletable(True)
+            win.set_title(action + ("未完成" if error else "完成"))
+            win.set_child(
+                col(
+                    tall(label(error or message, wrap=True)),
+                    btn("知道了", win.destroy),
+                    cls="block",
+                )
+            )
+            refresh()
+
+        background(run, done)
+
+    buttons.append(btn("取消", win.destroy))
+    buttons.append(btn("确认" + action, begin, "primary"))
+    win.set_child(col(tall(text), buttons, cls="block", gap=20))
+    win.present()
 
 
 def main():

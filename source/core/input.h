@@ -30,7 +30,7 @@ enum InkKey {
     INK_FIRST, INK_LAST, INK_FINISH, INK_QUICK, INK_PUNCT,
     INK_UNICODE, INK_EXPRESSION, INK_DATE, INK_SYMBOL, INK_CHAIZI,
     INK_EXPAND, INK_SYLLABLE_LEFT, INK_SYLLABLE_RIGHT, INK_READING, INK_CARET, INK_ERASE_SYLLABLE,
-    INK_REPLACE
+    INK_REPLACE, INK_COMMIT_RAW
 };
 // UTF-8, borrowed until the session's next key/reset/destruction. Cursor/range are byte offsets.
 typedef struct InkFrame {
@@ -62,6 +62,12 @@ void ink_preceding(InkSession *, const char *);
 // 0 = success, 5 = stale click (ignore), other = cancel composition.
 int32_t ink_key(InkSession *, uint32_t key, uint32_t shift, uint64_t token, uint32_t row,
                 InkFrame *);
+// Live input only, after privacy checks. Synthetic replay uses ink_key.
+int32_t ink_live_key(InkSession *, uint32_t key, uint32_t shift, uint64_t token, uint32_t row,
+                     InkFrame *);
+enum InkPress { INK_PRESS_TEXT, INK_PRESS_DELETE, INK_PRESS_ENTER };
+void ink_text_press(const InkRuntime *, uint32_t kind);
+void ink_language_changed(const InkRuntime *, uint32_t chinese);
 int32_t ink_shutdown(void);
 #ifdef __cplusplus
 }

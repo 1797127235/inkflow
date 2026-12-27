@@ -15,6 +15,8 @@ type Reply = Result<CallToolResult, ErrorData>;
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Edit {
+    /// Typing sounds use sound_enabled, sound_pack and sound_volume (0-100).
+    /// See config_describe for per-event switches, levels and pack IDs.
     settings: Option<BTreeMap<String, V>>,
     shortcuts: Option<BTreeMap<String, String>>,
     applications: Option<BTreeMap<String, Option<String>>>,

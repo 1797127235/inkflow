@@ -61,6 +61,9 @@ pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.busy {
         return true;
     }
+    if s.menu.as_ref().is_some_and(|m| m.wheel.is_some()) {
+        return s.wheel_key(&ev.key, tx);
+    }
     if let Some(m) = &mut s.menu {
         match ev.key {
             Key::Escape => s.menu = None,
@@ -214,6 +217,7 @@ impl State {
                 patch
             }
             1 => json!({"shortcuts":DEFAULT["shortcuts"]}),
+            16 => json!({"settings":inkflow_desktop::sound_defaults()}),
             3 => {
                 self.style("ink".into(), 17, true);
                 json!({"settings":{"count":5,"renderer":DEFAULT["settings"]["renderer"]}})
@@ -439,6 +443,7 @@ impl State {
                     0 => "恢复输入习惯和切换键？",
                     1 => "恢复所有快捷键？",
                     3 => "恢复候选样式和渲染方式？",
+                    16 => "关闭打字音效，恢复默认音效包和各项音量？",
                     _ => "恢复输入、学习选项和所有快捷键？",
                 },
                 "恢复默认",

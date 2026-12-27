@@ -138,13 +138,16 @@ impl Store {
 
     // The shared checker compiles TSX and exercises hit maps against sample input.
     // Give it an isolated draft directory and never pass live composition data.
-    pub fn validate_draft(&self, root: &Path) -> Result<()> {
+    pub(crate) fn validate_draft(&self, root: &Path, action: &str) -> Result<Vec<u8>> {
+        // A frame exceeds pipe capacity. Keep the timeout independent of the reader.
+        let frame = root.join("frame");
+        let stdout = File::create(&frame)?;
         let mut child = Command::new(self.root.join("InkFlow-Panel.exe"))
             .creation_flags(0x08000000)
             .env("LOCALAPPDATA", root)
-            .args(["--check", "draft"])
+            .args([action, "draft"])
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(stdout)
             .stderr(Stdio::piped())
             .spawn()?;
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -167,6 +170,6 @@ impl Store {
                     .collect::<String>()]
             )
         );
-        Ok(())
+        Ok(fs::read(frame)?)
     }
 }

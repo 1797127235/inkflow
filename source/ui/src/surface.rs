@@ -142,3 +142,34 @@ impl Painter {
         true
     }
 }
+
+// A settings preview is a single frame rendered in the isolated draft checker.
+// The reply is a pair of little-endian dimensions followed by straight RGBA8.
+pub fn thumbnail(bundle: &crate::theme::Bundle) -> Result<(), String> {
+    use std::io::Write;
+    let page = crate::join::Page {
+        raw: "chun".into(),
+        words: ["春", "纯", "唇", "淳", "醇"].map(String::from).to_vec(),
+        ..crate::join::Page::sample()
+    };
+    let mut panel = bundle.compile_for(Some(&page), true)?;
+    let map = panel.present(&page, 0.25)?;
+    let (w, h) = (map.width, map.height);
+    let mut pixels = vec![0; w * h * 4];
+    if !Painter::new(true, h).draw(&mut panel, w, &mut pixels) {
+        return Err("E_THUMBNAIL".into());
+    }
+    for pixel in pixels.chunks_exact_mut(4) {
+        let a = pixel[3] as u32;
+        if a > 0 && a < 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((*channel as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    let mut out = std::io::stdout().lock();
+    out.write_all(&(w as u32).to_le_bytes())
+        .and_then(|_| out.write_all(&(h as u32).to_le_bytes()))
+        .and_then(|_| out.write_all(&pixels))
+        .map_err(|e| e.to_string())
+}

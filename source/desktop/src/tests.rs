@@ -319,3 +319,72 @@ fn language_and_script_are_independent() -> Result<()> {
     assert_eq!(db.prefs()["settings"]["output_script"], "traditional");
     Ok(())
 }
+
+#[test]
+fn sound_mcp_preview_publish_undo_and_legacy_import() -> Result<()> {
+    let (_tmp, db) = fixture();
+    db.grant("enabled", true)?;
+    let patch = json!({"settings":{"sound_enabled":true, "sound_volume":37, "sound_pack":"typewriter", "sound_select":false}});
+    assert!(db.change(patch.clone(), true, true).is_err());
+    assert!(db.describe(false)?["settings"].get("sound_pack").is_none());
+    db.grant("settings", true)?;
+    let description = db.describe(false)?;
+    assert_eq!(description["settings"]["sound_enabled"]["value"], false);
+    assert_eq!(description["settings"]["sound_volume"]["maximum"], 100);
+    assert_eq!(
+        description["settings"]["sound_pack"]["labels"]["laptop"],
+        "薄键 · MacBook"
+    );
+    assert_eq!(
+        description["settings"]["sound_pack"]["labels"]["typewriter"],
+        "打字机"
+    );
+    let laptop = json!({"settings":{"sound_pack":"laptop"}});
+    assert_eq!(db.change(laptop.clone(), true, true)?["changes"], laptop);
+    let mut old = db.profile();
+    old["settings"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|k, _| !k.starts_with("sound_"));
+    for invalid in [
+        json!({"sound_enabled":1}),
+        json!({"sound_volume":-1}),
+        json!({"sound_commit_volume":101}),
+        json!({"sound_delete_volume":5.5}),
+        json!({"sound_pack":"missing"}),
+    ] {
+        assert!(db.change(json!({"settings":invalid}), true, true).is_err());
+    }
+    let planned = db.change(patch.clone(), true, true)?;
+    assert_eq!(planned["applied"], false);
+    assert_eq!(planned["changes"], patch);
+    assert!(!db.input_path().exists());
+    db.change(patch.clone(), true, false)?;
+    let runtime = read(&db.input_path(), 64000)?;
+    for line in [
+        "sound_enabled=1",
+        "sound_volume=37",
+        "sound_pack=typewriter",
+        "sound_select=0",
+    ] {
+        assert!(runtime.lines().any(|v| v == line));
+    }
+    let bindings = db.home.join("applications.conf");
+    assert!(
+        read(&bindings, 64000)?
+            .lines()
+            .any(|v| v == "sound_enabled=1")
+    );
+    assert_eq!(db.describe(true)?["settings"]["sound_volume"], 37);
+    db.undo(true)?;
+    assert!(
+        read(&bindings, 64000)?
+            .lines()
+            .any(|v| v == "sound_enabled=0")
+    );
+    assert_eq!(db.prefs()["settings"], DEFAULT["settings"]);
+    db.change(patch, true, false)?;
+    db.import_profile(&old)?;
+    assert_eq!(db.prefs()["settings"], DEFAULT["settings"]);
+    Ok(())
+}

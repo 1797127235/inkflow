@@ -74,7 +74,7 @@ HOME="$tmp" "$tmp/measure" "$PWD/resources" "$tmp/profile"
 
 ## 从源码重新构建
 
-以下命令均从**仓库根目录**执行。参见 [依赖与安装步骤](../../README.md#安装与试用)。首次构建需要 Rustup、Rust 1.99.1、Python 3.12 以上、binutils、C++20、GNU Make、util-linux 和 Fcitx5 开发头文件。
+以下命令均从**仓库根目录**执行。参见 [依赖与安装步骤](../../README.md#安装与试用)。首次构建需要 Rustup、Rust 1.99.1、Python 3.12 以上、binutils、C++20、GNU Make、util-linux 和 Fcitx5、ALSA 开发头文件（含 `libasound2-dev`）。
 
 | 命令 | 作用 | 产物 |
 | --- | --- | --- |

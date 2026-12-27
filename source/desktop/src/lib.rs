@@ -113,10 +113,32 @@ fn encode(v: &V) -> String {
         _ => v.to_string(),
     }
 }
+pub fn sound_defaults() -> V {
+    DEFAULT["settings"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(k, _)| k.starts_with("sound_"))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect()
+}
+pub fn sound_config(settings: &V) -> inkflow_sound::Config {
+    let mut config = inkflow_sound::Config::default();
+    for (name, value) in settings.as_object().unwrap() {
+        if name.starts_with("sound_") {
+            config.set(name, &encode(value));
+        }
+    }
+    config
+}
 fn valid(name: &str, value: &V) -> bool {
     let spec = &REG["settings"][name];
     match spec["type"].as_str() {
         Some("boolean") => value.is_boolean(),
+        Some("integer") if spec.get("minimum").is_some() => {
+            matches!((value.as_i64(), spec["minimum"].as_i64(), spec["maximum"].as_i64()),
+                (Some(n), Some(min), Some(max)) if (min..=max).contains(&n))
+        }
         Some("integer" | "string") => spec["enum"].as_array().is_some_and(|a| a.contains(value)),
         _ => false,
     }
@@ -697,6 +719,11 @@ impl Store {
             settings
                 .entry("output_script")
                 .or_insert(json!("simplified"));
+            for (name, value) in sound_defaults().as_object().unwrap() {
+                settings
+                    .entry(name.clone())
+                    .or_insert_with(|| json!(encode(value)));
+            }
             settings.entry("frequency_mode").or_insert(json!("promote"));
             #[cfg(not(windows))]
             settings.entry("reselect").or_insert(json!("0"));

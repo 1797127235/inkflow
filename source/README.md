@@ -31,6 +31,10 @@ Choose **Input → Interface language** to change the UI. **Chinese output → T
 
 共享输入核心在展示和提交时用 `zhhz` 内嵌的 OpenCC S2T 词典离线转换，保留引擎内部的原始词条、学习键、拼音和选词下标。标准繁体转换不做港台地区词汇改写，简繁多义词仍可能出现歧义。两端打包时一并收录 Apache-2.0 许可和数据来源。
 
+## 打字音效
+
+[音效模块](sound/src/lib.rs) 通过 CPAL 0.18.2（Apache-2.0）连接 Linux ALSA 或 Windows WASAPI。Rune 设置中心和输入宿主共用编译时嵌入的[实录音效](sound/samples/KEYBOARDS.md)，播放时直接读取 PCM 样本并按设备采样率插值。`Session::live_key` 在解码前触发按键声，可能选词的按键根据上屏结果只播放一次。英文等直接交给应用的按键通过 `Runtime::text_press` 区分敲击和删除，音效模块不接收键值。预热、重选时的内部回放和词库预览沿用静音的 `Session::key`。Linux 插件和 Windows 输入服务各自复用后台播放器，最多混合三个声音，空闲四秒释放音频设备。设备不可用时继续接收按键。
+
 ## 配置与 MCP
 
 Rune 设置中心和 MCP 共用 `Store`。Linux 默认配置在 `${XDG_DATA_HOME:-$HOME/.local/share}/inkflow-studio/`。配置层将运行文件写入安装目录 `inkflow/` 和设置目录 `inkflow-studio/`。

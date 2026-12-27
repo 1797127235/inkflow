@@ -185,10 +185,15 @@ pub fn dropdown(key: &str, selected: &str, items: Items) -> El {
                 items: items.clone(),
                 selected: selected.clone(),
                 cursor,
-            })
+                wheel: wheel::Wheel::for_setting(&key),
+            });
+            s.load_preview();
         })
 }
 pub fn menu_view(menu: &Menu, h: f32) -> El {
+    if let Some(wheel) = &menu.wheel {
+        return wheel.view(menu);
+    }
     let height = (menu.items.len() as f32 * 35. + 12.).min(h * 0.56);
     let mut list = col()
         .key("menu")

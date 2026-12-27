@@ -111,7 +111,7 @@ SDK 的 `tile` 接收这条路径。主题可以按 Rune 测出的文字宽度�
 
 ```bash
 sudo apt install fcitx5 fcitx5-config-qt fcitx5-frontend-gtk4 \
-  python3-gi libxkbcommon0 fonts-noto-cjk bubblewrap util-linux
+  python3-gi libxkbcommon0 libasound2t64 fonts-noto-cjk bubblewrap util-linux
 ```
 
 </details>
@@ -124,7 +124,7 @@ sudo apt install fcitx5 fcitx5-config-qt fcitx5-frontend-gtk4 \
 GitHub 的 **Download ZIP** 只提供源码。首次构建会联网下载水杉词库、组句模型、Rune 和编译依赖。
 
 ```bash
-sudo apt install git curl build-essential binutils pkg-config libxkbcommon-dev libfcitx5core-dev fcitx5-modules-dev
+sudo apt install git curl build-essential binutils pkg-config libasound2-dev libxkbcommon-dev libfcitx5core-dev fcitx5-modules-dev
 command -v rustup >/dev/null || sudo apt install rustup
 rustup toolchain install 1.99.1 --profile minimal --component rustfmt
 

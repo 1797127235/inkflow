@@ -119,6 +119,12 @@ mod tests {
             for field in registry[group].as_object().unwrap().values() {
                 let label = field.as_str().or_else(|| field["title"].as_str()).unwrap();
                 assert!(MESSAGES.contains_key(label), "{label}");
+                if let Some(labels) = field["labels"].as_object() {
+                    for id in field["enum"].as_array().unwrap() {
+                        let option = labels[id.as_str().unwrap()].as_str().unwrap();
+                        assert!(MESSAGES.contains_key(option), "{option}");
+                    }
+                }
             }
         }
     }

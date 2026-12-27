@@ -49,11 +49,11 @@ fn step(n: i64, min: i64, max: i64, f: fn(&mut State, i64)) -> El {
 fn normalize(s: &str) -> String {
     s.to_lowercase().replace([' ', '\''], "")
 }
-fn theme_entry() -> El {
+fn personalization_entry(page: usize, icon: &'static str) -> El {
     let enter = Curve::tween_proportional(0.16, Easing::ENTER);
     let exit = Curve::tween_proportional(0.20, Easing::EASE_OUT);
     row()
-        .key("visual-themes")
+        .key(icon)
         .w_full()
         .h(68.)
         .px(18.)
@@ -73,14 +73,14 @@ fn theme_entry() -> El {
         .focusable(true)
         .focus_ring(1.5, 2., c(0xbababa))
         .role("button")
-        .label(tr(PAGES[3]))
+        .label(tr(PAGES[page]))
         .child(
-            glyph("landscape", 36., Color::WHITE)
+            glyph(icon, 36., Color::WHITE)
                 .group_scale(1.06)
                 .group_press_scale(0.94),
         )
         .child(
-            text(tr(PAGES[3]))
+            text(tr(PAGES[page]))
                 .font(TextStyle::new(16., 500.).lh(24.))
                 .color(c(0xe4e4e2))
                 .group_color(Color::WHITE)
@@ -94,7 +94,7 @@ fn theme_entry() -> El {
                 .group_press_scale(0.9)
                 .child(glyph("next", 18., c(0xaaaaaa)).group_color(Color::WHITE)),
         )
-        .on_press(|s: &mut State| s.page(3))
+        .on_press(move |s: &mut State| s.page(page))
 }
 impl State {
     fn hot(&self, k: &'static str) -> El {
@@ -103,7 +103,7 @@ impl State {
             move |s, tx| s.record(k, tx),
         )
     }
-    fn switch(&self, k: &'static str) -> El {
+    pub(super) fn switch(&self, k: &'static str) -> El {
         let a = &self.p["settings"];
         let on = a[k] == true;
         let enabled = match k {
@@ -279,7 +279,11 @@ impl State {
                     }))
             }
             2 | 10 => self.words(body),
-            15 => body.child(theme_entry()),
+            15 => body
+                .gap(12.)
+                .child(personalization_entry(3, "landscape"))
+                .child(personalization_entry(16, "waveform")),
+            16 => self.sounds(body),
             3 => {
                 let mut styles: Items = STYLE
                     .into_iter()

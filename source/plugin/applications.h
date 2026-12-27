@@ -79,9 +79,10 @@ class Applications {
     }
     std::string renderer() const {
         auto it = rules.find("renderer");
-        if (it != rules.end() && (it->second == "native" || it->second == "gpu"))
+        if (it != rules.end() && (it->second == "native" || it->second == "cpu" ||
+                                 it->second == "gpu"))
             return it->second;
-        return "cpu";
+        return "auto";
     }
     bool context() const { return enabled("surrounding", false); }
     bool paired() const { return enabled("paired"); }

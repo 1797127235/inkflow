@@ -1,0 +1,18 @@
+[package]
+name = "inkflow-desktop"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow = "1"
+libc.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+sha2 = "0.10"
+tempfile = "3"
+zbus = "5"
+rmcp = { version = "3.12", default-features = false, features = ["server","macros","transport-io"] }
+schemars = "1"
+tokio = { version = "1", features = ["rt", "macros", "io-std", "io-util", "time"] }
+rune = { workspace = true, features = ["text-edit", "svg", "dbus", "x11", "wayland-csd-frame", "app-drag", "a11y-tree", "native-file-dialog"] }

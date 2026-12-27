@@ -5,8 +5,8 @@
 /source/build/
 /source/target/
 /source/ui/target/
-/source/rune/
-/source/psychoscript/
+/source/rune
+/source/psychoscript
 /source/include/
 /licenses/*
 !/licenses/renderer/
@@ -27,3 +27,4 @@ __pycache__/
 /source/bindings/tools/target/
 /source/core/target/
 /source/target-core/
+/source/desktop/target/

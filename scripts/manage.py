@@ -1,12 +1,11 @@
 #!/usr/bin/python3
 import os, re, sys, shutil, subprocess, platform, time, tempfile, fcntl
 from pathlib import Path
-import library
 from gi.repository import Gio
 from contextlib import contextmanager
 
 os.umask(0o077)
-root = library.HERE
+root = Path(__file__).resolve().parents[1]
 data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
 config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 profile = config / "fcitx5/profile"
@@ -16,7 +15,7 @@ base = data / "inkflow"
 addon = data / "fcitx5/addon/inkflow.conf"
 im = data / "fcitx5/inputmethod/inkflow.conf"
 install = sys.argv[1] == "install"
-ident = library.IDENT
+ident = "InkFlow 0.14"
 desktop = data / "applications/io.github.inkflow.Studio.desktop"
 marker = "# " + ident + "\n"
 
@@ -145,8 +144,8 @@ def installed_version():
         if version is None:
             version = first
             require(
-                version in ("InkFlow 0.10", "InkFlow 0.11", ident),
-                "仅支持从 InkFlow 0.10、0.11 升级或重装当前版本。",
+                version in ("InkFlow 0.10", "InkFlow 0.11", "InkFlow 0.12", "InkFlow 0.13", ident),
+                "仅支持从 InkFlow 0.10、0.11、0.12、0.13 升级或重装当前版本。",
             )
         require(
             first == (version if p in (base, ext) else "# " + version),
@@ -166,12 +165,11 @@ def installed_version():
 def migrate(old):
     # Studio data and the user dictionary live outside the replaced application.
     # Refresh the runtime files, keeping the last applied themes, never drafts.
-    library.save_settings(library.settings())
-    library.save_keys(library.keymap())
+    subprocess.run([base / "lib/inkflow-config", "--publish"], check=True)
     shutil.copytree(old / "themes", base / "themes", dirs_exist_ok=True)
     if (old / "active").is_file():
         key = (old / "active").read_text().strip()
-        if library.theme.valid_id(key) and (base / "themes" / key).is_dir():
+        if re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", key) and (base / "themes" / key).is_dir():
             atomic(base / "active", key)
 
 
@@ -181,7 +179,7 @@ def install_transaction(settings, upgrading):
         yield None
         return
     files = [profile] + [
-        library.HOME / name
+        data / "inkflow-studio" / name
         for name in ("settings.json", "keymap.json", "applications.conf")
     ]
     before = {}
@@ -283,6 +281,11 @@ def main():
             found and tuple(map(int, found.groups())) >= (5, 1, 19),
             "需要 Fcitx5 5.1.19 或更新版本。",
         )
+        require(
+            Path("/usr/bin/bwrap").is_file()
+            and Path("/usr/bin/prlimit").is_file(),
+            "请安装 bubblewrap 和 util-linux。",
+        )
         for f in (root / "lib").rglob("*"):
             if not f.is_file():
                 continue
@@ -350,13 +353,14 @@ def main():
             atomic(base / "active", "nocturne")
             shutil.copy2(root / "README.md", base / "README.md")
             (base / "scripts").mkdir()
-            for name in ("start.sh", "theme.sh", "uninstall.sh"):
+            shutil.copy2(root / "scripts/manage.py", base / "scripts/manage.py")
+            for name in ("start.sh", "theme.sh", "uninstall.sh", "mcp.sh"):
                 shutil.copy2(root / "scripts" / name, base / "scripts" / name)
                 shutil.copy2(root / name, base / name)
             if previous_install:
                 migrate(previous_install)
             else:
-                library.restore_install()
+                subprocess.run([base / "lib/inkflow-config", "--restore"], check=True)
             escaped = (
                 str(base)
                 .replace("%", "%%")
@@ -389,7 +393,7 @@ Keywords=InkFlow;Pinyin;水杉;拼音;输入法;
                 + f"""[Addon]
 Name=InkFlow
 Category=InputMethod
-Version=0.12.0
+Version=0.14.0
 Library={base}/lib/libinkflow
 Type=SharedLibrary
 OnDemand=True

@@ -46,33 +46,36 @@
 
 ```bash
 sudo apt install fcitx5 fcitx5-config-qt fcitx5-frontend-gtk4 \
-  gir1.2-gtk-4.0 python3-gi python3-cairo fonts-noto-cjk
+  python3-gi libxkbcommon0 fonts-noto-cjk bubblewrap util-linux
 ```
 
 首次使用 Fcitx5 时，请先启动它，运行 `fcitx5-configtool`，把常用键盘或输入法加入当前分组并应用。能在输入框里切换到这个分组后，再安装 InkFlow。
 
 ### 2. 获取程序
 
-要使用图中的新版设置中心，请从 `main` 分支构建。GitHub 的「Download ZIP」只包含源码。构建需要 Python 3.12 以上和 Rustup，首次运行会联网下载词库、整句模型、Rune 和编译依赖。已有构建好的安装包可以直接[解压与启动](#解压与启动)。
+要使用图中的新版设置中心，请从 `main` 分支构建。GitHub 的「Download ZIP」只包含源码。构建需要 Ubuntu 26.04 自带的 Python 3 和 Rustup，首次运行会联网下载词库、整句模型、Rune 和编译依赖。已有构建好的安装包可以直接[解压与启动](#解压与启动)。
 
 ```bash
-sudo apt install git build-essential binutils pkg-config libfcitx5core-dev fcitx5-modules-dev
+sudo apt install git curl build-essential binutils pkg-config libxkbcommon-dev libfcitx5core-dev fcitx5-modules-dev
 command -v rustup >/dev/null || sudo apt install rustup
 rustup toolchain install 1.99.1 --profile minimal --component rustfmt
 
 git clone https://github.com/1797127235/inkflow.git
 cd inkflow
+bash source/cache.sh install  # 可选，安装项目专用的 Kache 和 cargo-sweep
 bash build.sh
 cd build
 ```
+
+构建缓存默认在 `~/.cache/inkflow-build`。运行 `bash source/cache.sh status` 查看占用，运行 `bash source/cache.sh plan` 预览回收。详见[构建缓存与隔离测试](source/README.md#构建缓存与隔离测试)。
 
 #### 解压与启动
 
 在压缩包所在目录执行以下命令。刚完成构建时，当前位置就是仓库的 `build/` 目录。
 
 ```bash
-tar -xzf InkFlow-0.12.0-Ubuntu26.04-x86_64.tar.gz
-cd InkFlow-0.12.0-Ubuntu26.04-x86_64
+tar -xzf InkFlow-0.14.0-Ubuntu26.04-x86_64.tar.gz
+cd InkFlow-0.14.0-Ubuntu26.04-x86_64
 bash start.sh
 ```
 
@@ -86,9 +89,9 @@ bash start.sh
 <details>
 <summary><strong>升级、卸载和候选窗排查</strong></summary>
 
-- **更新已有安装**　关闭旧版设置窗口，在新构建的解压目录运行 `bash install.sh`。支持 v0.10、v0.11 升级和 v0.12 同版本重装。安装器会保留个人词库、应用规则、快捷键和已应用的主题。[安装与升级说明](docs/GUIDE.md#安装与试写)
+- **更新已有安装**　关闭旧版设置窗口，在新构建的解压目录运行 `bash install.sh`。支持 v0.10 至 v0.13 升级和 v0.14 同版本重装。安装器会保留个人词库、应用规则、快捷键和已应用的主题。[安装与升级说明](docs/GUIDE.md#安装与试写)
 - **卸载**　在解压目录运行 `bash uninstall.sh`。如果已经删了解压目录，默认安装位置也可运行 `bash ~/.local/share/inkflow/uninstall.sh`。卸载会保留个人词库和偏好设置。[卸载与恢复](docs/GUIDE.md#卸载与恢复)
-- **只看到普通候选**　先确认「外观」选择了 Rune 静态或动画模式，再检查 GNOME 扩展是否启用。扩展没连上时会使用原生候选。可在「帮助 → 诊断」查看连接、延迟、内存和回退次数，单独重启候选窗。[排查步骤](docs/GUIDE.md#如果没看到候选窗)
+- **只看到普通候选**　先确认「外观 → 渲染方式」没有选择「系统候选」，再检查 GNOME 扩展是否启用。扩展没连上时会使用原生候选。可在「帮助 → 诊断」查看连接、延迟、内存和回退次数，单独重启候选窗。[排查步骤](docs/GUIDE.md#如果没看到候选窗)
 
 </details>
 
@@ -110,6 +113,8 @@ Fcitx5 全局按键优先。中文模式还支持配对标点、金额大写、�
 
 ## 设置中心
 
+设置窗口由 Rune 绘制，和 MCP 服务共用 Rust 配置层。升级会沿用原来的设置、授权和 MCP 启动路径。
+
 从应用菜单打开 **InkFlow**，直接进入「输入习惯」。更改会自动保存，拼音和词库设置在下次组词时生效。
 
 ![InkFlow 输入习惯，包含拼音方案、中英文切换、应用语言记忆、智能纠错和中英文混输](docs/settings.png)
@@ -130,13 +135,19 @@ Fcitx5 全局按键优先。中文模式还支持配对标点、金额大写、�
 
 新安装默认使用「墨黑」。在「外观」中可以把每页候选数设为 3 至 9 个。「墨黑」「细线」「白瓷」支持调整文字大小和隐藏序号。其他主题沿用各自的排版。
 
-![InkFlow 外观设置，当前使用墨黑、每页五项、字号 17、显示序号和 Rune 静态渲染](docs/appearance.png)
+![InkFlow 外观设置，当前使用墨黑、每页五项、字号 17、显示序号和自动渲染](docs/appearance.png)
 
-- **渲染方式**　「系统候选」使用 Fcitx5 自带的候选窗。「Rune 静态」默认开启，使用 CPU 绘制主题。需要动画时选择「Rune 动画」。
+- **渲染方式**　默认「自动」。静态主题用 Rune CPU 绘制，动画或需要 GPU 的特效用 Rune GPU 绘制。也可手动指定「Rune 静态」「Rune 动画」或使用 Fcitx5 的「系统候选」。
 - **切换主题**　组词时按 <kbd>F6</kbd> 循环切换 11 套内置横排主题，也可以直接在「候选样式」中选择。
-- **自定义主题**　在「外观 → AI 设计」中复制提示词，或连接兼容 Chat Completions 的接口。导入主题 JSON 后，先审阅代码，再点「校验」和「应用」。
+- **自定义主题**　在「外观 → 自定义主题 → 管理」导入、切换主题或导出当前设计。原主题会保留。
 
-只有主动发送设计请求时才会调用模型。请求包含设计描述、SDK 和固定示例，不附带输入内容或个人词库。主题脚本能读取当前拼音，请只加载可信代码。
+### AI 连接
+
+打开「AI 连接」，开启 MCP 服务，选择允许 AI 管理的项目。点击「复制配置」即可在支持本地 stdio 的客户端添加 InkFlow。模型和账户由客户端管理。
+
+![AI 连接与独立权限开关](docs/ai.png)
+
+可以让 AI 把当前候选条改成深蓝色、每页显示七项，再把编辑器的默认输入语言设为英文。需要恢复时，在「AI 连接」点「撤销」。只有已授权的设置和主题能通过 MCP 读取或修改。实时输入、个人词条和学习记录不通过 MCP 提供。
 
 [浏览内置主题](themes/) · [主题开发 SDK](sdk/README.md) · [AI 设计与导入](docs/GUIDE.md#自己创作或交给-ai)
 

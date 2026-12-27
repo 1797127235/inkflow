@@ -1,6 +1,13 @@
-"""Stage two pinned GitHub archives in a fresh demo directory. Do not run in upstream trees."""
+"""Share pinned upstream trees, never edit an existing checkout."""
 
-import argparse, json, shutil, tarfile, tempfile, urllib.request
+import argparse
+import fcntl
+import json
+import os
+import shutil
+import tarfile
+import tempfile
+import urllib.request
 from pathlib import Path
 
 base = Path(__file__).resolve().parent
@@ -13,45 +20,90 @@ flags.add_argument(
 )
 opts = flags.parse_args()
 projects = ["psychoscript", "rune"]
-if any((base / p).exists() for p in projects):
-    raise SystemExit(
-        "Dependency folder exists. Reuse it or start in a fresh extraction."
+archives = base.parent / ".cache/archives"
+if opts.archives is None and all(
+    (archives / f"{n}.tar.gz").is_file() for n in projects
+):
+    opts.archives = archives
+for name in projects:
+    rev = policy[name]
+    if len(rev) != 40 or not all(c in "0123456789abcdef" for c in rev):
+        raise ValueError("Invalid pinned revision")
+# One immutable pair of dependency trees per pin set, shared by successive checkouts.
+cache = Path(
+    os.environ.get("INKFLOW_BUILD_CACHE")
+    or (
+        Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+        / "inkflow-build"
     )
-with tempfile.TemporaryDirectory(dir=base) as tmp:
-    tmp = Path(tmp)
-    for name in projects:
-        rev = policy[name]
-        if len(rev) != 40 or not all(c in "0123456789abcdef" for c in rev):
-            raise ValueError("Invalid pinned revision")
-        arc = (opts.archives or tmp) / (name + ".tar.gz")
-        if not opts.archives:
-            org = "anomalyco"
-            url = f"https://codeload.github.com/{org}/{name}/tar.gz/{rev}"
-            print("Fetching", url, flush=True)
-            with urllib.request.urlopen(url, timeout=120) as r, arc.open("wb") as out:
-                shutil.copyfileobj(r, out)
-        dest = tmp / (name + "-extract")
-        dest.mkdir()
-        with tarfile.open(arc) as tar:
-            if tar.pax_headers.get("comment") != rev:
-                raise ValueError("Unexpected GitHub commit id for " + name)
-            tar.extractall(dest, filter="data")
-        (checkout,) = dest.iterdir()
-        checkout.rename(tmp / name)
-    # Keep Rust sources untouched. Use the exact PsychoScript checkout instead of a Cargo Git fetch.
-    manifest = tmp / "rune/Cargo.toml"
-    content = manifest.read_text()
-    (line,) = [
-        v for v in content.splitlines() if v.startswith("psychoscript = { git = ")
-    ]
-    if policy["psychoscript"] not in line:
-        raise ValueError("Dependency pin mismatch")
-    manifest.write_text(
-        content.replace(
-            line,
-            'psychoscript = { path = "../psychoscript/rust/crates/psychoscript", default-features = false }',
+).resolve()
+sources = cache / "sources"
+sources.mkdir(mode=0o700, parents=True, exist_ok=True)
+dest_root = sources / (policy["rune"] + "-" + policy["psychoscript"])
+lock = (sources / ".prepare.lock").open("a")
+fcntl.flock(lock, fcntl.LOCK_EX)
+for name in projects:
+    local = base / name
+    if local.is_symlink():
+        if local.readlink().parent.parent != sources:
+            raise SystemExit(f"Unmanaged link: {local}")
+    elif local.exists():
+        raise SystemExit(
+            f"Existing checkout at {local}. Move both local dependency trees aside or use INKFLOW_LOCAL_SOURCES=1."
         )
-    )
-    for name in projects:
-        (tmp / name).rename(base / name)
-print("Pinned sources ready.")
+if not dest_root.exists():
+    with tempfile.TemporaryDirectory(dir=sources) as tmp:
+        tmp = Path(tmp)
+        for name in projects:
+            rev = policy[name]
+            arc = (opts.archives or tmp) / (name + ".tar.gz")
+            if not opts.archives:
+                org = "anomalyco"
+                url = f"https://codeload.github.com/{org}/{name}/tar.gz/{rev}"
+                print("Fetching", url, flush=True)
+                with (
+                    urllib.request.urlopen(url, timeout=120) as r,
+                    arc.open("wb") as out,
+                ):
+                    shutil.copyfileobj(r, out)
+            dest = tmp / (name + "-extract")
+            dest.mkdir()
+            with tarfile.open(arc) as tar:
+                if tar.pax_headers.get("comment") != rev:
+                    raise ValueError("Unexpected GitHub commit id for " + name)
+                tar.extractall(dest, filter="data")
+            (checkout,) = dest.iterdir()
+            checkout.rename(tmp / name)
+        # Keep Rust sources untouched. Use the exact PsychoScript checkout instead of a Cargo Git fetch.
+        manifest = tmp / "rune/Cargo.toml"
+        content = manifest.read_text()
+        (line,) = [
+            v for v in content.splitlines() if v.startswith("psychoscript = { git = ")
+        ]
+        if policy["psychoscript"] not in line:
+            raise ValueError("Dependency pin mismatch")
+        manifest.write_text(
+            content.replace(
+                line,
+                'psychoscript = { path = "../psychoscript/rust/crates/psychoscript", default-features = false }',
+            )
+        )
+        staged = tmp / "ready"
+        staged.mkdir()
+        for name in projects:
+            (tmp / name).rename(staged / name)
+        staged.rename(dest_root)
+for name in projects:
+    local = base / name
+    target = dest_root / name
+    if not (
+        target / "Cargo.toml"
+        if name == "rune"
+        else target / "rust/crates/psychoscript/Cargo.toml"
+    ).is_file():
+        raise SystemExit(f"Incomplete source cache: {target}")
+    if not local.is_symlink() or local.readlink() != target:
+        with tempfile.TemporaryDirectory(dir=base) as staging:
+            link = Path(staging) / name
+            link.symlink_to(target, target_is_directory=True)
+            link.replace(local)

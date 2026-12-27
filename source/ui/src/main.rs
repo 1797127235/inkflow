@@ -47,20 +47,35 @@ fn main() {
     assert_eq!(f.metadata().unwrap().len() as usize, SLOT * 3);
     let mut pool = unsafe { memmap2::MmapMut::map_mut(&f).unwrap() };
     drop(f);
-    let cpu = args.get(2).is_some_and(|arg| arg == "--static");
-    let mut live = Live::new(cpu);
+    let mode = args.get(2).map(String::as_str).unwrap_or("");
+    let staged = matches!(mode, "--prepare-cpu" | "--prepare-gpu");
+    let auto = staged || mode == "--auto";
+    let cpu = matches!(mode, "--static" | "--auto" | "--prepare-cpu");
+    let mut live = Live::new(cpu, staged);
     let mut watch = watch::Watch::new(root);
-    live.check(root, None);
+    if !live.check(root, None) && staged {
+        // A failed hot edit cannot replace the working renderer.
+        return;
+    }
     let mut painter = Painter::new(cpu, live.panel.cfg.height);
     let warm = live.panel.present(&Page::sample(), 0.).unwrap();
-    let _ = painter.draw(
+    let painted = painter.draw(
         &mut live.panel,
         warm.width,
         &mut pool[..warm.width * warm.height * 4],
     );
     live.panel.clear();
+    let mut want_gpu = live.prefers_gpu() || !painted;
+    if staged && (!painted || (cpu && want_gpu)) {
+        return;
+    }
     if sock.send(b"READY").is_err() {
         return;
+    }
+    // The static worker answers immediately while a GPU worker warms up.
+    // An explicit manual mode never requests a switch.
+    if auto && !staged && want_gpu {
+        let _ = sock.send(b"PREFER gpu");
     }
     let mut last: Option<(Page, Map)> = None;
     let mut packet = [0u8; 16384];
@@ -73,6 +88,10 @@ fn main() {
             watch = watch::Watch::new(root);
             if live.check(root, last.as_ref().map(|x| &x.0)) {
                 painter.reset();
+                if auto {
+                    want_gpu = live.prefers_gpu();
+                    let _ = sock.send(if want_gpu { b"PREFER gpu" } else { b"PREFER cpu" });
+                }
                 let visible = last.take().is_some();
                 anim_waiting = false;
                 if visible && sock.send(b"D").is_err() {
@@ -116,6 +135,10 @@ fn main() {
         let Ok(s) = std::str::from_utf8(&packet[..size]) else {
             break;
         };
+        if s == "LIVE" {
+            live.activate(root);
+            continue;
+        }
         if s == "N" {
             live.cycle(root);
             watch.due = Some(Instant::now());
@@ -183,7 +206,12 @@ fn main() {
         let offset = n * SLOT;
         let tail = offset + height * width * 4;
         if !painter.draw(&mut live.panel, width, &mut pool[offset..tail]) {
-            // A GPU-only effect must not leave the previous page clickable.
+            // A theme can request a GPU-only effect on just one page.
+            // Promote once for this revision; never retry on every key.
+            if auto && cpu && !want_gpu {
+                want_gpu = true;
+                let _ = sock.send(b"PREFER gpu");
+            }
             let _ = sock.send(format!("E {seq}").as_bytes());
             last = None;
             continue;

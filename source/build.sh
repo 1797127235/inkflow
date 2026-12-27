@@ -1,38 +1,50 @@
 #!/usr/bin/env bash
-set -eu
+set -euo pipefail
 cd "$(dirname "$0")"
-inc=${FCITX_HEADERS:-/usr/include/Fcitx5}
+# shellcheck source=source/cache.sh
+source ./cache.sh
+mode=${1:-both}
+case "$mode" in
+  plugin|ui|both) ;;
+  *) echo 'build.sh [plugin|ui|both]' >&2; exit 2 ;;
+esac
+inkflow_lock_cache
+inkflow_prepare
 mkdir -p build
-case "${1:-both}" in
-  plugin|both)
-    cargo +1.99.1 build --manifest-path core/Cargo.toml --target-dir "$PWD/target-core" --release --locked
-    strip -o build/inkflow-dict target-core/release/inkflow-dict; chmod 755 build/inkflow-dict
-    # Same pinned MSIME code and model. glibc chooses the vectorized build only on
-    # compatible CPUs. An explicit target keeps Cargo's host build scripts portable.
+staged=$(mktemp -d "$PWD/build/staged.XXXXXXXX")
+trap 'rm -rf -- "$staged"' EXIT
+# Keep timestamps stable for the native link step, even when Cargo was already fresh.
+inkflow_stage() {
+    local from=$1 name=$2
+    if [[ $name == *.so || $name == inkflow-dict ]]; then
+        strip -o "$staged/output" "$from"
+    else
+        cp "$from" "$staged/output"
+    fi
+    if ! cmp -s "$staged/output" "build/$name"; then
+        chmod 755 "$staged/output"
+        mv "$staged/output" "build/$name"
+    fi
+}
+cargo_build=(cargo +1.99.1 build --locked -j "${INKFLOW_JOBS:-6}")
+if [[ $mode != ui ]]; then
+    "${cargo_build[@]}" -p inkflow-core --release
+    inkflow_stage "$CARGO_TARGET_DIR/release/inkflow-dict" inkflow-dict
+    inkflow_stage "$CARGO_TARGET_DIR/release/libinkflow_core.so" libinkflow_core.so
+    # glibc selects this build only on compatible CPUs. Keep host tools portable.
     caps=glibc-hwcaps/x86-64-v3
     mkdir -p "build/$caps"
-    strip -o build/libinkflow_core.so target-core/release/libinkflow_core.so
-    RUSTFLAGS="-Ctarget-cpu=x86-64-v3" cargo +1.99.1 build --manifest-path core/Cargo.toml \
-      --target x86_64-unknown-linux-gnu --target-dir "$PWD/target-core" --lib --release --locked
-    strip -o "build/$caps/libinkflow_core.so" target-core/x86_64-unknown-linux-gnu/release/libinkflow_core.so
-    core=(-L"$PWD/build" -linkflow_core '-Wl,-z,origin,--enable-new-dtags,-rpath,$ORIGIN' -s)
-    c++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -fvisibility=hidden -Wl,-z,defs \
-      -I"$inc/Core" -I"$inc/Config" -I"$inc/Utils" -I"$inc/Module" plugin/inkflow.cpp \
-      -o build/libinkflow.so "${core[@]}" \
-      -l:libFcitx5Core.so.7 -l:libFcitx5Config.so.6 -l:libFcitx5Utils.so.2
-    c++ -std=c++20 -Wall -Wextra -O2 plugin/lookup.cpp -o build/inkflow-lookup "${core[@]}"
-    ;;
-  ui) ;;
-  *) echo 'build.sh [plugin|ui|both]'; exit 2 ;;
-esac
-if [ "${1:-both}" != plugin ]; then
-  if [ ! -e rune/Cargo.toml ]; then /usr/bin/python3 prepare.py; fi
-  export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-  cargo +1.99.1 build --manifest-path ui/Cargo.toml --profile prototype --locked -j 2
-  # Do not modify the shared Cargo output or strip a concurrently copied file.
-  staged=$(mktemp -d "$PWD/build/panel.XXXXXXXX")
-  trap 'rm -rf -- "$staged"' EXIT
-  strip -o "$staged/inkflow-panel" "$CARGO_TARGET_DIR/prototype/inkflow-panel"
-  chmod 755 "$staged/inkflow-panel"
-  mv "$staged/inkflow-panel" build/inkflow-panel
+    RUSTFLAGS="-Ctarget-cpu=x86-64-v3" "${cargo_build[@]}" -p inkflow-core \
+        --target x86_64-unknown-linux-gnu --lib --release
+    inkflow_stage "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/libinkflow_core.so" "$caps/libinkflow_core.so"
+    make --no-print-directory -f plugin/Makefile
+fi
+if [[ $mode != plugin ]]; then
+    "${cargo_build[@]}" --profile prototype -p inkflow-panel -p inkflow-desktop
+    for name in inkflow-panel inkflow-config inkflow-settings inkflow-mcp; do
+        inkflow_stage "$CARGO_TARGET_DIR/prototype/$name" "$name"
+    done
+fi
+if [[ ${INKFLOW_SWEEP:-auto} != off && $CARGO_TARGET_DIR == "$cache/target" ]]; then
+    inkflow_sweep || echo "缓存维护失败，请检查 bash source/cache.sh plan" >&2
 fi

@@ -21,6 +21,9 @@ fn config(s: &str) -> Result<Config, String> {
             .ok_or_else(|| format!("E_MANIFEST_{}", k.to_uppercase()))
     };
     integer("api", 2, 2)?;
+    if m.get("requiresGpu").is_some_and(|v| !v.is_boolean()) {
+        return Err("E_GPU".into());
+    }
     if !m["name"]
         .as_str()
         .is_some_and(|s| !s.trim().is_empty() && s.len() <= 96)
@@ -238,6 +241,7 @@ pub fn verify(panel: &mut Panel) -> Result<(), String> {
 
 pub struct Live {
     cpu: bool,
+    staged: bool,
     pub panel: Panel,
     pub id: String,
     pub started: Instant,
@@ -248,10 +252,11 @@ pub struct Live {
     pub requested: String,
 }
 impl Live {
-    pub fn new(cpu: bool) -> Self {
+    pub fn new(cpu: bool, staged: bool) -> Self {
         let active = Bundle::rescue();
         Self {
             cpu,
+            staged,
             panel: active.compile_for(None, cpu).expect("built-in theme"),
             id: active.id.clone(),
             started: Instant::now(),
@@ -262,7 +267,20 @@ impl Live {
             requested: String::new(),
         }
     }
+    // Static mode intentionally zeros the runtime FPS. Read the original
+    // manifest instead, including effects which need a GPU even at rest.
+    pub fn prefers_gpu(&self) -> bool {
+        let m: Value = serde_json::from_str(&self.active.manifest).unwrap_or_default();
+        m["fps"].as_u64().unwrap_or(0) > 0 || m["requiresGpu"].as_bool() == Some(true)
+    }
+    pub fn activate(&mut self, root: &Path) {
+        self.staged = false;
+        self.report(root, None);
+    }
     fn report(&self, root: &Path, error: Option<&str>) {
+        if self.staged {
+            return;
+        }
         let state = root.join("state");
         let reason = error.map(|e| e.split_whitespace().next().unwrap_or("E_THEME"));
         let status = json!({"api":2,"active":self.id,"requested":self.requested,"generation":self.generation,
@@ -338,8 +356,11 @@ mod tests {
         let base = Bundle::rescue();
         let mut m: Value = serde_json::from_str(&base.manifest).unwrap();
         assert!(config(&m.to_string()).is_ok());
+        m["requiresGpu"] = json!(false);
+        assert!(config(&m.to_string()).is_ok());
         for (key, value) in [
             ("fps", json!(99)),
+            ("requiresGpu", json!("yes")),
             ("height", json!(385)),
             ("tracking", json!(-2)),
             ("fontFamily", json!([])),

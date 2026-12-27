@@ -1,23 +1,15 @@
 [package]
 name = "inkflow-panel"
-version = "0.12.0"
-edition = "2024"
-publish = false
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
 
 [dependencies]
-libc = "0.2"
+libc.workspace = true
 rune-staging = {path="../rune/crates/rune-staging"}
 memmap2 = "0.9.12"
-serde_json="1"
-rune = {path="../rune/crates/rune", default-features=false, features=["full-runtime","cpu-boot","uber-shaders","text-full","embedded-fonts"]}
+serde_json.workspace = true
+rune.workspace = true
 rune-psychoscript = {path="../rune/crates/rune-psychoscript"}
 rune-text = {path="../rune/crates/rune-text",default-features=false}
 rune-shape = { path="../rune/crates/rune-shape" }
-
-[profile.dev]
-debug = 0
-incremental = false
-[profile.prototype]
-inherits="dev"
-opt-level=1
-strip="symbols"

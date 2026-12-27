@@ -1,0 +1,290 @@
+{
+  "settings": {
+    "renderer": {
+      "title": "渲染方式",
+      "type": "string",
+      "default": "auto",
+      "scope": "settings",
+      "enum": [
+        "auto",
+        "native",
+        "cpu",
+        "gpu"
+      ],
+      "application": true
+    },
+    "scheme": {
+      "title": "拼音方案",
+      "type": "string",
+      "default": "quanpin",
+      "scope": "settings",
+      "enum": [
+        "quanpin",
+        "xiaohe",
+        "ziranma",
+        "microsoft",
+        "shoudao",
+        "smart_abc"
+      ]
+    },
+    "count": {
+      "title": "每页候选数",
+      "type": "integer",
+      "default": 5,
+      "scope": "settings",
+      "enum": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ]
+    },
+    "chinese": {
+      "title": "中文标点",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings"
+    },
+    "fuzzy": {
+      "title": "平翘舌",
+      "type": "boolean",
+      "default": false,
+      "scope": "settings"
+    },
+    "nasal": {
+      "title": "前后鼻音",
+      "type": "boolean",
+      "default": false,
+      "scope": "settings"
+    },
+    "nl": {
+      "title": "鼻边音",
+      "type": "boolean",
+      "default": false,
+      "scope": "settings"
+    },
+    "correct": {
+      "title": "智能纠错",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings"
+    },
+    "transpose": {
+      "title": "字母错序",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings"
+    },
+    "neighbor": {
+      "title": "相邻按键误触",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings"
+    },
+    "suffix": {
+      "title": "在光标处改词",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings"
+    },
+    "inline": {
+      "title": "简拼与快捷短语混排",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings"
+    },
+    "english_rows": {
+      "title": "首页英文候选上限",
+      "type": "integer",
+      "default": 1,
+      "scope": "settings",
+      "enum": [
+        1,
+        2,
+        3
+      ]
+    },
+    "paired": {
+      "title": "自动配对",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings",
+      "application": true
+    },
+    "corner": {
+      "title": "直角引号",
+      "type": "boolean",
+      "default": false,
+      "scope": "settings"
+    },
+    "hollow": {
+      "title": "空心方括号",
+      "type": "boolean",
+      "default": false,
+      "scope": "settings"
+    },
+    "paths": {
+      "title": "保留文件路径",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings",
+      "application": true
+    },
+    "symbols": {
+      "title": "拼音输入符号",
+      "type": "boolean",
+      "default": false,
+      "scope": "settings"
+    },
+    "mixed": {
+      "title": "中英文混输",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings"
+    },
+    "versions": {
+      "title": "英文后接数字",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings"
+    },
+    "numbers": {
+      "title": "数字后保留半角符号",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings",
+      "application": true
+    },
+    "smart": {
+      "title": "智能场景识别",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings",
+      "application": true
+    },
+    "remember": {
+      "title": "记住每个应用的输入语言",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings",
+      "application": true
+    },
+    "english": {
+      "title": "默认英文模式",
+      "type": "boolean",
+      "default": false,
+      "scope": "settings",
+      "application": true
+    },
+    "neural": {
+      "title": "本地智能组句",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings"
+    },
+    "surrounding": {
+      "title": "参考光标前的文字",
+      "type": "boolean",
+      "default": false,
+      "scope": "privacy"
+    },
+    "predict": {
+      "title": "上屏后联想",
+      "type": "boolean",
+      "default": false,
+      "scope": "settings"
+    },
+    "learning": {
+      "title": "本地词频学习",
+      "type": "boolean",
+      "default": false,
+      "scope": "privacy"
+    },
+    "learn_after": {
+      "title": "调频所需选择次数",
+      "type": "integer",
+      "default": 2,
+      "scope": "privacy",
+      "enum": [
+        1,
+        2,
+        3,
+        5,
+        10
+      ]
+    },
+    "clock_phrases": {
+      "title": "优先识别时间",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings"
+    },
+    "learn_shortcuts": {
+      "title": "学习短语位置",
+      "type": "boolean",
+      "default": false,
+      "scope": "privacy"
+    },
+    "split": {
+      "title": "按音节显示拼音",
+      "type": "boolean",
+      "default": true,
+      "scope": "settings"
+    },
+    "personal": {
+      "title": "使用个人词库",
+      "type": "boolean",
+      "default": true,
+      "scope": "privacy"
+    },
+    "context": {
+      "title": "学习词语搭配",
+      "type": "boolean",
+      "default": false,
+      "scope": "privacy"
+    }
+  },
+  "shortcuts": {
+    "switch": "切换中英文",
+    "second": "选择第二候选",
+    "third": "选择第三候选",
+    "private": "切换临时无痕模式",
+    "punct": "切换中英文标点",
+    "traditional": "切换简繁体",
+    "width": "切换全半角",
+    "prev": "上一页",
+    "next": "下一页",
+    "edit": "整句改字 · 向左",
+    "edit_right": "改字向右",
+    "first": "以词定字 · 首字",
+    "last": "以词定字 · 末字",
+    "quick": "快捷短语",
+    "calc": "计算与金额大写",
+    "date": "日期与时间",
+    "unicode": "Unicode 字符",
+    "symbol": "符号检索",
+    "chaizi": "拆字查字",
+    "emoji": "当前候选的表情",
+    "pin": "置顶候选",
+    "fix": "固定当前位置",
+    "unfix": "取消固定",
+    "remove": "移除候选 · 连按两次",
+    "theme": "切换主题",
+    "expand": "展开或收起候选",
+    "reading": "候选详情与释义",
+    "syllable_left": "上一个音节",
+    "syllable_right": "下一个音节",
+    "pending": "切换时的拼音"
+  },
+  "permissions": {
+    "themes": "主题设计",
+    "settings": "输入设置",
+    "shortcuts": "快捷键",
+    "applications": "应用偏好",
+    "privacy": "隐私与学习设置",
+    "diagnostics": "运行诊断"
+  }
+}

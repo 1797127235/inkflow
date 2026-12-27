@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,10 +13,21 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 PINS = json.loads((ROOT / "source/pins.json").read_text())["msime"]
-CACHE = ROOT / ".cache/archives"
+CACHE = (
+    Path(
+        os.environ.get("INKFLOW_BUILD_CACHE")
+        or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+        / "inkflow-build"
+    )
+    / "archives"
+)
 
 
 def archive(name, digest, url=None):
+    local = ROOT / ".cache/archives" / name
+    if local.is_file():
+        verify(local, digest)
+        return local
     cached = CACHE / name
     if not cached.is_file():
         url = (
@@ -58,7 +70,7 @@ def main():
 
 def notices(dest):
     """Use the locked native dependency graph, not a prebuilt library's credits."""
-    manifest = ROOT / "source/core/Cargo.toml"
+    manifest = ROOT / "source/Cargo.toml"
     graph = json.loads(
         subprocess.check_output(
             [
@@ -79,11 +91,15 @@ def notices(dest):
     dest.mkdir(parents=True)
     index = []
     for package in graph["packages"]:
-        if package["id"] == graph["resolve"]["root"]:
+        if package["id"] in graph["workspace_members"]:
             continue
         name, version = package["name"], package["version"]
         source = Path(package["manifest_path"]).parent
-        url = f"https://crates.io/crates/{name}/{version}"
+        url = (
+            f"https://crates.io/crates/{name}/{version}"
+            if package["source"]
+            else "see source/pins.json"
+        )
         index.append(f"{name} {version}   {package['license']}   {url}")
         folder = dest / f"{name}-{version}"
         for item in source.iterdir():
@@ -96,7 +112,7 @@ def notices(dest):
             shutil.copytree(source / "licenses", folder / "licenses")
             shutil.copy2(source / "README.md", folder)
     (dest / "SOURCE.txt").write_text(
-        "InkFlow native input core | Rust packages, licenses and corresponding source\n"
+        "InkFlow | Rust packages, licenses and corresponding source\n"
         "Unmodified upstream packages. Dictionary notices are in resources/.\n\n"
         f"Sentence model (Apache-2.0)   {PINS['model']['url']}\n\n"
         + "\n".join(sorted(index))

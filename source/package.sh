@@ -4,28 +4,31 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(/usr/bin/python3 -c 'import json; print(json.load(open("source/pins.json"))["version"])')
 name="InkFlow-$version-Ubuntu26.04-x86_64"
-mkdir -p build
-tmp=$(mktemp -d "$PWD/build/pack.XXXXXXXX")
+output=${INKFLOW_PACKAGE_DIR:-"$PWD/build"}
+mkdir -p "$output"
+tmp=$(mktemp -d "$output/pack.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 dest="$tmp/$name"
 mkdir "$dest"
-cp --parents README.md build.sh scripts/{install,start,theme,uninstall}.sh \
-    app/shortcuts.conf app/vocabulary.txt app/lexicon.py app/diagnostics.py app/dictionaries/*.tsv app/{center,designer,library,manage,night,theme,visual}.py \
+cp --parents README.md build.sh scripts/{install,start,theme,uninstall,mcp}.sh \
+    app/shortcuts.conf app/vocabulary.txt app/dictionaries/*.tsv scripts/manage.py \
     app/assets/inkflow.svg sdk/tsconfig.json docs/*.md \
     extension/{extension.js,placement.js,metadata.json} \
     sdk/{README.md,example.tsx.txt,graphics.ts,sdk.tsx,types.d.ts,celadon/index.tsx,celadon/manifest.json} \
-    tests/{check.sh,test_themes.py,input.cpp,latency.cpp} \
-    source/{README.md,prepare.py,engine.py,build.sh,package.sh,pins.json} \
-    source/core/{input.h,Cargo.toml,Cargo.lock,src/*.rs,src/bin/*.rs} \
-    source/plugin/{inkflow.cpp,health.h,lookup.cpp,shortcuts.h,applications.h} source/ui/{Cargo.toml,Cargo.lock,src/*.rs} \
+    tests/{check.sh,isolated.sh,bus.conf,input.cpp,latency.cpp} \
+    source/{Cargo.toml,Cargo.lock,cache.sh,kache.toml,README.md,prepare.py,engine.py,build.sh,package.sh,pins.json} \
+    source/desktop/{Cargo.toml,src/*.rs,src/registry.json,src/bin/*.rs,src/settings/*.rs} \
+    source/core/{input.h,Cargo.toml,src/*.rs,src/bin/*.rs} \
+    source/plugin/{Makefile,inkflow.cpp,health.h,lookup.cpp,shortcuts.h,applications.h} source/ui/{Cargo.toml,src/*.rs} \
     source/bindings/{generate.py,spec/*,generated/*,tools/Cargo.toml,tools/Cargo.lock,tools/src/*.rs} \
-    lib/{libinkflow_core.so,glibc-hwcaps/x86-64-v3/libinkflow_core.so,libinkflow.so,inkflow-lookup,inkflow-dict,inkflow-panel} "$dest"
+    lib/{libinkflow_core.so,glibc-hwcaps/x86-64-v3/libinkflow_core.so,libinkflow.so,inkflow-lookup,inkflow-dict,inkflow-panel,inkflow-settings,inkflow-mcp,inkflow-config} "$dest"
 # Keep the documented launch commands available in extracted packages.
-for cmd in start install theme uninstall; do
+for cmd in start install theme uninstall mcp; do
+    # shellcheck disable=SC2016
     printf '%s\n' '#!/bin/sh' 'exec /bin/sh "$(dirname "$0")/scripts/'"$cmd"'.sh" "$@"' > "$dest/$cmd.sh"
     chmod 755 "$dest/$cmd.sh"
 done
-cp docs/{appearance,typing,candidates,settings}.png docs/input.gif "$dest/docs/"
+cp docs/{appearance,typing,candidates,settings,ai}.png docs/input.gif "$dest/docs/"
 for theme in nocturne jade paper lilac blossom brass tide apricot bamboo terminal dusk minimal glass cyber orbit fan; do
     cp --parents "themes/$theme"/{index.tsx,manifest.json} "$dest"
 done
@@ -33,7 +36,7 @@ cp themes/glass/palette.ts "$dest/themes/glass/"
 cp -r resources "$dest/"
 mkdir -p "$dest/licenses"
 cp -r licenses/{Fcitx5-copyright,renderer,sentence-model-Apache-2.0.txt} "$dest/licenses/"
-/usr/bin/python3 -B source/engine.py --notices "$dest/licenses/input"
+/usr/bin/python3 -B source/engine.py --notices "$dest/licenses/rust"
 if [[ -n "$(find "$dest" -type l -print -quit)" ]]; then
     echo "Refusing to package symlinks" >&2
     exit 1
@@ -44,5 +47,5 @@ fi
     sha256sum --quiet --check SHA256SUMS
 )
 tar --owner=0 --group=0 --numeric-owner --sort=name -C "$tmp" -cf - "$name" | gzip -n -4 > "$tmp/$name.tar.gz"
-mv "$tmp/$name.tar.gz" build/
-sha256sum "build/$name.tar.gz"
+mv "$tmp/$name.tar.gz" "$output/"
+sha256sum "$output/$name.tar.gz"

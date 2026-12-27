@@ -1,4 +1,5 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")/.."
-exec /usr/bin/python3 -B ./app/theme.py "$@"
+umask 077
+exec ./lib/inkflow-config "$@"

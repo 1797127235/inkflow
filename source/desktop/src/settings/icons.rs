@@ -1,0 +1,83 @@
+use rune::{Color, El, Icon, icon};
+static MARK: Icon = Icon::svg("mark", include_str!("../../../../app/assets/inkflow.svg"));
+pub fn glyph(name: &str, size: f32, color: Color) -> El {
+    let img: &'static Icon = match name {
+        "connect" => &Icon {
+            name: "connect",
+            view: 24.,
+            body: r#"<path d="M9.5 13.5a4.5 4.5 0 0 0 6.36 0l4-4a4.5 4.5 0 0 0-6.36-6.36L11.4 5.3M14.5 10.5a4.5 4.5 0 0 0-6.36 0l-4 4a4.5 4.5 0 0 0 6.36 6.36l2.1-2.16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        "tune" => &Icon {
+            name: "tune",
+            view: 24.,
+            body: r#"<path d="M4 6h7m6 0h3M4 18h2m6 0h8M14 3a3 3 0 1 0 .01 6A3 3 0 0 0 14 3M9 15a3 3 0 1 0 .01 6A3 3 0 0 0 9 15" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        "keyboard" => &Icon {
+            name: "keyboard",
+            view: 24.,
+            body: r#"<path d="M4 5h16q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V7q0-2 2-2ZM6 9h.2M10 9h.2M14 9h.2M18 9h.2M6 12h.2M10 12h.2M14 12h.2M18 12h.2M8 15h8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        "book" => &Icon {
+            name: "book",
+            view: 24.,
+            body: r#"<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14M5 9h3M16 9h3" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        "look" => &Icon {
+            name: "look",
+            view: 24.,
+            body: r#"<path d="M4 3h16q1 0 1 1v16q0 1-1 1H4q-1 0-1-1V4q0-1 1-1Zm0 14 5-6 4 4 3-3 5 5M16 6a1.4 1.4 0 1 0 .1 2.8A1.4 1.4 0 0 0 16 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        "shield" => &Icon {
+            name: "shield",
+            view: 24.,
+            body: r#"<path d="M12 2 3 6v5c0 5 5 9 9 11 4-2 9-6 9-11V6ZM8.5 12l2.5 2.5 5-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        "help" => &Icon {
+            name: "help",
+            view: 24.,
+            body: r#"<path d="M12 2a10 10 0 1 0 .01 20A10 10 0 0 0 12 2M9 9a3 3 0 0 1 6 0c0 2-3 2-3 5m0 3h.01" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        "reset" => &Icon {
+            name: "reset",
+            view: 24.,
+            body: r#"<path d="M4 4v6h6M4 10a8.5 8.5 0 1 1 .6 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        "down" => &Icon {
+            name: "down",
+            view: 24.,
+            body: r#"<path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        "next" => &Icon {
+            name: "next",
+            view: 24.,
+            body: r#"<path d="M9 6l6 6-6 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        "back" => &Icon {
+            name: "back",
+            view: 24.,
+            body: r#"<path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        "close" => &Icon {
+            name: "close",
+            view: 24.,
+            body: r#"<path d="M6 6l12 12M6 18L18 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        "maximize" => &Icon {
+            name: "maximize",
+            view: 24.,
+            body: r#"<path d="M6 6h12v12H6z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        "minimize" => &Icon {
+            name: "minimize",
+            view: 24.,
+            body: r#"<path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        "tick" => &Icon {
+            name: "tick",
+            view: 24.,
+            body: r#"<path d="M5 12l4 4 10-10" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>"#,
+        },
+        _ => &MARK,
+    };
+    icon(img, size).color(color)
+}

@@ -67,6 +67,9 @@ struct State final : InputContextProperty {
     uint64_t token = 0;
     uint32_t view = 0, offset = 0, selected = 0, count = 5, caret = 0, focusEnd = 0;
     string raw, shown, pendingClosers;
+    Rect preeditOrigin;
+    double originScale = 0;
+    bool originRelative = false;
     std::vector<string> rows;
     uint32_t tool = 0;
     struct SavedPage {
@@ -139,6 +142,7 @@ struct State final : InputContextProperty {
         token = 0;
         offset = selected = view = caret = focusEnd = 0;
         custom = waiting = false;
+        preeditOrigin = Rect();
     }
 };
 struct Entry final : CandidateWord {
@@ -171,7 +175,16 @@ class Engine final : public InputMethodEngineV3 {
     std::unique_ptr<dbus::ServiceWatcher> watcher;
     std::unique_ptr<dbus::ServiceWatcherEntry> watchShell;
     std::unique_ptr<dbus::Slot> object, binding, frame;
-    string shell, renderer = "cpu";
+    string shell, renderer = "auto", backend = "native";
+    struct Prepared {
+        string backend;
+        pid_t pid = -1;
+        UnixFD socket, pool;
+        std::unique_ptr<EventSourceIO> io;
+        bool ready = false;
+    };
+    std::unique_ptr<Prepared> pending;
+    std::unique_ptr<EventSourceTime> handover;
     uint32_t counter = 0, rendering = 0, uploading = 0, current = 0, queued = 0, lastRequested = 0;
     bool workerReady = false, bound = false, bindingNow = false;
     Health health;
@@ -287,7 +300,23 @@ class Engine final : public InputMethodEngineV3 {
             writeWorker("I");
         logTest("idle caches released");
     }
+    void retire(pid_t child, bool graceful) {
+        if (child > 0 && waitpid(child, nullptr, WNOHANG) == 0) {
+            if (!graceful)
+                kill(child, SIGKILL);
+            exiting.push_back(child);
+            arm(reap.get(), 100000);
+        }
+    }
+    void discardPending() {
+        if (!pending)
+            return;
+        handover->setEnabled(false);
+        retire(pending->pid, false);
+        pending.reset();
+    }
     void dropWorker(bool idleExit = false) {
+        discardPending();
         if (bound && !shell.empty()) {
             auto release = bus->createMethodCall(shell.c_str(), path, iface, "Release");
             release.send();
@@ -307,17 +336,9 @@ class Engine final : public InputMethodEngineV3 {
         rendering = uploading = queued = current = lastRequested = 0;
         frame.reset();
         binding.reset();
-        if (pid > 0) {
-            // A socket hangup may precede child exit. Collect only this plugin's
-            // children without blocking the input loop or relying on SIGCHLD.
-            if (waitpid(pid, nullptr, WNOHANG) == 0) {
-                if (!graceful)
-                    kill(pid, SIGKILL);
-                exiting.push_back(pid);
-                arm(reap.get(), 100000);
-            }
-            pid = -1;
-        }
+        retire(pid, graceful);
+        pid = -1;
+        backend = "native";
     }
     // A mode switch happens between compositions. Hide the previous
     // surface and cancel its outstanding callbacks before changing backends.
@@ -338,16 +359,26 @@ class Engine final : public InputMethodEngineV3 {
             return;
         if (!idle->isEnabled())
             arm(idle.get(), 30000000);
+        const char *mode = renderer == "auto" ? "--auto" :
+                           renderer == "cpu" ? "--static" : nullptr;
+        if (!spawn(mode, pid, socket, pool))
+            return recover();
+        backend = renderer == "gpu" ? "gpu" : "cpu";
+        arm(startup.get(), 8000000);
+        logTest("worker spawned");
+        listenWorker();
+    }
+    bool spawn(const char *mode, pid_t &pid, UnixFD &socket, UnixFD &pool) {
         int fd = memfd_create("inkflow", MFD_CLOEXEC | MFD_ALLOW_SEALING);
         if (fd < 0)
-            return recover();
+            return false;
         pool = UnixFD::own(fd);
         if (ftruncate(fd, slotsize * 3) < 0 ||
             fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) < 0)
-            return recover();
+            return false;
         int fds[2];
         if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, fds) < 0)
-            return recover();
+            return false;
         socket = UnixFD::own(fds[0]);
         UnixFD child = UnixFD::own(fds[1]);
         UnixFD ipc(child.fd(), 10), buf(fd, 10);
@@ -358,15 +389,73 @@ class Engine final : public InputMethodEngineV3 {
         posix_spawn_file_actions_addclosefrom_np(&actions, 5);
         string exe = base + "/lib/inkflow-panel";
         char *argv[] = {exe.data(), const_cast<char *>("--fcitx-child"),
-                        renderer == "cpu" ? const_cast<char *>("--static") : nullptr, nullptr};
+                        const_cast<char *>(mode), nullptr};
         int result = posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv, environ);
         posix_spawn_file_actions_destroy(&actions);
         if (result) {
             pid = -1;
-            return recover();
+            return false;
         }
-        arm(startup.get(), 8000000);
-        logTest("worker spawned");
+        return true;
+    }
+    // A new process lets the old graphics driver and its mappings go away
+    // completely. It does not receive typed text or own Shell until READY.
+    void prefer(const string &wanted) {
+        if (renderer != "auto" || recovering || !workerReady)
+            return;
+        if (pending && wanted == pending->backend)
+            return;
+        discardPending();
+        if (wanted == backend)
+            return;
+        auto next = std::make_unique<Prepared>();
+        next->backend = wanted;
+        if (!spawn(wanted == "cpu" ? "--prepare-cpu" : "--prepare-gpu",
+                   next->pid, next->socket, next->pool))
+            return;
+        pending = std::move(next);
+        pending->io = inst->eventLoop().addIOEvent(
+            pending->socket.fd(), IOEventFlags{IOEventFlag::In, IOEventFlag::Hup, IOEventFlag::Err},
+            [this](EventSourceIO *source, int fd, IOEventFlags) {
+                char buf[32];
+                const auto n = recv(fd, buf, sizeof buf, MSG_DONTWAIT);
+                if (n < 0 && (errno == EINTR || errno == EAGAIN))
+                    return true;
+                pending->ready = n == 5 && string(buf, 5) == "READY";
+                source->setEnabled(false);
+                // Do not destroy an IO event source inside its own callback.
+                arm(handover.get(), 1);
+                return true;
+            });
+        arm(handover.get(), 8000000);
+    }
+    void swapReady() {
+        if (!pending || !pending->ready || recovering || renderer != "auto") {
+            discardPending();
+            return;
+        }
+        auto next = std::move(pending);
+        next->io.reset();
+        auto *ic = active.get();
+        if (valid(ic) && !state(ic)->rows.empty() && !state(ic)->choice.nativePanel) {
+            // After Bind, resumePanel will publish only the newest focused page.
+            state(ic)->waiting = true;
+            state(ic)->custom = false;
+            ic->inputPanel().setCustomInputPanelCallback(nullptr);
+        }
+        deadline->setEnabled(false);
+        timedView = 0;
+        dropWorker(true);
+        pid = next->pid;
+        socket = std::move(next->socket);
+        pool = std::move(next->pool);
+        backend = next->backend;
+        listenWorker();
+        receive("READY");
+        if (workerReady)
+            writeWorker("LIVE");
+    }
+    void listenWorker() {
         io = inst->eventLoop().addIOEvent(
             socket.fd(), IOEventFlags{IOEventFlag::In, IOEventFlag::Hup, IOEventFlag::Err},
             [this](EventSourceIO *, int fd, IOEventFlags) {
@@ -412,8 +501,28 @@ class Engine final : public InputMethodEngineV3 {
             retryBind();
         }
     }
-    void anchor(dbus::Message &m, InputContext *ic) {
+    // On GNOME's IBus path, a scrolling text view may report the end
+    // of the unscrolled preedit, even beyond the monitor. Use the insertion
+    // point for the current line, captured before updatePreedit(). Reset on
+    // a wrap, coordinate change, commit, focus change or cancellation.
+    Rect anchorRect(InputContext *ic) {
         auto r = ic->cursorRect();
+        auto *s = state(ic);
+        if (ic->frontendName() != "ibus" || s->raw.empty() || r.height() <= 0)
+            return r;
+        const bool relative = ic->capabilityFlags().test(CapabilityFlag::RelativeRect);
+        auto &origin = s->preeditOrigin;
+        if (origin.height() != r.height() || origin.top() != r.top() ||
+            s->originScale != ic->scaleFactor() || s->originRelative != relative ||
+            r.left() < origin.left()) {
+            origin = r;
+            s->originScale = ic->scaleFactor();
+            s->originRelative = relative;
+        }
+        return origin;
+    }
+    void anchor(dbus::Message &m, InputContext *ic) {
+        auto r = anchorRect(ic);
         m << int32_t(r.left()) << int32_t(r.top()) << int32_t(r.width()) << int32_t(r.height())
           << double(ic->scaleFactor())
           << bool(ic->capabilityFlags().test(CapabilityFlag::RelativeRect))
@@ -479,6 +588,10 @@ class Engine final : public InputMethodEngineV3 {
             workerReady = true;
             logTest("renderer ready");
             bind();
+            return;
+        }
+        if (data == "PREFER cpu" || data == "PREFER gpu") {
+            prefer(data.substr(7));
             return;
         }
         if (data == "D") {
@@ -595,6 +708,10 @@ class Engine final : public InputMethodEngineV3 {
         s->view = counter;
         auto &p = ic->inputPanel();
         p.reset();
+        if (s->raw.empty())
+            s->preeditOrigin = Rect();
+        else
+            anchorRect(ic);
         const auto &text = s->shown;
         auto flags = TextFormatFlags{TextFormatFlag::Underline, TextFormatFlag::DontCommit};
         Text t;
@@ -791,6 +908,8 @@ class Engine final : public InputMethodEngineV3 {
             FCITX_WARN() << "InkFlow candidate operation unavailable or not persisted";
         }
         const string commit(frame.commit);
+        if (s->raw.empty() || !commit.empty())
+            s->preeditOrigin = Rect();
         s->update(frame);
         if (!commit.empty()) {
             s->numeric = std::isdigit(static_cast<unsigned char>(commit.back()));
@@ -1201,6 +1320,7 @@ class Engine final : public InputMethodEngineV3 {
             if (valid(ic) && state(ic)->waiting)
                 bind();
         });
+        handover = timer([this] { swapReady(); });
         startup = timer([this] { recover(); });
         retry = timer([this] {
             dropWorker();
@@ -1240,7 +1360,7 @@ class Engine final : public InputMethodEngineV3 {
                     auto *ic = active.get();
                     reply << health.status(getpid(), pid, workerReady, bound, recovering,
                                            valid(ic) && ink_personal_active(state(ic)->core),
-                                           privateMode, renderer);
+                                           privateMode, renderer, backend);
                 } else if (m.member() == "RestartPanel") {
                     auto stamp = now(CLOCK_MONOTONIC);
                     bool ok = renderer != "native" && !recovering && !shell.empty() &&
@@ -1359,6 +1479,8 @@ class Engine final : public InputMethodEngineV3 {
             while (waitpid(child, nullptr, 0) < 0 && errno == EINTR) {
             }
         };
+        if (pending)
+            stop(pending->pid);
         stop(pid);
         for (const auto child : exiting)
             stop(child);

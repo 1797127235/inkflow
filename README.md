@@ -2,7 +2,7 @@
   <img src="app/assets/inkflow.svg" width="72" height="72" alt="">
 </p>
 <h1 align="center">InkFlow</h1>
-<p align="center"><strong>一款可用自然语言或代码定制的中文输入法</strong></p>
+<p align="center"><strong>基于 Rune 的中文拼音输入法</strong></p>
 <p align="center">
   <a href="#安装与试用">安装</a> ·
   <a href="#六套横排主题">主题</a> ·

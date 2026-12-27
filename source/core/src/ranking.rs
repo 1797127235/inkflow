@@ -5,6 +5,29 @@ use chinese_ime_lm::{Reranker, SentenceModel};
 use msime_engine::{CandidateSource as Source, SessionSnapshot as Snapshot};
 use std::{cell::OnceCell, io::Read, path::Path, rc::Rc, sync::Arc};
 
+// Two complete readings may differ only by the position of a syllable
+// boundary. Do not let a prefix, abbreviation or explicit separator compete.
+fn spells(key: &str, reading: &str) -> bool {
+    reading.bytes().filter(|&c| c != b'\'').eq(key.bytes())
+}
+
+// A degree complement can break a near tie between native homophones.
+// The host never substitutes characters or constructs a new sentence.
+fn degree_complement(word: &str) -> bool {
+    word.match_indices('得').any(|(at, _)| {
+        let left = &word[..at];
+        let right = &word[at + '得'.len_utf8()..];
+        left.ends_with([
+            '说', '讲', '跑', '走', '跳', '写', '画', '唱', '演', '打', '做', '学', '睡', '吃',
+            '玩', '笑', '读', '开', '拍', '过',
+        ]) && [
+            "很", "太", "真", "多", "不错", "非常", "特别", "挺", "这么", "那么", "比较",
+        ]
+        .iter()
+        .any(|s| right.starts_with(s))
+    })
+}
+
 pub(crate) type Model = Rc<OnceCell<Option<Arc<SentenceModel>>>>;
 pub(crate) struct Ranker {
     shared: Model,
@@ -61,6 +84,8 @@ impl Ranker {
         } else if first.source != Source::Generated || !first.sentence_association || len < 3 {
             return 0;
         }
+        let allow_other_cuts =
+            !dictionary && len >= 4 && spells(&s.editing_text, first.canonical_pinyin.as_str());
         let mut rows = Vec::new();
         let mut words = Vec::new();
         for (i, c) in s.candidates.iter().enumerate().take(16) {
@@ -68,7 +93,8 @@ impl Ranker {
                 && s.candidate_answers_key[i]
                 && c.corrected_from.is_empty()
                 && !c.fuzzy
-                && c.canonical_pinyin == first.canonical_pinyin
+                && (c.canonical_pinyin == first.canonical_pinyin
+                    || (allow_other_cuts && spells(&s.editing_text, c.canonical_pinyin.as_str())))
                 && c.word.as_str().chars().count() == len
             {
                 rows.push(i);
@@ -107,19 +133,31 @@ impl Ranker {
             .as_mut()
             .unwrap()
             .log_probabilities(&self.context, &words);
+        // MSIME returns lattice evidence in milli-nats, unlike raw word
+        // frequencies. Mix it only for equal-length generated sentences.
+        let score = |i: usize| {
+            if dictionary {
+                return scores[i];
+            }
+            let static_mean = s.candidates[rows[i]]
+                .static_evidence()
+                .map_or(0., |e| e.log_prob_milli_nats as f32 / (1000. * len as f32));
+            let grammar = if degree_complement(words[i]) {
+                0.12
+            } else {
+                0.
+            };
+            scores[i] + 0.2 * static_mean + grammar
+        };
         let mut best = 0;
-        for i in 1..scores.len() {
-            if scores[i] > scores[best] {
+        let mut high = score(0) + if dictionary { 0.25 } else { 0.0 };
+        for i in 1..rows.len() {
+            let candidate = score(i);
+            if candidate > high {
+                high = candidate;
                 best = i;
             }
         }
-        // Keep the native tie-breaker for near ties. Replacing a full
-        // dictionary hit needs stronger evidence than choosing a sentence.
-        let margin = if dictionary { 0.25 } else { 0.05 };
-        if scores[best] > scores[0] + margin {
-            rows[best]
-        } else {
-            0
-        }
+        rows[best]
     }
 }

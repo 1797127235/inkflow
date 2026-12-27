@@ -176,11 +176,25 @@ int main(int argc, char **argv) {
         r.key(INK_DOWN);
         r.commit(' ', "泥");
 
+        for (auto [keys, word] : {std::pair{"zhegeshiapi", "这个是 API"},
+                                  {"woyongpytorch", "我用 PyTorch"},
+                                  {"ninkanzheyanganpaikeyima", "您看这样安排可以吗"},
+                                  {"nvzhujueyandetaihaole","女主角演得太好了"}}) {
+            ink_clear(r.session);
+            r.type(keys);
+            r.first(word);
+            r.commit(' ', word);
+        }
+        ink_clear(r.session);
         r.type("wojiaoxiaoming");
         r.key(INK_EDIT_LEFT);
         assert(f.display == "我叫小明"sv && f.caret == 9 && f.focus_end == 12);
         r.key(INK_PICK, 4);
         assert(f.display == "我叫小铭"sv);
+        r.key(INK_HOME);
+        assert(f.display == "我叫小铭"sv && f.caret == 0 && f.focus_end > 0);
+        r.key(INK_END);
+        assert(f.display == "我叫小铭"sv && f.caret == 9 && f.focus_end == 12);
         r.commit(INK_ENTER, "我叫小铭");
         r.type("womingtianzaoshangqugongsi");
         r.first("我明天早上去公司");
@@ -267,6 +281,29 @@ int main(int argc, char **argv) {
         assert(broken.frame.diagnostic == INK_PROFILE_UNAVAILABLE);
         broken.type("ihao");
         broken.commit(' ', "你好");
+    }
+    // A context-only Space should not globally promote a homophone.
+    // An explicit replacement should follow the user's frequency threshold.
+    std::ofstream(settings) << "learning=1\nlearn_after=1\n";
+    {
+        const auto profile = fs::path(argv[2]) / "corrections";
+        Replay r(argv[1], argv[2], profile.c_str());
+        ink_preceding(r.session, "明天上午");
+        r.type("jiudian");
+        r.commit(' ', "九点");
+        ink_clear(r.session);
+        r.type("jiudian");
+        r.first("酒店");
+        r.commit(INK_REPLACE, "九点", 1);
+        ink_clear(r.session);
+        r.type("jiudian");
+        r.first("九点");
+        ink_clear(r.session);
+        r.type("shurufaa");
+        auto &f = r.frame;
+        assert(f.count >= 2 && f.words[1] == "输入法"sv);
+        assert(ink_key(r.session, INK_REPLACE, 0, f.token, 1, &f) == 5);
+        r.commit(' ', "输入法啊");
     }
     // Manual edits use the personal profile even with automatic learning off.
     std::ofstream(settings) << "personal=1\nlearning=0\n";

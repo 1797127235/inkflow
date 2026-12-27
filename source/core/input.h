@@ -29,7 +29,8 @@ enum InkKey {
     INK_FIX_1, INK_FIX_2, INK_FIX_3, INK_FIX_4, INK_FIX_5,
     INK_FIRST, INK_LAST, INK_FINISH, INK_QUICK, INK_PUNCT,
     INK_UNICODE, INK_EXPRESSION, INK_DATE, INK_SYMBOL, INK_CHAIZI,
-    INK_EXPAND, INK_SYLLABLE_LEFT, INK_SYLLABLE_RIGHT, INK_READING, INK_CARET, INK_ERASE_SYLLABLE
+    INK_EXPAND, INK_SYLLABLE_LEFT, INK_SYLLABLE_RIGHT, INK_READING, INK_CARET, INK_ERASE_SYLLABLE,
+    INK_REPLACE
 };
 // UTF-8, borrowed until the session's next key/reset/destruction. Cursor/range are byte offsets.
 typedef struct InkFrame {
@@ -55,7 +56,7 @@ void ink_private(InkSession *, uint32_t enabled);
 void ink_pair_closed(InkSession *, uint32_t opening);
 // Optional UTF-8 prefix for the next composition only, up to 64 code points.
 void ink_preceding(InkSession *, const char *);
-// ASCII or InkKey. For INK_PICK pass the visible token and zero-based page index.
+// ASCII or InkKey. For INK_PICK or INK_REPLACE pass the visible token and zero-based page index.
 // 0 = success, 5 = stale click (ignore), other = cancel composition.
 int32_t ink_key(InkSession *, uint32_t key, uint32_t shift, uint64_t token, uint32_t row,
                 InkFrame *);

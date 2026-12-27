@@ -45,6 +45,7 @@ pub const SYLLABLE_RIGHT: u32 = 291;
 pub const READING: u32 = 292;
 pub const CARET: u32 = 293;
 pub const ERASE_SYLLABLE: u32 = 294;
+pub const REPLACE: u32 = 295;
 const CAN_PIN: u32 = 1;
 const CAN_REMOVE: u32 = 2;
 const FIXED: u32 = 4;
@@ -82,6 +83,16 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
     // Exact user-selected spellings only move a real MSIME row. A user
     // dictionary word, a manual position or editing a suffix takes precedence.
     if first.source == Source::UserDatabase {
+        return 0;
+    }
+    // Once native shortcut learning is enabled, keep MSIME's learned group
+    // position even if the user chose to demote a built-in expansion.
+    if opt.learning
+        && opt.learn_shortcuts
+        && s.candidates
+            .iter()
+            .any(|r| r.source == Source::QuickPhrase && r.pinyin.as_str() == s.editing_text)
+    {
         return 0;
     }
     if opt.inline
@@ -130,6 +141,37 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
         })
     {
         return i;
+    }
+    // Promote only a complete MSIME mixed path with a configured technical
+    // term. Two-letter strings such as "ai" are too ambiguous in quanpin.
+    if opt.mixed
+        && opt.scheme == "quanpin"
+        && first.source == Source::Generated
+        && let Some(m) = &s.multilingual_conversion
+        && m.segments.iter().any(|p| p.language == Language::English)
+        && m.segments
+            .iter()
+            .filter(|p| p.language == Language::English)
+            .all(|p| {
+                p.input.len() >= 3
+                    && s.editing_text.get(p.input.clone()).is_some_and(|typed| {
+                        typed.eq_ignore_ascii_case(&p.text)
+                            && opt.vocabulary.get(&typed.to_ascii_lowercase()).is_some_and(
+                                |label| {
+                                    label.is_ascii()
+                                        && (p.input.len() >= 5
+                                            || label.bytes().filter(u8::is_ascii_uppercase).count()
+                                                >= 2)
+                                },
+                            )
+                    })
+            })
+        && let Some(index) = s
+            .candidates
+            .iter()
+            .position(|c| c.source == Source::Multilingual)
+    {
+        return index;
     }
     // Mixed input can split the end of a complete Chinese reading into
     // an incidental English acronym. Respect explicit case and custom names.
@@ -604,6 +646,32 @@ impl Active {
             KeyResult::committed(accepted)
         }
     }
+    // The language model can promote a dictionary row for this context only.
+    // Space must not turn that automatic move into a global frequency vote.
+    // Numeric, mouse and replacement choices still use the configured policy.
+    fn confirm(&mut self, index: usize) -> Result<KeyResult> {
+        if !self.opt.learning
+            || index == 0
+            || self.lead != index
+            || self.view.candidates[index].source != Source::Database
+            || self.view.candidates[0].source != Source::Database
+            || self.ranker.context.is_empty()
+        {
+            return self.pick(index, false);
+        }
+        let saved = self.engine.frequency_adjustment();
+        self.engine
+            .set_frequency_adjustment(msime_engine::FrequencyAdjustmentOptions {
+                mode: msime_engine::FrequencyAdjustmentMode::Disabled,
+                ..saved
+            })
+            .map_err(|e| e.code().value() as i32)?;
+        let result = self.pick(index, false);
+        self.engine
+            .set_frequency_adjustment(saved)
+            .map_err(|e| e.code().value() as i32)?;
+        result
+    }
     fn dispatch(
         &mut self,
         key: u32,
@@ -616,6 +684,29 @@ impl Active {
         let count = self.count();
         let selected = self.native(visible);
         match key {
+            // Stay in the native sentence editor. Moving the raw caret here
+            // would discard the current conversion and its selected spans.
+            HOME | END if converting => {
+                let here = self.view.conversion_focus.0;
+                let end = self.view.conversion.chars().count();
+                let target = if key == HOME {
+                    0
+                } else {
+                    end.saturating_sub(1)
+                };
+                let command = if target < here {
+                    Command::ConversionLeft
+                } else {
+                    Command::ConversionRight
+                };
+                for _ in 0..here.abs_diff(target) {
+                    let result = self.engine.command(command);
+                    if !result.handled || result.commit.is_some() {
+                        return Ok(result);
+                    }
+                }
+                return Ok(KeyResult::handled());
+            }
             ERASE_SYLLABLE | SYLLABLE_LEFT | SYLLABLE_RIGHT
                 if active && !converting && self.view.local_mode == LocalInputMode::None =>
             {
@@ -692,8 +783,22 @@ impl Active {
         if converting && (key == ENTER || (key == 32 && count == 0)) {
             return Ok(self.commit_edit());
         }
-        if key == PICK || (active && key == 32 && !literal && count > 0) {
+        if key == REPLACE {
+            // Validate before MSIME selects (and learns) a partial prefix.
+            if !self.view.candidate_answers_key[selected]
+                || converting
+                || self.view.prediction
+                || self.view.local_mode != LocalInputMode::None
+            {
+                return Err(STALE);
+            }
             return self.pick(selected, false);
+        }
+        if key == PICK {
+            return self.pick(selected, false);
+        }
+        if active && key == 32 && !literal && count > 0 {
+            return self.confirm(selected);
         }
         if active && ch.is_ascii_digit() && !literal {
             // An exact English lead can start an identifier (python3). Do not
@@ -1006,7 +1111,7 @@ impl Session {
         }
     }
     pub fn key(&mut self, key: u32, shift: bool, token: u64, row: u32) -> Result<(KeyResult, u32)> {
-        let pointed = matches!(key, PICK..=LAST);
+        let pointed = matches!(key, PICK..=LAST | REPLACE);
         if pointed && (token != self.page.token || row as usize >= self.page.words.len()) {
             return Err(STALE);
         }

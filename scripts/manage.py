@@ -15,7 +15,7 @@ base = data / "inkflow"
 addon = data / "fcitx5/addon/inkflow.conf"
 im = data / "fcitx5/inputmethod/inkflow.conf"
 install = sys.argv[1] == "install"
-ident = "InkFlow 0.16"
+ident = "InkFlow 0.17"
 desktop = data / "applications/io.github.inkflow.Studio.desktop"
 marker = "# " + ident + "\n"
 
@@ -144,8 +144,8 @@ def installed_version():
         if version is None:
             version = first
             require(
-                version in ("InkFlow 0.10", "InkFlow 0.11", "InkFlow 0.12", "InkFlow 0.13", "InkFlow 0.14", "InkFlow 0.15", ident),
-                "仅支持从 InkFlow 0.10、0.11、0.12、0.13、0.14、0.15 升级或重装当前版本。",
+                version in ("InkFlow 0.10", "InkFlow 0.11", "InkFlow 0.12", "InkFlow 0.13", "InkFlow 0.14", "InkFlow 0.15", "InkFlow 0.16", ident),
+                "仅支持从 InkFlow 0.10、0.11、0.12、0.13、0.14、0.15、0.16 升级或重装当前版本。",
             )
         require(
             first == (version if p in (base, ext) else "# " + version),
@@ -393,7 +393,7 @@ Keywords=InkFlow;Pinyin;水杉;拼音;输入法;
                 + f"""[Addon]
 Name=InkFlow
 Category=InputMethod
-Version=0.16.0
+Version=0.17.0
 Library={base}/lib/libinkflow
 Type=SharedLibrary
 OnDemand=True

@@ -15,7 +15,7 @@ cp --parents README.md build.sh scripts/{install,start,theme,uninstall,mcp}.sh \
     app/assets/inkflow.svg sdk/tsconfig.json docs/*.md \
     extension/{extension.js,placement.js,metadata.json} \
     sdk/{README.md,example.tsx.txt,graphics.ts,sdk.tsx,types.d.ts,celadon/index.tsx,celadon/manifest.json} \
-    tests/{compare.cpp,compare.sh,context.tsv,chat.awk,quality.sh,quality.tsv,check.sh,isolated.sh,bus.conf,input.cpp,latency.cpp} \
+    tests/{terms.tsv,tatoeba.awk,compare.cpp,compare.sh,context.tsv,chat.awk,quality.sh,quality.tsv,check.sh,isolated.sh,bus.conf,input.cpp,latency.cpp} \
     source/{Cargo.toml,Cargo.lock,cache.sh,kache.toml,README.md,prepare.py,engine.py,build.sh,package.sh,pins.json} \
     source/desktop/{Cargo.toml,src/*.rs,src/registry.json,src/bin/*.rs,src/settings/*.rs} \
     source/core/{input.h,Cargo.toml,examples/quality.rs,src/*.rs,src/bin/*.rs} \

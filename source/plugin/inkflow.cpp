@@ -965,8 +965,11 @@ class Engine final : public InputMethodEngineV3 {
             ++health.errors;
         if (!rc && frame.diagnostic)
             ++health.errors;
-        if (rc == 5)
+        if (rc == 5) {
+            if (key == INK_REPLACE)
+                inst->showCustomInputMethodInformation(ic, "请选择完整候选");
             return true;
+        }
         if (rc != 0) {
             FCITX_ERROR() << "InkFlow input error " << rc;
             cancel(ic);
@@ -1056,7 +1059,12 @@ class Engine final : public InputMethodEngineV3 {
                 publish(ic);
             return true;
         }
-        return dispatch(ic, INK_PICK, false, i);
+        if (s->recall.selecting && s->rows[i] == s->recall.word) {
+            // Choosing the text already in the document isn't a second vote.
+            cancel(ic);
+            return true;
+        }
+        return dispatch(ic, s->recall.selecting ? INK_REPLACE : INK_PICK, false, i);
     }
     void toggle(InputContext *ic) {
         auto *s = state(ic);
@@ -1083,6 +1091,7 @@ class Engine final : public InputMethodEngineV3 {
         auto *next = state(ic);
         next->english = english;
         ic->updateUserInterface(UserInterfaceComponent::StatusArea);
+        next->recall = {};
         next->pathInput = next->tilde = next->numeric = next->history = false;
         ink_clear(next->core);
         if (!privateMode && !applications.remember(next->choice, english))
@@ -1092,7 +1101,7 @@ class Engine final : public InputMethodEngineV3 {
     }
     bool manage(InputContext *ic, uint32_t action, uint32_t row) {
         auto *s = state(ic);
-        if (row >= s->rows.size() || action < INK_PIN || action > INK_LAST)
+        if (s->recall.selecting || row >= s->rows.size() || action < INK_PIN || action > INK_LAST)
             return false;
         uint32_t need = action == INK_REMOVE  ? INK_CAN_REMOVE
                         : action == INK_UNFIX ? INK_FIXED
@@ -1547,6 +1556,7 @@ class Engine final : public InputMethodEngineV3 {
             });
         for (auto type :
              {EventType::InputContextCursorRectChanged, EventType::InputContextCapabilityChanged,
+              EventType::InputContextSurroundingTextUpdated,
               EventType::InputContextFocusOut, EventType::InputContextDestroyed}) {
             watches.push_back(
                 inst->watchEvent(type, EventWatcherPhase::Default, [this, type](Event &e) {
@@ -1562,6 +1572,15 @@ class Engine final : public InputMethodEngineV3 {
                         }
                         hide();
                         active.unwatch();
+                        return;
+                    }
+                    if (type == EventType::InputContextSurroundingTextUpdated) {
+                        // Pointer and accessibility edits may move the cursor
+                        // without a key event or focus change. Invalidate a
+                        // reopened list before another click reaches the core.
+                        auto *s = state(ic);
+                        if (s->recall.selecting && !matchesCommit(ic, s))
+                            cancel(ic);
                         return;
                     }
                     if (type == EventType::InputContextCapabilityChanged) {

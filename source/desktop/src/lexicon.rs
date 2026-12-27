@@ -5,8 +5,9 @@ use std::{
     process::{Command, Stdio},
 };
 
-pub const PACKS: [(&str, &str); 3] = [
+pub const PACKS: [(&str, &str); 4] = [
     ("计算机与开发", "technology"),
+    ("办公与协作", "office"),
     ("医学与健康", "health"),
     ("游戏与电竞", "gaming"),
 ];

@@ -63,3 +63,46 @@ sql SQL
 css CSS
 json JSON
 ai AI
+deepseek DeepSeek
+pytorch PyTorch
+fastapi FastAPI
+huggingface Hugging Face
+tensorflow TensorFlow
+websocket WebSocket
+graphql GraphQL
+grpc gRPC
+dockerhub Docker Hub
+sqlite SQLite
+mongodb MongoDB
+clickhouse ClickHouse
+elasticsearch Elasticsearch
+redis Redis
+nginx Nginx
+npm npm
+pnpm pnpm
+nextjs Next.js
+vuejs Vue.js
+reactjs React
+tailwindcss Tailwind CSS
+webassembly WebAssembly
+opencv OpenCV
+jetbrains JetBrains
+androidstudio Android Studio
+intellijidea IntelliJ IDEA
+kotlin Kotlin
+swiftui SwiftUI
+claude Claude
+gemini Gemini
+codex Codex
+copilot Copilot
+llm LLM
+gpu GPU
+cpu CPU
+sdk SDK
+cli CLI
+ide IDE
+http HTTP
+https HTTPS
+yaml YAML
+xml XML
+markdown Markdown

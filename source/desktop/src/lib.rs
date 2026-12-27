@@ -14,7 +14,7 @@ pub mod health;
 pub mod lexicon;
 pub mod themes;
 
-pub const IDENT: &str = "InkFlow 0.16";
+pub const IDENT: &str = "InkFlow 0.17";
 pub const POLICIES: [&str; 8] = [
     "default",
     "zh",

@@ -46,7 +46,7 @@ def doc(e):
         label("本地编辑", "fine"),
         cls="sceneheader",
     )
-    cover = Gtk.Picture.new_for_filename(str(lib.HERE / "lake.svg"))
+    cover = Gtk.Picture.new_for_filename(str(lib.ASSETS / "lake.svg"))
     cover.set_size_request(138, 70)
     cover.set_content_fit(Gtk.ContentFit.CONTAIN)
     head = box(

@@ -33,6 +33,8 @@ cd build/InkFlow-0.4.0-Ubuntu26.04-x86_64
 bash start.sh
 ```
 
+在源码目录完成构建后，也可直接运行 `bash scripts/start.sh` 预览。安装时请使用解压后的安装包，包内保留 `bash start.sh`、`bash install.sh` 等命令。
+
 首次构建会下载 [水杉 C API 与全拼词库](https://github.com/metasequoiaime/msime/releases/tag/msime-engine-capi-v0.1.2)、[Rune](https://github.com/anomalyco/rune)、[PsychoScript](https://github.com/anomalyco/psychoscript) 和 Cargo 依赖。版本和水杉归档的 SHA-256 见 [pins.json](source/pins.json)。构建不需要 sudo，也不会自动安装输入法。
 
 ## 开发与验证
@@ -43,12 +45,13 @@ bash start.sh
 bash tests/check.sh
 CARGO_TARGET_DIR="$PWD/source/target" cargo +1.99.1 test --locked --profile prototype --manifest-path source/ui/Cargo.toml
 python3 source/bindings/generate.py --scan source/rune --check
-tsc -p tsconfig.json
+tsc -p sdk/tsconfig.json
 ```
 
 | 目录或入口 | 职责 |
 | --- | --- |
-| [studio.py](studio.py) | GTK 工作台、场景预览和主题编辑 |
+| [app](app) | GTK 工作台、场景预览和主题编辑，入口为 [studio.py](app/studio.py)，图标及插图位于 [assets](app/assets) |
+| [scripts](scripts) | 启动、试打、安装、卸载和主题管理脚本 |
 | [source/plugin](source/plugin) | Fcitx5 插件与水杉查词进程 |
 | [source/ui](source/ui) | Rust 渲染进程、主题热更新和几何命中测试 |
 | [extension](extension) | GNOME Shell 候选窗、光标定位和点击转发 |

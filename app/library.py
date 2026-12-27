@@ -4,7 +4,8 @@ import ctypes, json, os, re, shutil, tempfile, time, uuid
 from pathlib import Path
 import theme
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(__file__).resolve().parents[1]
+ASSETS = HERE / "app/assets"
 BASE = theme.root
 HOME = BASE.parent / "inkflow-studio"
 CACHE = (

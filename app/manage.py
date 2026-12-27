@@ -6,7 +6,7 @@ from gi.repository import Gio
 from contextlib import contextmanager
 
 os.umask(0o077)
-root = Path(__file__).resolve().parent
+root = library.HERE
 data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share")
 config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 profile = config / "fcitx5/profile"
@@ -248,33 +248,16 @@ def main():
         if install:
             base.mkdir(parents=True)
             atomic(base / ".managed", ident)
-            for name in ("resources", "lib", "licenses", "themes", "sdk", "docs"):
+            for name in ("resources", "lib", "licenses", "themes", "sdk", "docs", "app"):
                 shutil.copytree(root / name, base / name)
             for name in ("state", "cache"):
                 (base / name).mkdir()
             atomic(base / "active", "jade")
-            for f in [
-                "start.sh",
-                "studio.py",
-                "composer.py",
-                "scenes.py",
-                "lake.svg",
-                "gallery.py",
-                "designer.py",
-                "visual.py",
-                "preview.py",
-                "library.py",
-                "trial.py",
-                "try.sh",
-                "inkflow.svg",
-                "README.md",
-                "manage.py",
-                "uninstall.sh",
-                "tsconfig.json",
-                "theme.py",
-                "theme.sh",
-            ]:
-                shutil.copy2(root / f, base / f)
+            shutil.copy2(root / "README.md", base / "README.md")
+            (base / "scripts").mkdir()
+            for name in ("start.sh", "try.sh", "theme.sh", "uninstall.sh"):
+                shutil.copy2(root / "scripts" / name, base / "scripts" / name)
+                shutil.copy2(root / name, base / name)
             library.restore_install()
             escaped = (
                 str(base)
@@ -291,7 +274,7 @@ Name=InkFlow
 GenericName=主题工作台
 Comment=试打拼音、修改候选窗和设计 TSX 主题
 Exec=/bin/bash "{escaped}/start.sh"
-Icon={base}/inkflow.svg
+Icon={base}/app/assets/inkflow.svg
 Terminal=false
 StartupNotify=true
 Categories=Utility;

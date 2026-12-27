@@ -98,7 +98,7 @@ class Studio:
         self.worker = Preview(self.deliver)
         self.header = Gtk.HeaderBar()
         self.header.set_title_widget(label(""))
-        logo = Gtk.Image.new_from_file(str(lib.HERE / "inkflow.svg"))
+        logo = Gtk.Image.new_from_file(str(lib.ASSETS / "inkflow.svg"))
         logo.set_pixel_size(34)
         self.mode = label("", "badge")
         self.mode.set_valign(Gtk.Align.CENTER)
@@ -871,7 +871,7 @@ class Studio:
 
             def trial():
                 p = subprocess.run(
-                    ["bash", str(lib.BASE / "try.sh")], capture_output=True, text=True
+                    ["bash", str(lib.BASE / "scripts/try.sh")], capture_output=True, text=True
                 )
                 if p.returncode:
                     raise ValueError(p.stderr[-250:])
@@ -887,7 +887,7 @@ class Studio:
 
             def job():
                 p = subprocess.run(
-                    ["bash", str(lib.HERE / "install.sh")],
+                    ["bash", str(lib.HERE / "scripts/install.sh")],
                     text=True,
                     capture_output=True,
                     timeout=90,

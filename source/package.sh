@@ -9,9 +9,9 @@ tmp=$(mktemp -d "$PWD/build/pack.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 dest="$tmp/$name"
 mkdir "$dest"
-cp --parents README.md build.sh {install,start,theme,try,uninstall}.sh \
-    {composer,designer,gallery,library,manage,preview,scenes,studio,theme,trial,visual}.py \
-    inkflow.svg lake.svg tsconfig.json docs/*.md \
+cp --parents README.md build.sh scripts/{install,start,theme,try,uninstall}.sh \
+    app/{composer,designer,gallery,library,manage,preview,scenes,studio,theme,trial,visual}.py \
+    app/assets/{inkflow,lake}.svg sdk/tsconfig.json docs/*.md \
     extension/{extension.js,placement.js,metadata.json} \
     sdk/{README.md,example.tsx.txt,graphics.ts,sdk.tsx,types.d.ts,celadon/index.tsx,celadon/manifest.json} \
     tests/{check.sh,test_themes.py} \
@@ -19,6 +19,11 @@ cp --parents README.md build.sh {install,start,theme,try,uninstall}.sh \
     source/plugin/{engine.h,inkflow.cpp,lookup.cpp} source/ui/{Cargo.toml,Cargo.lock,src/*.rs} \
     source/bindings/{generate.py,spec/*,generated/*,tools/Cargo.toml,tools/Cargo.lock,tools/src/*.rs} \
     lib/{libinkflow.so,libmsime_engine.so.1,inkflow-lookup,inkflow-panel} "$dest"
+# Keep the documented launch commands available in extracted packages.
+for cmd in start install theme try uninstall; do
+    printf '%s\n' '#!/bin/sh' 'exec /bin/sh "$(dirname "$0")/scripts/'"$cmd"'.sh" "$@"' > "$dest/$cmd.sh"
+    chmod 755 "$dest/$cmd.sh"
+done
 cp docs/{preview,typing}.png "$dest/docs/"
 for theme in jade paper lilac blossom brass tide apricot bamboo terminal dusk minimal glass cyber orbit fan; do
     cp --parents "themes/$theme"/{index.tsx,manifest.json} "$dest"

@@ -34,7 +34,7 @@
 - IBus 输入时，在更新预编辑前记录当前行的插入位置。横向滚动时不跟随越界的拼音末尾。换行、缩放、切换输入框或结束组词时重新定位。
 - 自动模式先启动 Rune CPU。主题有动画、声明需要 GPU 或 CPU 绘制失败时，渲染进程请求切换。新进程在独立缓冲区完成预热后接管当前页，旧进程退出。手动模式固定后端。
 - ui/src/main.rs 是独立的 Rune 渲染进程。Fcitx5 经 SOCK_SEQPACKET 发送当前页，「Rune 静态」模式用 Rune 的 CpuPainter、Scene 和文字图集直接绘制，转换预乘 BGRA 为 RGBA。「Rune 动画」模式保留 GPU 离屏绘制和回读。两者都使用三个 memfd 槽位。D-Bus 传递文件描述符、帧号、锚点和点击区域。Shell 异步读出本帧并上传纹理。「系统候选」模式不启动渲染进程。
-- ui/src/theme.rs 处理磁盘主题、试排、热替换与回退。ui/src/join.rs 负责文字与候选布局，将 Rune 轮廓按奇偶规则转换为水平命中条。ui/src/generated.rs 是本版已生成的绑定快照。../sdk 下有 TypeScript 声明、运行时工具及使用指南，../themes 下有十一套日常主题和五套实验示例。构建时嵌入 SDK 与兜底的素笺，正常使用时从安装目录读取主题。
+- [ui/src/theme.rs](ui/src/theme.rs) 处理磁盘主题、试排、热替换与回退。ui/src/join.rs 负责文字与候选布局，将 Rune 轮廓按奇偶规则转换为水平命中条。ui/src/generated.rs 是本版已生成的绑定快照。[SDK](../sdk/README.md) 包含 TypeScript 声明与运行时工具。[themes](../themes/) 下的 11 套横排主题和 5 套实验主题会随程序安装。[docs/themes](../docs/themes/) 中的 6 个 JSON 是供用户手动导入的示例，打包时随文档复制，不注册为内置主题。构建时嵌入 SDK 与兜底的素笺，正常使用时从安装目录读取主题。
 - ../extension/ 是正式 GNOME Shell 扩展，只负责展示、定位和转发选词意图。Fcitx5 核对当前输入上下文、视图和引擎修订号后调用 commitString。
 - [水杉原生引擎](https://crates.io/crates/msime-engine/0.2.0) 编入 `libinkflow_core.so`，由插件和命令行查词程序共用。安装包内的 `licenses/rust/SOURCE.txt` 列出锁定的依赖和源码链接。全拼 2.0.41 数据包见 ../resources/README.md 和 ../resources/licenses/。来源为 [水杉发布页](https://github.com/metasequoiaime/msime/releases/tag/msime-engine-capi-v0.1.2)。
 - [水杉整句排序模型 model-v1](https://github.com/metasequoiaime/chinese-ime-lm/releases/tag/model-v1) 使用原版 sentence-model.safetensors，SHA-256 见 pins.json，声明见 ../licenses/sentence-model-Apache-2.0.txt。
@@ -153,7 +153,7 @@ Rune 设置中心和 MCP 共用 `Store`。默认配置在 `${XDG_DATA_HOME:-$HOM
 
 ### 按场景配置
 
-授权「场景与应用绑定」「独立词库与词条」「快捷短语与模板」后，向 `config_apply` 提交下面的预览请求。确认后把 `preview` 改成 `false`。同一请求里的三个分组一起校验，可以一起撤销。
+授权「场景与应用绑定」「独立词库与词条」「快捷短语与模板」后，向 `config_apply` 提交下面的预览请求。确认后把 `preview` 改成 `false`。省略 `preview` 会直接尝试写入。同一请求里的三个分组一起校验，可以一起撤销。示例中 `weekly` 是全局短语，只有「开发」词库和场景内的输入偏好限制在 `code`。
 
 ```json
 {
@@ -174,7 +174,20 @@ Rune 设置中心和 MCP 共用 `Store`。默认配置在 `${XDG_DATA_HOME:-$HOM
 
 每个场景或词库按名称整体替换，短语按编码替换。未提及的项目不变，传 `null` 删除指定项目。先从 `config_describe` 读取已有定义和 `schema`。内置 `source` 会展开成 `entries`。移除仍被引用的词库时需在同一请求中解除引用。场景的 `packs` 省略时继承全局，空数组表示不用独立词库。手动模式在一个场景上设 `manual: true`，切换时要取消上一个场景的手动标记。
 
-Fcitx5 按输入上下文选择场景，通过 `ink_scene` 传递场景名。Rune 逐帧接收主题 ID，按需切换监听目录，不写全局 `active`。Rust 核心在配置文件代次变化时重新解析，只给当前水杉会话装载所需的 QuickPhrase 表。模板按首次展示时水杉 `Clock` 返回的本地时间展开，选词时使用同一时间。授权仅覆盖显式配置，不包括个人词典和学习日志。
+### 场景如何生效
+
+| 位置 | 处理规则 |
+| --- | --- |
+| [配置发布](desktop/src/collections.rs) | `applications.conf` 提供应用绑定、场景语言、主题和配对开关。`input.conf` 提供短语、场景和词库数据。 |
+| [Fcitx5](plugin/applications.h) | 手动场景优先于应用绑定。场景明确指定语言时覆盖应用语言规则，`default` 沿用应用规则。应用的系统候选偏好独立保留。开启智能场景识别时，数值、网址等专用字段优先使用英文。 |
+| [输入核心](core/src/config.rs) | 插件通过 `ink_scene` 传入场景名。核心按配置文件变化重新解析，在每次组词开始时选用对应设置。`packs` 决定全拼时加载哪些独立 QuickPhrase 词条，`inline` 控制快捷短语混排。 |
+| [Rune](ui/src/main.rs) | 每个候选页携带场景指定的主题 ID。ID 为空时读取全局选择。切换场景不会重写全局 `active`。MCP 的 `theme_list.active` 和默认 `theme_read` 读取全局选择，运行时渲染状态见 [SDK 排查说明](../sdk/README.md#故障处理和边界)。 |
+
+`phrases` 与设置中心「快捷短语」共用 `vocabulary.txt`。模板在[首次展开](core/src/session.rs)时读取水杉 `Clock`，同一次组词内复用该值。[英文写法](core/src/config.rs)只允许自定义大小写和空格。若某个编码改成了其他内容，混输时优先沿用随包提供的英文名称，例如 `Node.js`，普通短语则交给 QuickPhrase 匹配。删除该编码后不再套用对应的写法偏好。
+
+[短语保存](desktop/src/lexicon.rs)以打开编辑框时的快照为基准，按编码计算变更，再持锁与当前值比较。若有同一编码发生不同修改，整次保存返回冲突，界面保留草稿。未改动的编码不写回。MCP 的 `config_apply` 仍按请求里指定的编码写入，预览不会锁定后续版本。[回归验证](../docs/VERIFICATION.md#短语与场景复查)
+
+场景的 `theme` 保存 ID。通过界面或 `theme_apply` 导入主题会创建 `studio-` 开头的新 ID。配置备份不内嵌主题代码，迁移时应先确认目标机器上的 ID，再导入场景。[备份与迁移](../docs/GUIDE.md#备份与迁移)
 
 ### 修改单项设置
 

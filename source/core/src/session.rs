@@ -153,8 +153,7 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
         && !(first.source == Source::Database
             && s.candidate_answers_key[0]
             && first.corrected_from.is_empty())
-        && let Some(target) = opt.vocabulary.get(&s.editing_text)
-        && target.is_ascii()
+        && let Some(target) = opt.english_spelling(&s.editing_text)
         && let Some(i) = s.candidates.iter().position(|c| {
             (c.source == Source::QuickPhrase && c.word.as_str() == target)
                 || (c.source == Source::EnglishDictionary
@@ -177,14 +176,12 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
                 p.input.len() >= 3
                     && s.editing_text.get(p.input.clone()).is_some_and(|typed| {
                         typed.eq_ignore_ascii_case(&p.text)
-                            && opt.vocabulary.get(&typed.to_ascii_lowercase()).is_some_and(
-                                |label| {
-                                    label.is_ascii()
-                                        && (p.input.len() >= 5
-                                            || label.bytes().filter(u8::is_ascii_uppercase).count()
-                                                >= 2)
-                                },
-                            )
+                            && opt
+                                .english_spelling(&typed.to_ascii_lowercase())
+                                .is_some_and(|label| {
+                                    p.input.len() >= 5
+                                        || label.bytes().filter(u8::is_ascii_uppercase).count() >= 2
+                                })
                     })
             })
         && let Some(index) = s
@@ -207,7 +204,7 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
                 p.input.len() <= 4
                     && s.editing_text
                         .get(p.input.clone())
-                        .is_some_and(|input| !opt.vocabulary.contains_key(input))
+                        .is_some_and(|input| opt.english_spelling(input).is_none())
             })
         && let Some(row) = s.candidates.get(1)
         && matches!(row.source, Source::Database | Source::UserDatabase)
@@ -291,7 +288,9 @@ fn final_neighbor(s: &Snapshot, opt: &Options) -> Option<usize> {
     let tail = mix.segments.last()?;
     if tail.language != Language::English
         || tail.input.len() > 3
-        || opt.vocabulary.contains_key(&tail.text.to_ascii_lowercase())
+        || opt
+            .english_spelling(&tail.text.to_ascii_lowercase())
+            .is_some()
     {
         return None;
     }
@@ -512,15 +511,11 @@ impl Active {
         self.edited.as_deref().unwrap_or(&self.view.conversion)
     }
     fn spelling<'a>(&'a self, word: &'a str) -> &'a str {
-        if self.opt.mixed && word.is_ascii() {
-            if let Some(v) = self
-                .opt
-                .vocabulary
-                .get(&word.to_ascii_lowercase())
-                .filter(|s| s.is_ascii() && !s.contains("{{"))
-            {
-                return v;
-            }
+        if self.opt.mixed
+            && word.is_ascii()
+            && let Some(label) = self.opt.english_spelling(&word.to_ascii_lowercase())
+        {
+            return label;
         }
         word
     }
@@ -535,7 +530,8 @@ impl Active {
     fn expansion(&self, index: usize) -> Option<String> {
         let row = &self.view.candidates[index];
         let word = row.word.as_str();
-        if row.source != Source::QuickPhrase
+        if !self.opt.inline
+            || row.source != Source::QuickPhrase
             || !word.contains("{{")
             || self
                 .opt

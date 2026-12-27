@@ -8,6 +8,15 @@ pub const FLAGS: [&str; 6] = [
     "chinese", "correct", "paired", "mixed", "inline", "learning",
 ];
 
+// Input has already been normalized by lexicon::vocabulary.
+pub fn phrase_map(text: &str) -> V {
+    let mut entries = json!({});
+    for (key, value) in text.lines().filter_map(|line| line.split_once(' ')) {
+        entries[key] = json!(value);
+    }
+    entries
+}
+
 pub fn words(v: &V) -> String {
     v.as_object()
         .unwrap()
@@ -161,11 +170,7 @@ impl Store {
                 p[g] = val;
             }
         }
-        for line in self.vocabulary().lines() {
-            if let Some((k, v)) = line.split_once(' ') {
-                p["phrases"][k] = json!(v);
-            }
-        }
+        p["phrases"] = phrase_map(&self.vocabulary());
     }
     pub(super) fn normalize_pack(&self, v: &V) -> Result<V> {
         if let Some(src) = v.get("source") {

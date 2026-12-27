@@ -129,6 +129,27 @@ int main(int argc, char **argv) {
         assert(f.count==9);
         auto ninth=std::string(f.words[8]);
         r.commit('9',ninth);
+        // A phrase sharing an English key must never rewrite an English segment.
+        std::ofstream(settings)
+            << "mixed=1\ninline=1\nvocabulary=github person@example.com|hello CUSTOM-HELLO"
+               "|weekly {{year}} Report|python Py Thon|vscode VS Code\n"
+               "scenes={\"off\":{\"settings\":{\"inline\":false},\"packs\":[]}}\n";
+        ink_scene(r.session, "off");
+        for (auto [code, text] : {std::pair{"github", "GitHub"}, {"woyonggithub", "我用 GitHub"},
+                                  {"hello", "hello"}, {"weekly", "weekly"}, {"python", "Py Thon"}}) {
+            r.type(code);
+            r.first(text);
+            r.commit(' ', text);
+        }
+        ink_scene(r.session, "");
+        r.type("woyonggithub");
+        r.first("我用 GitHub");
+        r.commit(INK_PICK, "我用 GitHub");
+        r.type("github");
+        r.first("person@example.com");
+        r.commit(' ', "person@example.com");
+        r.type("vscode");
+        r.commit(' ', "VS Code");
         std::ofstream(settings)<<"vocabulary=srf 私人简拼|rust RUST\n";
         r.type("srf");r.first("私人简拼");ink_clear(r.session);
         ink_private(r.session,1);

@@ -131,21 +131,28 @@ impl Store {
             .and_then(|s| vocabulary(&s).ok())
             .unwrap_or_else(|| include_str!("../../../app/vocabulary.txt").to_owned())
     }
-    pub fn save_vocab(&self, text: &str) -> Result<()> {
-        let v = vocabulary(text)?;
+    pub fn save_vocab(&self, before: &V, text: &str) -> Result<()> {
+        self.save_phrases(before, &collections::phrase_map(&vocabulary(text)?))
+    }
+
+    // Both maps cover the same edit scope (the whole table or one row).
+    // Compare the draft to the opening snapshot, never to a refreshed UI.
+    pub fn save_phrases(&self, before: &V, edited: &V) -> Result<()> {
+        ensure!(before.is_object() && edited.is_object(), "短语格式无效");
+        let delta = group_diff(before, edited);
+        if empty(&delta) {
+            return Ok(());
+        }
         let _guard = self.lock()?;
         let current = self.prefs();
-        let mut next = current.clone();
-        next["phrases"] = json!({});
-        for line in v.lines() {
-            if let Some((key, val)) = line.split_once(' ') {
-                next["phrases"][key] = json!(val);
-            }
+        for (key, desired) in delta.as_object().unwrap() {
+            let actual = &current["phrases"][key];
+            ensure!(
+                *actual == before[key] || actual == desired,
+                "短语 {key} 已在别处修改，请保留草稿并重新打开"
+            );
         }
-        let changes = diff(&current, &next);
-        if !empty(&changes) {
-            self.patch(&changes, false, false, false)?;
-        }
+        self.patch(&json!({"phrases":delta}), false, false, false)?;
         Ok(())
     }
     pub fn dictionary(&self, request: V) -> Result<V> {

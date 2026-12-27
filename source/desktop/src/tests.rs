@@ -172,3 +172,88 @@ fn scene_pack_phrase_transaction() -> Result<()> {
     assert_eq!(old, db.profile());
     Ok(())
 }
+
+#[test]
+fn phrase_draft_merges_only_local_changes() -> Result<()> {
+    let (_tmp, db) = fixture();
+    for k in ["enabled", "phrases"] {
+        db.grant(k, true)?;
+    }
+    put(
+        &db.home.join("vocabulary.txt"),
+        "ab 原词\ncd 保留\nold 删除\n",
+    )?;
+    let before = db.prefs()["phrases"].clone();
+    db.change(json!({"phrases":{"cd":"远端","added":"新词"}}), true, false)?;
+    db.save_vocab(&before, "ab 本地\ncd 保留\nef 新增\n")?;
+    assert_eq!(
+        db.prefs()["phrases"],
+        json!({"ab":"本地","cd":"远端","ef":"新增","added":"新词"})
+    );
+    db.undo(true)?;
+    assert_eq!(
+        db.prefs()["phrases"],
+        json!({"ab":"本地","cd":"保留","ef":"新增"})
+    );
+    Ok(())
+}
+
+#[test]
+fn conflicting_phrase_edits_leave_the_whole_draft_unpublished() -> Result<()> {
+    let (_tmp, db) = fixture();
+    put(&db.home.join("vocabulary.txt"), "ab 原词\n")?;
+    let before = db.prefs()["phrases"].clone();
+    db.change(
+        json!({"phrases":{"ab":"新值","other":"另一条"}}),
+        false,
+        false,
+    )?;
+    let saved = db.prefs();
+    assert!(db.save_vocab(&before, "ab 冲突\nextra 不应写入\n").is_err());
+    assert!(db.save_phrases(&before, &json!({})).is_err());
+    assert!(
+        db.save_phrases(&before, &json!({"renamed":"原词"}))
+            .is_err()
+    );
+    assert!(
+        db.save_phrases(&json!({}), &json!({"other":"冲突"}))
+            .is_err()
+    );
+    assert_eq!(saved, db.prefs());
+    db.save_vocab(&before, "ab 新值\n")?;
+    assert_eq!(saved, db.prefs());
+    db.save_phrases(&json!({"ab":"新值"}), &json!({"renamed":"新值"}))?;
+    assert_eq!(
+        db.prefs()["phrases"],
+        json!({"renamed":"新值","other":"另一条"})
+    );
+    Ok(())
+}
+
+#[test]
+fn manual_scene_is_exclusive_and_can_return_to_automatic() -> Result<()> {
+    let (_tmp, db) = fixture();
+    db.grant("enabled", true)?;
+    db.grant("scenes", true)?;
+    let file = db.home.join("applications.conf");
+    let bindings = || read(&file, 4096);
+    let first = json!({"manual":true,"apps":["code"]});
+    db.change(json!({"scenes":{"a":first}}), true, false)?;
+    let active = bindings()?;
+    assert!(active.contains("manual=a\n"));
+    let conflict = json!({"scenes":{"b":{"manual":true}}});
+    for preview in [true, false] {
+        assert!(db.change(conflict.clone(), true, preview).is_err());
+        assert_eq!(bindings()?, active);
+        assert_eq!(db.prefs()["scenes"], json!({"a":first}));
+    }
+    let switch = json!({"scenes":{"a":{"apps":["code"]},"b":{"manual":true}}});
+    db.change(switch, true, false)?;
+    assert!(bindings()?.contains("manual=b\n"));
+    assert!(!bindings()?.contains("manual=a\n"));
+    db.change(json!({"scenes":{"b":{"manual":false}}}), false, false)?;
+    let auto = bindings()?;
+    assert!(!auto.contains("manual="));
+    assert!(auto.contains("scene.code=a\n"));
+    Ok(())
+}

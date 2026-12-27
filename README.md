@@ -5,6 +5,7 @@
 <p align="center"><strong>一款可用自然语言或代码定制的中文输入法</strong></p>
 <p align="center">
   <a href="#安装与试用">安装</a> ·
+  <a href="#六套横排主题">主题</a> ·
   <a href="#连接-ai">连接 AI</a> ·
   <a href="sdk/README.md">Rune UI SDK</a> ·
   <a href="docs/GUIDE.md">使用指南</a>
@@ -29,11 +30,23 @@
 
 **试用「月岭」**　保存 [moonrise.json](docs/moonrise.json) 原文件，在「外观 → 自定义主题 → 管理 → 导入主题」中打开。主题脚本能读取正在输入的拼音，请只导入可信代码。
 
+## 六套横排主题
+
+在同一个 GTK 4 编辑器里输入「今晚去山顶看」和 `liuxingyu`，比较五个候选的字距、高亮和插画位置。
+
+<p align="center">
+  <img src="docs/themes/dark.png" width="850" alt="深色编辑器中，黑曜、流光、水墨、极光、留白和像素六套主题都高亮第一项「流星雨」">
+</p>
+
+[浅色背景对照](docs/themes/light.png) · [黑曜](docs/themes/obsidian.json) · [流光](docs/themes/liquid.json) · [水墨](docs/themes/sumi.json) · [极光](docs/themes/aurora.json) · [留白](docs/themes/mono.json) · [像素](docs/themes/retro.json)
+
+这六套是可选的静态主题。点名称保存 JSON 原文件，按「月岭」的方式导入即可。[切换主题和按应用指定主题](docs/GUIDE.md#切换主题)
+
 ## 让 AI 按应用调整输入习惯
 
 > 只在 VS Code 里用系统候选窗，记住我上次用的是中文还是英文。其他应用继续用「月岭」。先给我看改动，等我确认。
 
-这条指令只需改动 VS Code 的一条规则。切回聊天窗口，光标旁依然是「月岭」。你可以让 AI 在写入前列出改动，也可以在「AI 连接」里撤销上一次 AI 改动。
+假设全局主题已选「月岭」，且没有场景覆盖这些应用的语言和主题，只需改动 VS Code 的一条规则。切回聊天窗口，光标旁依然是「月岭」。你可以让 AI 在写入前列出改动，也可以在「AI 连接」里撤销上一次 AI 改动。
 
 <details>
 <summary>查看这次请求的实际配置差异</summary>
@@ -49,11 +62,11 @@
 }
 ```
 
-`remember-native` 表示记住该应用的输入语言，并交给 Fcitx5 显示候选窗。实际标识以「应用偏好」中显示的为准。设置中心与 MCP 共用[同一套配置](source/README.md#配置与-mcp)。
+`remember-native` 表示记住该应用的输入语言，并交给 Fcitx5 显示候选窗。实际标识可在「场景配置 → 管理应用」里核对。设置中心与 MCP 共用[同一套配置](source/README.md#配置与-mcp)。
 
 </details>
 
-还可以将多个应用绑定到[同一个场景](docs/GUIDE.md#场景配置)，一起切换候选主题、专业词库和输入偏好。
+如果几个应用要共享一套习惯，可以把它们绑定到[同一个场景](docs/GUIDE.md#场景配置)。例如只在编辑器和终端启用开发词库，回到聊天窗口就恢复全局词库。写周报时还可以用 [`weekly` 模板](docs/GUIDE.md#独立词库与快捷短语)插入当天日期和换行。
 
 ## 连接 AI
 

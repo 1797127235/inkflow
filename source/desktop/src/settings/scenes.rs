@@ -255,7 +255,12 @@ impl State {
         body
     }
     fn phrase(&mut self, key: &str) {
-        self.pending = json!(key);
+        let before = if key.is_empty() {
+            json!({})
+        } else {
+            json!({(key):self.p["phrases"][key]})
+        };
+        self.pending = json!({"key":key,"before":before});
         self.a = TextEdit::new(key);
         self.b = TextEdit::new(
             &self.p["phrases"][key]
@@ -267,19 +272,21 @@ impl State {
     }
     pub(super) fn save_phrase(&mut self) -> Result<()> {
         let key = self.a.text.trim();
-        let old = self.pending.as_str().unwrap();
+        let old = self.pending["key"].as_str().unwrap();
         ensure!(
             old == key || self.p["phrases"].get(key).is_none(),
             "编码已存在"
         );
-        let mut entries =
-            json!({(key):self.b.text.trim().replace("\r\n","\n").replace('\n',"{{nl}}")});
-        if !old.is_empty() && old != key {
-            entries[old] = V::Null;
-        }
-        if self.patch(json!({"phrases":entries})) {
-            self.close();
-        }
+        let value = self
+            .b
+            .text
+            .trim()
+            .replace("\r\n", "\n")
+            .replace('\n', "{{nl}}");
+        self.db
+            .save_phrases(&self.pending["before"], &json!({(key):value}))?;
+        self.close();
+        self.refresh();
         Ok(())
     }
     pub(super) fn phrases(&self, mut body: El) -> El {
@@ -305,7 +312,9 @@ impl State {
                         .grow(1.),
                     )
                     .child(btn("批量编辑", |s, _| {
-                        s.a = TextEdit::new(&s.db.vocabulary());
+                        let text = s.db.vocabulary();
+                        s.pending = collections::phrase_map(&text);
+                        s.a = TextEdit::new(&text);
                         s.dialog = Some(Vocab)
                     }))
                     .child(primary("添加短语", |s, _| s.phrase(""))),
@@ -330,7 +339,10 @@ impl State {
 fn remove(group: &'static str, key: &str) -> El {
     let name = key.to_owned();
     btn("删除", move |s, _| {
-        s.pending = json!(name);
+        s.pending = json!({"key":name});
+        if group == "phrases" {
+            s.pending["before"] = json!({(&name):s.p["phrases"][&name]});
+        }
         s.dialog = Some(DeleteEntry(group))
     })
 }

@@ -9,6 +9,7 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     rc::Rc,
+    sync::LazyLock,
 };
 
 fn vocabulary(lines: &str) -> BTreeMap<String, String> {
@@ -26,6 +27,13 @@ fn vocabulary(lines: &str) -> BTreeMap<String, String> {
         .take(500)
         .collect()
 }
+
+const BUILTIN_VOCABULARY: &str = include_str!("../../../app/vocabulary.txt");
+static BUILTIN_SPELLINGS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+    let mut words = vocabulary(BUILTIN_VOCABULARY);
+    words.retain(|_, value| value.is_ascii());
+    words
+});
 
 const SCHEMES: SchemeSet = SchemeSet::EMPTY
     .with(SchemeType::Quanpin)
@@ -83,7 +91,7 @@ impl Default for Options {
             suffix: true,
             inline: true,
             english_rows: 1,
-            vocabulary: Rc::new(vocabulary(include_str!("../../../app/vocabulary.txt"))),
+            vocabulary: Rc::new(vocabulary(BUILTIN_VOCABULARY)),
             corner: false,
             hollow: false,
             paired: true,
@@ -106,6 +114,23 @@ impl Default for Options {
     }
 }
 impl Options {
+    // Only casing and word boundaries are spelling edits. A different expansion
+    // belongs to exact QuickPhrase matching, never to an English segment.
+    pub fn english_spelling(&self, key: &str) -> Option<&str> {
+        let value = self.vocabulary.get(key)?;
+        if value
+            .bytes()
+            .filter(|b| *b != b' ')
+            .map(|b| b.to_ascii_lowercase())
+            .eq(key.bytes())
+        {
+            return Some(value);
+        }
+        // Retain bundled names (including Node.js and C++) when a phrase
+        // reuses their key. Removing the key still disables its preference.
+        BUILTIN_SPELLINGS.get(key).map(String::as_str)
+    }
+
     pub fn parse(input: &str, preview: bool) -> Self {
         let mut o = Self::default();
         for line in input.lines() {

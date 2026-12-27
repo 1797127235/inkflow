@@ -12,7 +12,8 @@ dest="$tmp/$name"
 mkdir "$dest"
 cp --parents README.md build.sh scripts/{install,start,theme,uninstall,mcp}.sh \
     app/shortcuts.conf app/vocabulary.txt app/dictionaries/*.tsv scripts/manage.py \
-    app/assets/inkflow.svg sdk/tsconfig.json docs/*.md \
+    app/assets/inkflow.svg sdk/tsconfig.json docs/*.md docs/themes/{dark,light}.png \
+    docs/themes/{obsidian,liquid,sumi,aurora,mono,retro}.json \
     extension/{extension.js,placement.js,metadata.json} \
     sdk/{README.md,example.tsx.txt,graphics.ts,sdk.tsx,types.d.ts,celadon/index.tsx,celadon/manifest.json} \
     tests/{terms.tsv,tatoeba.awk,compare.cpp,compare.sh,context.tsv,chat.awk,quality.sh,quality.tsv,check.sh,isolated.sh,bus.conf,input.cpp,latency.cpp} \

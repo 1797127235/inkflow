@@ -698,20 +698,28 @@ fn lines(v: &V) -> String {
         .map(|(k, v)| format!("{k}={}\n", encode(v)))
         .collect()
 }
+// Omitted entries in a full draft are deletions in a sparse patch.
+fn group_diff(a: &V, b: &V) -> V {
+    let mut out = json!({});
+    for k in a.as_object().unwrap().keys() {
+        if b.get(k).is_none() {
+            out[k] = V::Null;
+        }
+    }
+    for (k, v) in b.as_object().unwrap() {
+        if a[k] != *v {
+            out[k] = v.clone();
+        }
+    }
+    out
+}
+
 fn diff(a: &V, b: &V) -> V {
     let mut out = json!({});
     for g in GROUPS {
-        let keys = |v: &V| {
-            v[g].as_object()
-                .unwrap()
-                .keys()
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        for k in keys(a).into_iter().chain(keys(b)) {
-            if a[g][&k] != b[g][&k] {
-                out[g][&k] = b[g][&k].clone();
-            }
+        let delta = group_diff(&a[g], &b[g]);
+        if !empty(&delta) {
+            out[g] = delta;
         }
     }
     out

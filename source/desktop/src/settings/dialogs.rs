@@ -243,7 +243,13 @@ impl State {
                 }
             }
             DeleteEntry(group) => {
-                let id = old.as_str().context("未选择项目")?;
+                let id = old["key"].as_str().context("未选择项目")?;
+                if group == "phrases" {
+                    self.db.save_phrases(&old["before"], &json!({}))?;
+                    self.close();
+                    self.refresh();
+                    return Ok(());
+                }
                 let mut delta = json!({(group):{(id):null}});
                 if group == "packs" {
                     for (key, scene) in self.p["scenes"].as_object().unwrap() {
@@ -298,7 +304,7 @@ impl State {
                 self.refresh();
             }
             Vocab => {
-                self.db.save_vocab(&self.a.text)?;
+                self.db.save_vocab(&old, &self.a.text)?;
                 self.close();
                 self.refresh();
             }
@@ -373,7 +379,8 @@ impl State {
         let mut buttons = bar().w_full();
         let (title, action) = match d {
             DeleteEntry(group) => {
-                content = content.child(label(self.pending.as_str().unwrap_or(""), 0xeeeeee));
+                content =
+                    content.child(label(self.pending["key"].as_str().unwrap_or(""), 0xeeeeee));
                 match *group {
                     "packs" => ("删除词库并解除场景绑定？", "删除"),
                     "scenes" => ("删除场景？", "删除"),

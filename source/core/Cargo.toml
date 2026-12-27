@@ -8,5 +8,6 @@ publish.workspace = true
 crate-type = ["staticlib","rlib","cdylib"]
 
 [dependencies]
+chinese-ime-lm = "=0.2.1"
 msime-engine = "=0.2.0"
 serde_json.workspace = true

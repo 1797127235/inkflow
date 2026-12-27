@@ -84,6 +84,7 @@ class Applications {
             return it->second;
         return "auto";
     }
+    bool reselect() const { return enabled("reselect", false); }
     bool context() const { return enabled("surrounding", false); }
     bool paired() const { return enabled("paired"); }
     bool paths() const { return enabled("paths"); }

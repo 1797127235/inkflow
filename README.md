@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">InkFlow</h1>
 <p align="center">
-  <strong>InkFlow 0.15.0 · Linux 桌面中文拼音输入法</strong><br>
+  <strong>InkFlow</strong><br>
   全拼与双拼 · 中英文混输 · 离线组句 · 可定制的候选条
 </p>
 <p align="center">
@@ -18,6 +18,8 @@
 ![在 GTK 文本框里连续输入 bangwoxiegedockerfile，按空格确认“帮我写个 Dockerfile”，再输入中文句号](docs/input.gif)
 
 ## 实际输入
+
+**v0.16** 加快全拼组句，参考前文区分“九点”和“酒店”。选错字词时，可按 **Ctrl + Shift + 退格** 调回候选。此功能默认关闭，需在「隐私与数据」开启，详见[系统输入和改字](docs/GUIDE.md#系统输入和改字)。
 
 **v0.15** 改善了中文简拼与短英文片段的排序。例如 `zhongguorm` 可优先显示「中国人民」，`beijign` 可直接选「北京」。组词时按 **Shift + 退格** 删除光标左侧的一个音节。个人词库新增[恢复默认权重和词频备份](docs/GUIDE.md#个人词条与无痕模式)。
 
@@ -78,8 +80,8 @@ cd build
 在压缩包所在目录执行以下命令。刚完成构建时，当前位置就是仓库的 `build/` 目录。
 
 ```bash
-tar -xzf InkFlow-0.15.0-Ubuntu26.04-x86_64.tar.gz
-cd InkFlow-0.15.0-Ubuntu26.04-x86_64
+tar -xzf InkFlow-0.16.0-Ubuntu26.04-x86_64.tar.gz
+cd InkFlow-0.16.0-Ubuntu26.04-x86_64
 bash start.sh
 ```
 
@@ -93,7 +95,7 @@ bash start.sh
 <details>
 <summary><strong>升级、卸载和候选窗排查</strong></summary>
 
-- **更新已有安装**　关闭旧版设置窗口，在新构建的解压目录运行 `bash install.sh`。支持 v0.10 至 v0.14 升级和 v0.15 同版本重装。安装器会保留个人词库、应用规则、快捷键和已应用的主题。[安装与升级说明](docs/GUIDE.md#安装与试写)
+- **更新已有安装**　关闭旧版设置窗口，在新构建的解压目录运行 `bash install.sh`。支持 v0.10 至 v0.15 升级和 v0.16 同版本重装。安装器会保留个人词库、应用规则、快捷键和已应用的主题。[安装与升级说明](docs/GUIDE.md#安装与试写)
 - **卸载**　在解压目录运行 `bash uninstall.sh`。如果已经删了解压目录，默认安装位置也可运行 `bash ~/.local/share/inkflow/uninstall.sh`。卸载会保留个人词库和偏好设置。[卸载与恢复](docs/GUIDE.md#卸载与恢复)
 - **只看到普通候选**　先确认「外观 → 渲染方式」没有选择「系统候选」，再检查 GNOME 扩展是否启用。扩展没连上时会使用原生候选。可在「帮助 → 诊断」查看连接、延迟、内存和回退次数，单独重启候选窗。[排查步骤](docs/GUIDE.md#如果没看到候选窗)
 
@@ -117,7 +119,7 @@ Fcitx5 全局按键优先。中文模式还支持配对标点、金额大写、�
 
 ## 设置中心
 
-设置窗口由 Rune 绘制，和 MCP 服务共用 Rust 配置层。从 v0.13 或 v0.14 升级会沿用原来的设置、授权和 MCP 启动路径。
+设置窗口由 Rune 绘制，和 MCP 服务共用 Rust 配置层。从 v0.13、v0.14 或 v0.15 升级会沿用原来的设置、授权和 MCP 启动路径。
 
 从应用菜单打开 **InkFlow**，直接进入「输入习惯」。更改会自动保存，拼音和词库设置在下次组词时生效。
 

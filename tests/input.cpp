@@ -37,6 +37,8 @@ struct Replay {
     void first(std::string_view word) { assert(frame.count && frame.words[0] == word); }
     void commit(uint32_t code, std::string_view text, uint32_t row = 0) {
         key(code, row);
+        if (frame.commit != text)
+            std::cerr << "Expected " << text << ", got " << frame.commit << "\n";
         assert(frame.handled && frame.commit == text && !*frame.raw && frame.count == 0);
     }
 };
@@ -183,7 +185,32 @@ int main(int argc, char **argv) {
         r.type("womingtianzaoshangqugongsi");
         r.first("我明天早上去公司");
         r.commit(' ', "我明天早上去公司");
-        // Disable the long-prefix fallback so a missing model cannot pass unnoticed.
+        ink_clear(r.session);
+        for (auto [keys, word] : {std::pair{"zhongguoo", "中国"}, {"xiexiee", "谢谢"},
+                                  {"shurufaa", "输入法"}}) {
+            r.type(keys);
+            assert(f.count >= 2 && f.words[1] == std::string_view(word));
+            r.commit('2', word);
+            ink_clear(r.session);
+        }
+        r.type("shurufaa");
+        r.commit(' ', "输入法啊");
+        ink_clear(r.session);
+        ink_preceding(r.session, "明天上午");
+        r.type("jiudian");
+        r.first("九点");
+        r.commit(' ', "九点");
+        ink_clear(r.session);
+        ink_preceding(r.session, "这家");
+        r.type("jiudian");
+        r.first("酒店");
+        r.key(INK_ESC);
+        ink_private(r.session, 1);
+        ink_preceding(r.session, "明天上午");
+        r.type("jiudian");
+        r.first("酒店");
+        ink_private(r.session, 0);
+        // Ranking remains available when typo correction is off.
         std::ofstream(settings) << "correct=0\nneural=1\n";
         r.type("womingtianzaoshangqugongsi");
         r.first("我明天早上去公司");

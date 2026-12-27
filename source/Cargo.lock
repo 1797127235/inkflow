@@ -921,15 +921,16 @@ dependencies = [
 
 [[package]]
 name = "inkflow-core"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
+ "chinese-ime-lm",
  "msime-engine",
  "serde_json",
 ]
 
 [[package]]
 name = "inkflow-desktop"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -946,7 +947,7 @@ dependencies = [
 
 [[package]]
 name = "inkflow-panel"
-version = "0.15.0"
+version = "0.16.0"
 dependencies = [
  "libc",
  "memmap2",

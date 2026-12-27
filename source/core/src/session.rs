@@ -73,23 +73,15 @@ pub struct Page {
     pub tool: u32,
     pub token: u64,
 }
-// The only change to native order is moving one existing row to the front.
+// Promote existing rows without changing the native index used by selection.
 // No extra decoder, synthetic candidates or duplicated dictionary lookups.
 fn preferred(s: &Snapshot, opt: &Options) -> usize {
     let Some(first) = s.candidates.first() else {
         return 0;
     };
-    if s.prediction
-        || !s.conversion.is_empty()
-        || s.local_mode != LocalInputMode::None
-        || s.caret_position != s.editing_text.len()
-        || s.candidates.iter().any(|c| c.fixed_position > 0)
-    {
-        return 0;
-    }
     // Exact user-selected spellings only move a real MSIME row. A user
     // dictionary word, a manual position or editing a suffix takes precedence.
-    if s.caret_edit_suffix || first.source == Source::UserDatabase {
+    if first.source == Source::UserDatabase {
         return 0;
     }
     if opt.inline
@@ -138,23 +130,6 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
         })
     {
         return i;
-    }
-    // A NeuralKeyboard row is MSIME's own rescored winner, not a separate
-    // decoder. Only compare the same complete reading. A second segmentation
-    // can have its own, unrelated neural row. Never replace a dictionary hit.
-    if first.source == Source::Generated
-        && first.sentence_association
-        && first.corrected_from.is_empty()
-        && !first.canonical_pinyin.is_empty()
-        && s.candidate_answers_key[0]
-        && let Some(index) = s.candidates.iter().enumerate().position(|(i, r)| {
-            r.source == Source::NeuralKeyboard
-                && r.canonical_pinyin == first.canonical_pinyin
-                && r.corrected_from.is_empty()
-                && s.candidate_answers_key[i]
-        })
-    {
-        return index;
     }
     // Mixed input can split the end of a complete Chinese reading into
     // an incidental English acronym. Respect explicit case and custom names.
@@ -225,33 +200,7 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
             })
             .unwrap_or(0);
     }
-    if !opt.neural {
-        return 0;
-    }
-    // When no neural row was returned, keep the previous long-prefix fallback.
-    // Only compare the engine's own alternatives and never override a user word.
-    if first.source == Source::Generated
-        && first.word.as_str().chars().count() >= 6
-        && let Some(prefix) = s.candidates.iter().find(|c| {
-            matches!(c.source, Source::Database | Source::UserDatabase)
-                && !c.fuzzy
-                && c.corrected_from.is_empty()
-                && c.word.as_str().chars().count() >= 3
-                && first
-                    .pinyin
-                    .as_str()
-                    .strip_prefix(c.pinyin.as_str())
-                    .is_some_and(|rest| rest.starts_with('\''))
-        })
-        && let Some(i) = s.candidates.iter().position(|c| {
-            c.source == Source::Generated
-                && c.pinyin == first.pinyin
-                && c.corrected_from.is_empty()
-                && c.word.as_str().starts_with(prefix.word.as_str())
-        })
-    {
-        return i;
-    }
+
     0
 }
 
@@ -309,14 +258,46 @@ fn final_neighbor(s: &Snapshot, opt: &Options) -> Option<usize> {
         .then_some(1)
 }
 
+// A doubled final vowel can also be intentional (输入法啊). Offer the
+// unextended word second, without changing Space or dropping literal input.
+fn repeated_tail(s: &Snapshot, opt: &Options) -> Option<usize> {
+    let raw = s.editing_text.as_bytes();
+    let (&last, prefix) = raw.split_last()?;
+    if !opt.correct
+        || opt.scheme != "quanpin"
+        || raw.len() < 5
+        || !matches!(last, b'a' | b'e' | b'o')
+        || prefix.last() != Some(&last)
+        || s.candidates.first()?.source != Source::Generated
+        || !s.candidate_answers_key[0]
+        || opt.vocabulary.contains_key(&s.editing_text)
+    {
+        return None;
+    }
+    s.candidates.iter().enumerate().take(48).position(|(i, c)| {
+        matches!(c.source, Source::Database | Source::UserDatabase)
+            && !s.candidate_answers_key[i]
+            && !c.fuzzy
+            && c.corrected_from.is_empty()
+            && c.pinyin == c.canonical_pinyin
+            && c.word.as_str().chars().count() >= 2
+            && c.pinyin
+                .as_str()
+                .bytes()
+                .filter(|b| *b != 39)
+                .eq(prefix.iter().copied())
+    })
+}
+
 struct Active {
     opt: Options,
     engine: Engine,
+    ranker: crate::ranking::Ranker,
     view: Snapshot,
     revision: u64,
     lead: usize,
     duplicates: Vec<usize>,
-    neighbor: Option<usize>,
+    correction: Option<usize>,
     expanded: bool,
     reading: bool,
     resources: String,
@@ -327,16 +308,22 @@ struct Active {
 
 impl Active {
     fn new(opt: Options, rt: &Runtime) -> Result<Self> {
-        let engine = Engine::new(opt.native(rt.paths(opt.personal)?))
-            .map_err(|e| e.code().value() as i32)?;
+        let paths = rt.paths(opt.personal)?;
+        let mut native = opt.native(paths);
+        // Double pinyin depends on the native lattice for alternate readings.
+        if opt.scheme == "quanpin" {
+            native.sentence_association.neural_keyboard = false;
+        }
+        let engine = Engine::new(native).map_err(|e| e.code().value() as i32)?;
         Ok(Self {
             view: engine.display_snapshot(),
             revision: engine.candidate_revision(),
             engine,
+            ranker: crate::ranking::Ranker::new(rt.model.clone()),
             chinese: opt.chinese,
             lead: 0,
             duplicates: Vec::new(),
-            neighbor: None,
+            correction: None,
             expanded: false,
             reading: false,
             resources: rt
@@ -365,12 +352,33 @@ impl Active {
         if self.view.conversion.is_empty() {
             self.edited = None;
         }
-        self.lead = preferred(&self.view, &self.opt);
-        self.neighbor = (self.lead == 0)
-            .then(|| final_neighbor(&self.view, &self.opt))
-            .flatten();
-        if let Some(i) = self.neighbor {
-            self.lead = i;
+        let s = &self.view;
+        let locked = s.prediction
+            || !s.conversion.is_empty()
+            || s.local_mode != LocalInputMode::None
+            || s.caret_position != s.editing_text.len()
+            || s.caret_edit_suffix
+            || s.candidates.iter().any(|c| c.fixed_position > 0);
+        self.lead = if locked {
+            0
+        } else {
+            let preferred = preferred(s, &self.opt);
+            if self.opt.neural && preferred == 0 {
+                self.ranker.choose(s, &self.resources, &self.opt)
+            } else {
+                preferred
+            }
+        };
+        self.correction = None;
+        if !locked {
+            if self.lead == 0
+                && let Some(i) = final_neighbor(s, &self.opt)
+            {
+                self.lead = i;
+                self.correction = Some(i);
+            } else {
+                self.correction = repeated_tail(s, &self.opt);
+            }
         }
         if self.view.editing_text.is_empty() {
             self.expanded = false;
@@ -415,8 +423,20 @@ impl Active {
     }
     fn reordered(&self, visible: usize) -> usize {
         if visible == 0 {
-            self.lead
-        } else if visible <= self.lead {
+            return self.lead;
+        }
+        // Translate a second-slot correction back into the order after
+        // promoting the leader. The rest of the native list remains stable.
+        let mut visible = visible;
+        if let Some(index) = self.correction.filter(|&i| i != self.lead) {
+            if visible == 1 {
+                return index;
+            }
+            if visible <= index + usize::from(index < self.lead) {
+                visible -= 1;
+            }
+        }
+        if visible <= self.lead {
             visible - 1
         } else {
             visible
@@ -538,7 +558,7 @@ impl Active {
             }
             return Ok(result);
         }
-        if Some(index) == self.neighbor {
+        if Some(index) == self.correction {
             // A normal select commits the dictionary prefix. Cancel only
             // the single unmatched keystroke that we marked as corrected.
             let result = self.engine.select(index);
@@ -833,7 +853,7 @@ impl Active {
                 },
             );
             if end && let Some(row) = v.candidates.get(self.native(start + p.selected as usize)) {
-                if Some(self.native(start + p.selected as usize)) == self.neighbor {
+                if Some(self.native(start + p.selected as usize)) == self.correction {
                     p.display = format!("{} → {}", p.raw, row.canonical_pinyin.as_str());
                 } else if !row.corrected_from.is_empty() {
                     p.display = format!("{} → {}", p.raw, row.pinyin.as_str());
@@ -977,6 +997,7 @@ impl Session {
         };
         if let Some(mut a) = self.active.take() {
             a.cancel();
+            a.ranker.reset();
             a.engine.set_rescoring_context("");
             a.refresh();
             if a.view.editing_text.is_empty() {
@@ -1038,11 +1059,15 @@ impl Session {
         }
         if self.page.raw.is_empty() && !pointed {
             let before = self.preceding.take();
-            a.engine.set_rescoring_context(if a.opt.neural {
-                before.as_deref().unwrap_or(&self.history)
-            } else {
-                ""
-            });
+            a.ranker.context.clear();
+            if a.opt.neural && !self.private {
+                a.ranker
+                    .context
+                    .push_str(before.as_deref().unwrap_or(&self.history));
+            }
+            if a.opt.scheme != "quanpin" {
+                a.engine.set_rescoring_context(&a.ranker.context);
+            }
         }
         let p = &mut self.page;
         if a.revision != a.engine.candidate_revision() {

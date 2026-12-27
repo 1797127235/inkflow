@@ -1,4 +1,4 @@
-# InkFlow 0.15.0 源码与构建
+# InkFlow 0.16.0 源码与构建
 
 [构建入口](#从源码重新构建) · [缓存与隔离测试](#构建缓存与隔离测试) · [离线构建和绑定](#仓库构建与绑定维护) · [配置与 MCP](#配置与-mcp)
 
@@ -11,7 +11,7 @@
 
 ## 模块与依赖
 
-- v0.15 直接依赖 [msime-engine 0.2.0 的 Session](https://docs.rs/crate/msime-engine/0.2.0/source/src/session/mod.rs)，使用 `segment_raw_boundaries`、`set_caret`、`expand_initial_candidates`。调频次数走 `FrequencyAdjustmentOptions`，详情只在显式请求时读取 [水杉离线释义](https://docs.rs/crate/msime-engine/0.2.0/source/src/host/glosses.rs)。调权页调用 `stream_dictionary_state` 和 [edit_bundled_dictionary_entry](https://docs.rs/crate/msime-engine/0.2.0/source/src/user_dictionary/bundled.rs)，与用户自己新增的词条分开。
+- v0.16 直接依赖 [msime-engine 0.2.0 的 Session](https://docs.rs/crate/msime-engine/0.2.0/source/src/session/mod.rs)，使用 `segment_raw_boundaries`、`set_caret`、`expand_initial_candidates`。调频次数走 `FrequencyAdjustmentOptions`，详情只在显式请求时读取 [水杉离线释义](https://docs.rs/crate/msime-engine/0.2.0/source/src/host/glosses.rs)。调权页调用 `stream_dictionary_state` 和 [edit_bundled_dictionary_entry](https://docs.rs/crate/msime-engine/0.2.0/source/src/user_dictionary/bundled.rs)，与用户自己新增的词条分开。
 - [Fcitx5 的 InputMethodEngineV3](https://github.com/fcitx/fcitx5/blob/5.1.19/src/lib/fcitx/inputmethodengine.h) 负责子模式标签和预编辑点击。仅把可映射到原始拼音的 ASCII 位置发送给核心。`INK_CARET` 用 `row` 传原始字母偏移，复用令牌校验。`*-native` 规则只覆盖该应用的候选窗。
 - [Rune](https://github.com/anomalyco/rune/tree/fe9b5cfd5409a32d66958d3ecad4645197ae2c75/crates/rune-text) 提供文字测量。长行截断采用二分查找，保留完整候选供详情和上屏使用。CPU 与 GPU 共用同一排版路径。
 - `scripts/manage.py` 先核对五处安装标记。升级时在同一个数据目录暂存原件，保留用户目录中的词库和主题记录，重建运行配置。安装期异常会触发恢复。配置写入依赖原子替换，多文件升级不能抵抗断电。
@@ -29,7 +29,7 @@
 - core/src/session.rs 读取 `display_snapshot` 和 `candidate_revision`。`preferred` 处理简拼词表、时间短语、英文写法和同读音模型候选。`final_neighbor` 单独处理全拼末尾邻键误触。满足条件时检查前 18 行，隐藏显示重复的完整候选，保留消耗拼音范围不同的前缀候选。选词调用 `select` 或 `finish`，改句从高亮候选进入 `conversion_left_from`。如引擎同时改动邻字，保留用户未选中的文字，放弃该次整句学习。
 - plugin/lookup.cpp 逐行使用同一输入核心，ui/src/studio.rs 使用相同 TSX 和真实字体测量，返回 RGBA 和点击区域。
 - plugin/applications.h 根据 Fcitx5 的 `program()` 与 `capabilityFlags()` 选择输入模式。应用策略由设置中心发布到 inkflow-studio/applications.conf，手动切换的语言由插件使用 `StandardPaths::safeSave` 写入 modes.conf。重获焦点或字段类型变化时丢弃上一段预编辑和临时上下文。
-- 组句复用 `SessionOptions::sentence_association` 和 `set_rescoring_context`。`preferred` 的模型重排分支要求水杉生成的完整整句与神经模型候选具有相同规范读音，固定词序优先。英文识别、网址和后续词联想来自水杉。数字键在完整英文词和普通选词之间的分配由 core/src/session.rs 处理。
+- 全拼由水杉解码，关闭逐切分的 `neural_keyboard`，调用水杉使用的 `chinese-ime-lm 0.2.1` 的 `Reranker::log_probabilities`，对合并后的前 16 行中同音、等长、覆盖全部按键的候选统一评分。词典同音词需要上下文，改序门槛高于组句。模型权重由各输入框共享，前缀缓存独立。没有模型时使用原候选。双拼保留原生 `neural_keyboard` 和 `set_rescoring_context`。英文识别、网址和后续词联想来自水杉。数字键在完整英文词和普通选词之间的分配由 core/src/session.rs 处理。
 - plugin/inkflow.cpp 实现 Fcitx5 输入法引擎、每输入上下文一个水杉会话、候选修订号校验、提交、回退及 Shell 和渲染器之间的协调。
 - IBus 输入时，在更新预编辑前记录当前行的插入位置。横向滚动时不跟随越界的拼音末尾。换行、缩放、切换输入框或结束组词时重新定位。
 - 自动模式先启动 Rune CPU。主题有动画、声明需要 GPU 或 CPU 绘制失败时，渲染进程请求切换。新进程在独立缓冲区完成预热后接管当前页，旧进程退出。手动模式固定后端。
@@ -41,6 +41,8 @@
 - Rune 与 PsychoScript 使用 pins.json 指定的提交。prepare.py 取对应 GitHub 源码归档，校验 Git 提交标识，将 Rune 清单中的 PsychoScript 依赖改为本地路径。仓库为 [Rune](https://github.com/anomalyco/rune) 与 [PsychoScript](https://github.com/anomalyco/psychoscript)。
 
 ## 离线输入对比
+
+用同一套词库对比新旧版时，执行 `bash tests/compare.sh 旧版解压目录/lib [typing-chat-v1.tsv]`。脚本分别载入两份动态库，输出失配明细、首选、前五、空格上屏和逐键耗时分位数。详见[验证记录](../docs/VERIFICATION.md)。
 
 完成根目录构建后，执行 `bash tests/quality.sh` 或 `bash tests/quality.sh /绝对路径/词表.tsv`。每行依次为类别、按键、预期首选，以制表符分隔。按键限英文字母和单引号。程序输出输入及前五候选，请勿使用敏感语料。`normal` 类别另与关闭纠错的会话比较。详见[口径与记录](../docs/VERIFICATION.md#inkflow-0150)。
 
@@ -70,7 +72,7 @@ HOME="$tmp" "$tmp/measure" "$PWD/resources" "$tmp/profile"
 
 | 命令 | 作用 | 产物 |
 | --- | --- | --- |
-| `bash build.sh` | 准备词库和模型，编译所有组件，更新根目录 `lib/`，生成并校验安装包 | `build/InkFlow-0.15.0-Ubuntu26.04-x86_64.tar.gz` |
+| `bash build.sh` | 准备词库和模型，编译所有组件，更新根目录 `lib/`，生成并校验安装包 | `build/InkFlow-0.16.0-Ubuntu26.04-x86_64.tar.gz` |
 | `bash source/build.sh` | 编译以下两组程序 | `source/build/` |
 | `bash source/build.sh plugin` | 两种 CPU 目标的输入核心、词典工具、Fcitx5 插件和查词工具 | `source/build/` |
 | `bash source/build.sh ui` | Rune 候选窗、设置中心、配置工具与 MCP 服务 | `source/build/` |

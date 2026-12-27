@@ -1,4 +1,4 @@
-//! Compare native order and InkFlow's visible page under identical engine options.
+//! Compare native order and InkFlow's visible page using the same resources and user settings.
 use inkflow_core::{config::Runtime, session::Session};
 use std::{collections::BTreeMap, rc::Rc, time::Instant};
 

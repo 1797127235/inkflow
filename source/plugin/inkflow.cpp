@@ -67,6 +67,12 @@ struct State final : InputContextProperty {
     uint64_t token = 0;
     uint32_t view = 0, offset = 0, selected = 0, count = 5, caret = 0, focusEnd = 0;
     string raw, shown, pendingClosers;
+    struct Recall {
+        string keys, word;
+        unsigned end = 0;
+        uint64_t expires = 0;
+        bool selecting = false;
+    } recall;
     Rect preeditOrigin;
     double originScale = 0;
     bool originRelative = false;
@@ -131,6 +137,7 @@ struct State final : InputContextProperty {
     void clear() {
         tap = FcitxKey_None;
         confirmView = 0;
+        recall = {};
         pathInput = tilde = numeric = url = prediction = history = false;
         ink_clear(core);
         emoji.reset();
@@ -726,6 +733,9 @@ class Engine final : public InputMethodEngineV3 {
         if (!s->pendingClosers.empty())
             t.append(s->pendingClosers, TextFormatFlag::DontCommit);
         t.setCursor(std::min<size_t>(s->caret, text.size()));
+        // The old word stays in the document until a replacement is confirmed.
+        if (s->recall.selecting)
+            t = Text();
         if (ic->capabilityFlags().test(CapabilityFlag::Preedit))
             p.setClientPreedit(t);
         else
@@ -792,27 +802,83 @@ class Engine final : public InputMethodEngineV3 {
         if (trace)
             logTest("field=" + std::to_string(int(s->choice.field)) + (s->english ? " EN" : " ZH"));
     }
-    void preceding(InputContext *ic, State *s) {
-        if (privateMode || !applications.context() ||
-            s->choice.field != Applications::Field::Text ||
+    const SurroundingText *surrounding(InputContext *ic, State *s) const {
+        if (privateMode || s->choice.field != Applications::Field::Text ||
             !ic->capabilityFlags().test(CapabilityFlag::SurroundingText))
-            return;
+            return nullptr;
         const auto &near = ic->surroundingText();
-        if (!near.isValid())
+        if (!near.isValid() || near.cursor() != near.anchor() || near.text().size() > 32768 ||
+            !utf8::validate(near.text()) || near.cursor() > utf8::length(near.text()))
+            return nullptr;
+        return &near;
+    }
+    void preceding(InputContext *ic, State *s) {
+        if (!applications.context())
             return;
-        const auto &text = near.text();
-        const auto cur = near.cursor();
-        if (cur != near.anchor() || !cur || text.size() > 32768 || !utf8::validate(text) ||
-            cur > utf8::length(text)) {
+        const auto *near = surrounding(ic, s);
+        if (!near || !near->cursor()) {
             ink_preceding(s->core, "");
             return;
         }
+        const auto &text = near->text();
+        const auto cur = near->cursor();
         auto start = utf8::nextNChar(text.begin(), cur > 64 ? cur - 64 : 0);
         auto end = utf8::nextNChar(start, std::min<unsigned int>(64, cur));
         auto previous = string(start, end);
         if (auto line = previous.find_last_of("\r\n"); line != string::npos)
             previous.erase(0, line + 1);
         ink_preceding(s->core, previous.c_str());
+    }
+    void rememberCommit(InputContext *ic, State *s, const string &word) {
+        s->recall = {};
+        if (!applications.reselect() || s->tool || s->url || s->prediction ||
+            !s->pendingClosers.empty() || s->raw.empty() || s->raw.size() > 24 ||
+            s->raw.find_first_not_of("abcdefghijklmnopqrstuvwxyz'") != string::npos ||
+            word.empty() || word.size() > 72 ||
+            std::find(s->rows.begin(), s->rows.end(), word) == s->rows.end())
+            return;
+        for (auto ch : utf8::MakeUTF8CharRange(word))
+            if (ch < 0x3400 || ch > 0x9fff)
+                return;
+        if (const auto *near = surrounding(ic, s))
+            s->recall = {s->raw, word, unsigned(near->cursor() + utf8::length(word)),
+                         now(CLOCK_MONOTONIC) + 10000000, false};
+    }
+    bool matchesCommit(InputContext *ic, State *s) {
+        const auto &r = s->recall;
+        if (!applications.reselect() || r.word.empty() || now(CLOCK_MONOTONIC) > r.expires)
+            return false;
+        const auto *near = surrounding(ic, s);
+        if (!near || near->cursor() != r.end)
+            return false;
+        const auto &text = near->text();
+        const auto end = utf8::nextNChar(text.begin(), r.end) - text.begin();
+        return std::string_view(text).substr(0, end).ends_with(r.word);
+    }
+    bool reopen(InputContext *ic, State *s) {
+        if (!matchesCommit(ic, s)) {
+            s->recall = {};
+            inst->showCustomInputMethodInformation(ic, "当前无法重选");
+            return true;
+        }
+        // Rebuild through the same native decoder. Publish only the final page.
+        ink_clear(s->core);
+        InkFrame f{};
+        for (unsigned char c : s->recall.keys) {
+            if (ink_key(s->core, c, 0, 0, 0, &f) || !f.handled || *f.commit || f.diagnostic) {
+                cancel(ic);
+                return true;
+            }
+        }
+        if (!f.count || f.tool || f.url || s->recall.keys != f.raw) {
+            cancel(ic);
+            return true;
+        }
+        s->recall.selecting = true;
+        s->recall.expires = now(CLOCK_MONOTONIC) + 30000000;
+        s->update(f);
+        publish(ic);
+        return true;
     }
     // A client with preedit but no cursor commits gets a provisional closer.
     // Accept it with Right, Tab or its own key. Never guess the caret position.
@@ -877,6 +943,12 @@ class Engine final : public InputMethodEngineV3 {
             s->core = ink_session_new(runtime.get());
         if (!s->core)
             return false;
+        if (s->recall.selecting)
+            applications.reload();
+        if (s->recall.selecting && !matchesCommit(ic, s)) {
+            cancel(ic);
+            return true;
+        }
         ink_private(s->core, privateMode);
         if (s->raw.empty() && key >= 'a' && key <= 'z')
             preceding(ic, s);
@@ -908,6 +980,28 @@ class Engine final : public InputMethodEngineV3 {
             FCITX_WARN() << "InkFlow candidate operation unavailable or not persisted";
         }
         const string commit(frame.commit);
+        // Never replace an entire previous commit with just a prefix.
+        if (s->recall.selecting && ((*frame.raw && !commit.empty()) ||
+                                    (!*frame.raw && commit.empty()))) {
+            cancel(ic);
+            return true;
+        }
+        if (s->recall.selecting && !commit.empty()) {
+            const auto original = s->recall.word;
+            const int count = utf8::length(original);
+            auto ref = ic->watch();
+            s->clear();
+            if (commit != original && ref.get() && valid(ic)) {
+                ic->deleteSurroundingText(-count, count);
+                if (ref.get() && valid(ic))
+                    ic->commitString(commit);
+            }
+            if (ref.get() && valid(ic) && !state(ic)->view)
+                publish(ic);
+            return true;
+        }
+        if (!commit.empty() && !*frame.raw)
+            rememberCommit(ic, s, commit);
         if (s->raw.empty() || !commit.empty())
             s->preeditOrigin = Rect();
         s->update(frame);
@@ -968,7 +1062,7 @@ class Engine final : public InputMethodEngineV3 {
         auto *s = state(ic);
         auto ref = ic->watch();
         const bool english = !s->english;
-        if (s->prediction || (s->raw.empty() && !s->pendingClosers.empty())) {
+        if (s->recall.selecting || s->prediction || (s->raw.empty() && !s->pendingClosers.empty())) {
             cancel(ic);
             if (!ref.get() || !valid(ic))
                 return;
@@ -1050,6 +1144,28 @@ class Engine final : public InputMethodEngineV3 {
         auto k = key.sym();
         const bool shift = mods.test(KeyState::Shift);
         const bool composing = !s->raw.empty();
+        const auto op =
+            s->url && key.isSimple() ? string{} : shortcuts.lookup(key, inst->globalConfig());
+        if (s->recall.selecting) {
+            if (op == "prev" || op == "next")
+                return dispatch(ic, op == "prev" ? INK_PREV : INK_NEXT);
+            if (!key.hasModifier()) {
+                if (k == FcitxKey_Up || k == FcitxKey_Down)
+                    return dispatch(ic, k == FcitxKey_Up ? INK_UP : INK_DOWN);
+                if (k == FcitxKey_space || k == FcitxKey_Return || k == FcitxKey_KP_Enter)
+                    return choose(ic, s->view, s->selected);
+                if (key.isDigit()) {
+                    choose(ic, s->view, unsigned(key.digit() - 1));
+                    return true;
+                }
+            }
+            cancel(ic);
+            return k == FcitxKey_Escape || k == FcitxKey_BackSpace || op == "reselect";
+        }
+        if (!composing && op == "reselect" && applications.reselect() && !privateMode &&
+            !s->english && s->choice.field == Applications::Field::Text)
+            return reopen(ic, s);
+        s->recall = {};
         // Idle suggestions are click-only. A digit, arrow or space still goes to the app.
         if (s->prediction) {
             if (!key.isLAZ() || key.hasModifier()) {
@@ -1062,9 +1178,6 @@ class Engine final : public InputMethodEngineV3 {
             !raw.states().test(KeyState::Shift) && key.sym() >= FcitxKey_A &&
             key.sym() <= FcitxKey_Z)
             return false;
-        // Symbols inside an active URL belong to MSIME, not to page navigation.
-        const auto op =
-            s->url && key.isSimple() ? string{} : shortcuts.lookup(key, inst->globalConfig());
         if (s->emoji) {
             if (op == "emoji" || k == FcitxKey_Escape || k == FcitxKey_BackSpace) {
                 s->restorePage();
@@ -1221,9 +1334,9 @@ class Engine final : public InputMethodEngineV3 {
             s->pathInput = s->tilde = false;
             // Leave clipboard and application undo operations to the editor,
             // without later inserting an obsolete composition into its new selection.
+            const auto letter = Key::keySymToUnicode(k);
             if (composing && mods.test(KeyState::Ctrl) && !mods.test(KeyState::Alt) &&
-                (k == FcitxKey_v || k == FcitxKey_V || k == FcitxKey_x || k == FcitxKey_a ||
-                 k == FcitxKey_z || k == FcitxKey_Z || k == FcitxKey_y))
+                letter < 128 && std::string_view("vVxXaAzZyY").find(char(letter)) != string::npos)
                 cancel(ic);
             return false;
         }
@@ -1514,7 +1627,7 @@ class Engine final : public InputMethodEngineV3 {
             return;
         }
         auto *s = state(ic);
-        if (s->raw.empty() || s->emoji || s->tool || s->url || s->focusEnd != s->caret)
+        if (s->raw.empty() || s->recall.selecting || s->emoji || s->tool || s->url || s->focusEnd != s->caret)
             return;
         // Only translate an unambiguous ASCII preedit prefix. A separator
         // inserted by MSIME occupies a display column but no typed byte.
@@ -1590,7 +1703,7 @@ class Engine final : public InputMethodEngineV3 {
             }
             return;
         }
-        if (s->raw.empty()) {
+        if (s->raw.empty() || s->recall.selecting) {
             applications.reload();
             if (s->choice.generation != applications.generation)
                 applyMode(ic, false);

@@ -176,7 +176,7 @@ impl State {
                     ("日常工具", "calc date unicode symbol chaizi emoji"),
                     (
                         "编辑与外观",
-                        "expand reading syllable_left syllable_right erase_syllable edit edit_right theme",
+                        "expand reading syllable_left syllable_right erase_syllable reselect edit edit_right theme",
                     ),
                 ] {
                     body = body.child(section(title));
@@ -270,6 +270,7 @@ impl State {
                     "learn_english",
                     "context",
                     "surrounding",
+                    "reselect",
                 ] {
                     body = body.child(self.option(k));
                 }

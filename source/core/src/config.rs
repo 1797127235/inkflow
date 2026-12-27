@@ -371,6 +371,7 @@ pub struct Runtime {
     work: PathBuf,
     personal: Option<PathBuf>,
     settings: RefCell<Option<(FileStamp, Options)>>,
+    pub(crate) model: crate::ranking::Model,
     plain: Preparation,
     learned: Preparation,
 }
@@ -381,6 +382,7 @@ impl Runtime {
             work: PathBuf::new(),
             personal: Some(profile),
             settings: RefCell::new(None),
+            model: Default::default(),
             plain: Preparation::default(),
             learned: Preparation::default(),
         }
@@ -391,6 +393,7 @@ impl Runtime {
             work,
             personal,
             settings: RefCell::new(None),
+            model: Default::default(),
             plain: Preparation::default(),
             learned: Preparation::default(),
         };

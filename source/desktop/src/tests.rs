@@ -106,10 +106,14 @@ fn import_v14_preserves_shortcut_and_keeps_english_learning_off() -> Result<()> 
         .as_object_mut()
         .unwrap()
         .remove("learn_english");
+    old["settings"].as_object_mut().unwrap().remove("reselect");
+    old["shortcuts"].as_object_mut().unwrap().remove("reselect");
     db.import_profile(&old)?;
     let p = db.prefs();
     assert_eq!(p["settings"]["learn_english"], false);
     assert_eq!(p["shortcuts"]["erase_syllable"], "");
+    assert_eq!(p["settings"]["reselect"], false);
+    assert_eq!(p["shortcuts"]["reselect"], "Control+Shift+BackSpace");
     assert_eq!(p["shortcuts"]["edit"], "Shift+BackSpace");
     Ok(())
 }

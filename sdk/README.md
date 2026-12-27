@@ -70,7 +70,9 @@ export default theme(s => {
 
 ## 透明 PNG 和帧动画
 
-[鲸鱼娘](../themes/whale/index.tsx) 会在打字时摇尾巴，浏览候选时思考，停下后趴在边框上看，整段上屏时比心。四组贴图来自 Dejavu Moe 的 [DeepSeek 鲸鱼娘表情包](https://github.com/DejavuMoe/deepseek_wale_girl)，每组 8 帧，来源、裁切说明和 MIT 许可随 [清单](../themes/whale/manifest.json) 一起导出。贴图跟随 JSX 的绘制顺序，不产生候选点击区域。用 `imeFrame` 的实际宽度定位贴图，避免在只有一个短词时裁掉角色。
+[鲸鱼娘](../themes/whale/index.tsx) 用 16 张贴图表现跟打、发呆、托腮打盹、选词思考和上屏比心。所有姿势都使用 64 × 64 的绘制区域，左上角为 `(width - 74, 0)`，与宿主的上屏动画对齐。主题按拼音长度变化交替抬手，用 `s.seconds` 计算距上次动作的时长，普通重绘不会重置计时。贴图跟随 JSX 的绘制顺序，不产生候选点击区域。
+
+这组贴图以 Dejavu Moe 的 [DeepSeek 鲸鱼娘表情包](https://github.com/DejavuMoe/deepseek_wale_girl) 为原型重新生成。原作来源、改编说明和 MIT 许可见[清单](../themes/whale/manifest.json)。
 
 把静态 PNG 放入主题目录下的 `assets/`，在 `manifest.json` 声明文件名，如 `"assets":["idle.png","blink.png"]`。从 `../../sdk/sdk` 导入 `sticker` 或 `animation`，在 `<box>` 内按需要选择一种写法。
 

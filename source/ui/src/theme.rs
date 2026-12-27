@@ -491,13 +491,26 @@ mod tests {
             let end = map.width * 58 * 4;
             assert_eq!(idle[3], 0);
             assert!(idle[..end].chunks_exact(4).any(|p| p[3] == 255));
-            for activity in ["idle", "typing", "selecting"] {
+            // Repainting an idle desk need not move anything. Sample actual
+            // transitions from typing to rest, daydreaming, sleep and wake-up.
+            let mut previous = idle[..end].to_vec();
+            for (activity, time) in [
+                ("typing", 0.1),
+                ("idle", 1.1),
+                ("idle", 3.1),
+                ("idle", 8.1),
+                ("idle", 9.6),
+                ("typing", 9.7),
+                ("selecting", 9.8),
+                ("selecting", 10.2),
+            ] {
                 page.activity = activity;
-                let next = panel.present(&page, 0.21).unwrap();
+                let next = panel.present(&page, time).unwrap();
                 assert_eq!(next.bands, map.bands);
                 let mut other = vec![0; idle.len()];
                 assert!(painter.draw(&mut panel, map.width, &mut other));
-                assert!(idle[..end] != other[..end]);
+                assert!(previous != other[..end], "{activity} at {time}");
+                previous.copy_from_slice(&other[..end]);
                 let row = map.width * 64 * 4;
                 assert!(idle[row..] == other[row..]);
             }
@@ -519,9 +532,11 @@ mod tests {
             bad.manifest = m.to_string();
             assert!(bad.compile(None).is_err());
         }
-        bundle.images.get_mut("watch-0.png").unwrap().bytes = (&b"\x89PNG\r\n\x1a\n"[..]).into();
+        // The initial render uses the resting hands before the first timeout.
+        let initial = "type-down.png";
+        bundle.images.get_mut(initial).unwrap().bytes = (&b"\x89PNG\r\n\x1a\n"[..]).into();
         assert!(matches!(bundle.compile(None), Err(e) if e == "E_PNG"));
-        bundle.images.remove("watch-0.png");
+        bundle.images.remove(initial);
         assert!(bundle.compile(None).is_err());
     }
 }

@@ -76,6 +76,7 @@ def verify(root, thumbprint=None, installed=None):
             signature(installed / "Uninstall.exe", thumbprint)
     print(manifest["version"], len(files), "files OK.",
           "Publisher and timestamps verified." if thumbprint else "Hash checks only. Publisher not verified.")
+    return manifest
 
 
 if __name__ == "__main__":

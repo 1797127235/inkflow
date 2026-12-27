@@ -1,14 +1,39 @@
 # Windows 11 x64 发布流程
 
-当前版本由 [version.json](../version.json) 管理。构建机使用 [Windows 指南](../README.md) 中的工具链。构建脚本不安装输入法，不上传或发布产物。
+本地和分支构建使用 [version.json](../version.json)。版本标签构建从标签生成 Windows 版本号，只修改临时构建目录中的文件。构建机使用 [Windows 指南](../README.md) 中的工具链。构建脚本不安装输入法，不上传或发布产物。
 
 ## GitHub Actions
 
-[Windows x64 工作流](../../../.github/workflows/windows.yml) 在 PR、推送到 `main` 和手动运行时启动。工作流和 Windows 源码、锁文件需一同提交。首次运行可在仓库的 **Actions → Windows x64 → Run workflow** 选择 `main`，保持 `sign` 关闭。
+[Windows x64 工作流](../../../.github/workflows/windows.yml) 在 PR、推送到 `main`、推送版本标签和手动运行时启动。工作流和 Windows 源码、锁文件需一同提交。首次运行可在仓库的 **Actions → Windows x64 → Run workflow** 选择 `main`，保持 `sign` 关闭。
 
 - 默认在 GitHub 托管的 `windows-2025` 上执行 MSVC 构建、自动化测试、试装、重复安装拦截、文件比对、当前账户的中文 TSF 配置检查与卸载。试装脚本只适合可丢弃的管理员测试环境，遇到已有安装会退出。
-- 通过后从本次运行的 **Artifacts** 下载 `inkflow-windows-x64-preview-<提交 SHA>`。包含安装程序、ZIP、清单与校验文件，保留 14 天。工作流没有仓库写权限，不创建公开 Release。
+- 通过后从本次运行的 **Artifacts** 下载 `inkflow-windows-x64-preview-<提交 SHA>`。包含安装程序、ZIP、清单与校验文件，保留 14 天。分支、PR 和手动运行只生成构建产物，不发布 Release。
 - 标准镜像运行 Windows Server。控件测试需要可用的桌面，TSF 检查需要中文输入配置，缺失时工作流会报告失败。即使通过，也需按第 3 节在 Windows 11 桌面验证记事本等实际应用。GitHub 提供 [Windows 11 大型运行器镜像](https://docs.github.com/en/actions/reference/runners/larger-runners)，可另行评估。当前的交互验收脚本需要人工确认，不能在后台无人值守完成。
+
+### 通过版本标签发布
+
+推送一个新的 `v主版本.次版本.修订号` 标签到包含此工作流的提交即可。先检查要发布的提交，再推送单个标签。以下示例会实际发布 Windows 预发布版。
+
+```bash
+git fetch origin main
+git log -1 origin/main
+git tag -a v0.5.0-preview.2 origin/main -m "Windows 0.5.0-preview.2"
+git push origin refs/tags/v0.5.0-preview.2
+```
+
+| 标签示例 | GitHub Release | Windows 文件版本 |
+| --- | --- | --- |
+| `v0.5.0-preview.2`、`v0.5.0-rc.2` | Pre-release，不设为 Latest | `0.5.0.2` |
+| `v0.5.0-beta` | Pre-release，不设为 Latest | `0.5.0.0` |
+| `v0.5.0` | 正式版 | `0.5.0.0` |
+
+标签使用语义化版本。预发布标识最后一段为数字时用作文件版本第四段，否则为 0。文件版本各段须在 0 到 65535 之间。`+build.1` 之类的构建元数据不改变预发布状态。
+
+**当前标签流水线发布未签名的 MSVC 包。** 正式标签会直接创建正式 Release，仍使用当前 Preview 安装目录与文件名。自动化不提供代码签名或 Windows 11 实机验收。在完成下方正式放行检查前，请使用预发布标签。
+
+- 只有新标签推送且 Windows 测试、试装和卸载全部通过后，独立发布任务才会获得 `contents: write`。建议限制版本标签的创建权限。使用工作流自带的 GitHub 令牌，无需个人访问令牌。
+- 发布任务下载本次运行的产物，核对标签指向、版本、测试标记、SHA-256 和 ZIP 内文件。GitHub Releases 提供安装程序、ZIP、校验文件和清单，说明中含下载、试用与反馈入口。
+- 删除或移动标签不会发版。发布只创建新 Release，不覆盖已有版本。上传中断时先检查同名草稿，确认未发布后清理残留草稿，再在原运行中重试失败任务。已发布的版本需要修复时请推送新版本标签。
 
 ### 可选的受保护签名任务
 

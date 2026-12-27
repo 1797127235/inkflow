@@ -3,6 +3,7 @@ name: Windows x64
 on:
   push:
     branches: [main]
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -28,6 +29,7 @@ env:
 jobs:
   preview:
     name: MSVC build, tests and installation
+    if: github.event_name != 'push' || !github.event.deleted
     runs-on: windows-2025
     timeout-minutes: 120
     steps:
@@ -40,6 +42,9 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Set Windows version from the release tag
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: python -B source/windows/release/publish.py prepare
       - name: Install Rust MSVC and NSIS
         run: |
           rustup toolchain install 1.99.1-x86_64-pc-windows-msvc --profile minimal
@@ -66,6 +71,8 @@ jobs:
           path: ${{ env.CARGO_OUTPUTS }}
       - name: Verify payload, TSF registration and uninstall
         run: ./source/windows/tests/Test-Installer.ps1 -Directory build
+      - name: Check release metadata and preview release notes
+        run: python -B source/windows/release/publish.py check build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: inkflow-windows-x64-preview-${{ github.sha }}
@@ -73,6 +80,29 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  release:
+    name: Publish Windows release
+    needs: preview
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: source/windows/release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: inkflow-windows-x64-preview-${{ github.sha }}
+          path: dist
+      - name: Verify and publish the tested Windows files
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B source/windows/release/publish.py publish dist
 
   candidate:
     name: Signed candidate

@@ -28,6 +28,9 @@ Push-Location (Join-Path $PSScriptRoot '../..')
 try {
     $target = 'x86_64-pc-windows-msvc'
     $work = Join-Path $PWD 'build/windows-msvc'
+    Invoke-InkFlowBuild 'cmake' @('-S', 'source/windows', '-B', "$work/native", '-A', 'x64')
+    Invoke-InkFlowBuild 'cmake' @('--build', "$work/native", '--config', 'Release', '--parallel')
+    Invoke-InkFlowBuild 'cmake' @('--install', "$work/native", '--config', 'Release', '--prefix', "$work/bin")
     $manifest = 'source/windows/Cargo.toml'
     # Separate lockfiles can select different dependency graphs for the same
     # inkflow-core rlib. Never let the two workspaces share Cargo outputs.
@@ -47,9 +50,6 @@ try {
     $desktop = @('-p', 'inkflow-desktop', '--release')
     Invoke-InkFlowBuild 'cargo' (@('+1.99.1', 'build', '--bin', 'inkflow-settings', '--bin', 'inkflow-mcp') + $shared + $desktop)
     Invoke-InkFlowBuild 'cargo' (@('+1.99.1', 'build', '--release', '--bin', 'inkflow-dict') + $shared)
-    Invoke-InkFlowBuild 'cmake' @('-S', 'source/windows', '-B', "$work/native", '-A', 'x64')
-    Invoke-InkFlowBuild 'cmake' @('--build', "$work/native", '--config', 'Release', '--parallel')
-    Invoke-InkFlowBuild 'cmake' @('--install', "$work/native", '--config', 'Release', '--prefix', "$work/bin")
     Copy-Item -LiteralPath "$work/platform/$target/release/InkFlow-Host.exe" -Destination "$work/bin" -Force
     Copy-Item -LiteralPath "$work/platform/$target/release/InkFlow-Panel.exe" -Destination "$work/bin" -Force
     foreach ($tool in @('Settings', 'MCP', 'Dict')) {

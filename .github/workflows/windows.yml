@@ -20,8 +20,10 @@ defaults:
 
 env:
   PYTHONUTF8: '1'
-  CARGO_BUILD_JOBS: '2'
-  CMAKE_GENERATOR: Visual Studio 17 2022
+  CARGO_BUILD_JOBS: '4'
+  CARGO_OUTPUTS: |
+    build/windows-msvc/platform
+    build/windows-msvc/shared
 
 jobs:
   preview:
@@ -43,8 +45,25 @@ jobs:
           rustup toolchain install 1.99.1-x86_64-pc-windows-msvc --profile minimal
           if ($LASTEXITCODE) { throw 'Rust toolchain installation failed' }
           choco install nsis --yes --no-progress
+      - name: Restore Cargo build outputs
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: windows-msvc-1.99.1-v1-${{ hashFiles('source/Cargo.lock', 'source/windows/Cargo.lock', 'source/pins.json') }}
+          path: ${{ env.CARGO_OUTPUTS }}
       - name: Build and test the Windows distribution
         run: ./build.ps1 -Test
+      # Reuse completed Rust builds even if a later integration test fails.
+      - name: Save Cargo build outputs
+        if: >-
+          !cancelled() && github.ref == 'refs/heads/main' &&
+          steps.cargo-cache.outputs.cache-hit != 'true' &&
+          steps.cargo-cache.outputs.cache-primary-key != '' &&
+          hashFiles('build/windows-msvc/bin/InkFlow-Dict.exe') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+          path: ${{ env.CARGO_OUTPUTS }}
       - name: Verify payload, TSF registration and uninstall
         run: ./source/windows/tests/Test-Installer.ps1 -Directory build
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -672,7 +672,7 @@ class Studio:
         )
         for key, name, desc in [
             ("chinese", "中文标点", "在系统输入时使用中文标点"),
-            ("mixed", "中英文混输", "可试 github、woyonglinux"),
+            ("mixed", "中英文混输", "全拼中可夹英文单词，如 jintianxierustdaima"),
             ("correct", "全拼智能纠错", "提示字母错序和邻键误触，保留原候选"),
             ("fuzzy", "平翘舌模糊音", "z / zh、c / ch、s / sh"),
             ("nasal", "前后鼻音", "an / ang、en / eng、in / ing 等"),

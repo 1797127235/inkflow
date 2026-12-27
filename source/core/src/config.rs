@@ -1,6 +1,14 @@
-use crate::ms::{self, Result};
-use serde_json::{Value, json};
+use msime_engine::{
+    FrequencyAdjustmentMode, RuntimePaths, SchemeSet, SchemeType, SessionOptions,
+    ShuangpinProfileKind, fuzzy_rule as fuzzy, multilingual::Language, prepare_runtime_paths_for,
+    request_autocorrect_mask,
+};
 use std::{cell::OnceCell, path::PathBuf};
+
+const SCHEMES: SchemeSet = SchemeSet::EMPTY
+    .with(SchemeType::Quanpin)
+    .with(SchemeType::Shuangpin);
+type Result<T> = std::result::Result<T, i32>;
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct Options {
@@ -68,31 +76,51 @@ impl Options {
         o.correct &= o.scheme == "quanpin";
         o
     }
-    pub fn config(&self, paths: &Value) -> Value {
-        let mut fuzzy = vec![];
+    pub fn native(&self, paths: &RuntimePaths) -> SessionOptions {
+        let mut opts = SessionOptions::new(paths.clone());
+        opts.enabled_schemes = SCHEMES;
+        if self.scheme != "quanpin" {
+            opts.scheme = SchemeType::Shuangpin;
+            opts.shuangpin_profile = match self.scheme.as_str() {
+                "ziranma" => ShuangpinProfileKind::Ziranma,
+                "microsoft" => ShuangpinProfileKind::Microsoft,
+                "shoudao" => ShuangpinProfileKind::Shoudao,
+                "smart_abc" => ShuangpinProfileKind::SmartAbc,
+                _ => ShuangpinProfileKind::Xiaohe,
+            };
+        }
+        opts.learning = self.learning;
+        opts.personal_context = self.learning && self.context;
+        opts.learn_english_on_enter = false;
+        if self.learning {
+            opts.frequency.mode = FrequencyAdjustmentMode::Promote;
+            opts.frequency.trigger_count = 2;
+        }
+        opts.first_page_rows = self.count as usize;
+        opts.chinese_punctuation = self.chinese;
+        opts.punctuation_lock = if self.chinese { 1 } else { 2 };
         if self.fuzzy {
-            fuzzy.extend(["z_zh", "c_ch", "s_sh"])
+            opts.fuzzy_pinyin.rules |= fuzzy::Z_ZH | fuzzy::C_CH | fuzzy::S_SH;
         }
         if self.nasal {
-            fuzzy.extend(["an_ang", "en_eng", "in_ing", "ian_iang", "uan_uang"])
+            opts.fuzzy_pinyin.rules |=
+                fuzzy::AN_ANG | fuzzy::EN_ENG | fuzzy::IN_ING | fuzzy::IAN_IANG | fuzzy::UAN_UANG;
         }
         if self.nl {
-            fuzzy.push("n_l")
+            opts.fuzzy_pinyin.rules |= fuzzy::N_L;
         }
-        let mut v = json!({"version":1,"paths":paths,"enabled_schemes":["quanpin","shuangpin"],
-            "scheme":"quanpin","learning":self.learning,"personal_context":self.context,
-            "frequency":{"mode":if self.learning{"promote"}else{"disabled"},"trigger_count":2},
-            "next_word_prediction":false,"helpcode":{"enabled":false},"first_page_rows":self.count,
-            "punctuation":{"chinese":self.chinese,"paired":true,"lock":if self.chinese{"chinese"}else{"ascii"}},
-            "fuzzy_pinyin":fuzzy,"autocorrect":[],
-            "english":{"mixed_candidates":self.mixed,"minimum_prefix":4,"first_page_count":1,
-                       "learn_on_enter":false,"learn_typed_spellings_on_enter":false},
-            "local_modes":{"shift_letter_entry":false,"date_time_inline":false,"date_time_menu":false}});
-        if self.scheme != "quanpin" {
-            v["scheme"] = json!("shuangpin");
-            v["shuangpin"] = json!({"profile":self.scheme});
+        opts.autocorrect_types = request_autocorrect_mask(self.correct, self.correct);
+        opts.english.mixed_candidates = self.mixed;
+        opts.english.minimum_prefix = 4;
+        opts.english.first_page_count = 1;
+        if self.mixed && opts.scheme == SchemeType::Quanpin {
+            opts.multilingual_languages = vec![Language::Chinese, Language::English];
         }
-        v
+        opts.sentence_alternatives = true;
+        opts.local_modes.shift_letter_entry = false;
+        opts.local_modes.date_time_inline = false;
+        opts.local_modes.date_time_menu = false;
+        opts
     }
 }
 
@@ -101,8 +129,8 @@ pub struct Runtime {
     resources: PathBuf,
     work: PathBuf,
     personal: Option<PathBuf>,
-    plain: OnceCell<Value>,
-    learned: OnceCell<Value>,
+    plain: OnceCell<RuntimePaths>,
+    learned: OnceCell<RuntimePaths>,
 }
 impl Runtime {
     pub fn new(resources: PathBuf, work: PathBuf, personal: Option<PathBuf>) -> Result<Self> {
@@ -122,7 +150,7 @@ impl Runtime {
             self.personal.is_none(),
         )
     }
-    pub fn paths(&self, learning: bool) -> Result<&Value> {
+    pub fn paths(&self, learning: bool) -> Result<&RuntimePaths> {
         let (cell, path) = if learning {
             (&self.learned, self.personal.as_ref().ok_or(1)?)
         } else {
@@ -131,7 +159,25 @@ impl Runtime {
         if let Some(v) = cell.get() {
             return Ok(v);
         }
-        let value = ms::prepare(&self.resources, path)?;
+        let data = path.join("state");
+        let cache = path.join("cache");
+        for dir in [path, &data, &cache] {
+            if !dir.is_absolute() || dir.is_symlink() {
+                return Err(3);
+            }
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder.recursive(true).create(dir).map_err(|_| 3)?;
+        }
+        // Keep the generation used by 0.5. A version change without new data
+        // must not replace a user's working dictionary.
+        let value =
+            prepare_runtime_paths_for(&self.resources, &data, &cache, "quanpin-2_0_41", SCHEMES)
+                .map_err(|e| e.code().value() as i32)?;
         Ok(cell.get_or_init(|| value))
     }
 }

@@ -1,6 +1,6 @@
 //! C ABI for native frontends. Safety contract in input.h: handles are owned, single-threaded.
 //! The host copies a frame before invoking any reentrant UI calls.
-use crate::{config::Runtime, ms, session::Session};
+use crate::{config::Runtime, session::Session};
 use std::{
     ffi::{CStr, CString, c_char},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -80,13 +80,13 @@ pub unsafe extern "C" fn ink_runtime_free(rt: *mut Rc<Runtime>) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ink_clear(s: *mut Handle) {
     if let Some(h) = unsafe { s.as_mut() } {
-        h.session.clear();
+        let _ = catch_unwind(AssertUnwindSafe(|| h.session.clear()));
         h.strings = Default::default()
     }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn ink_shutdown() -> i32 {
-    ms::shutdown()
+    catch_unwind(msime_engine::shutdown).map_or(7, |_| 0)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ink_key(
@@ -102,7 +102,7 @@ pub unsafe extern "C" fn ink_key(
     }
     catch_unwind(AssertUnwindSafe(|| {
         let h = unsafe { &mut *s };
-        let r = match h.session.key(key, shift != 0, token, row) {
+        let (r, diagnostic) = match h.session.key(key, shift != 0, token, row) {
             Ok(r) => r,
             Err(e) => return e,
         };
@@ -120,14 +120,14 @@ pub unsafe extern "C" fn ink_key(
             *out = Frame {
                 token: p.token,
                 handled: r.handled as u32,
-                diagnostic: r.diagnostic,
+                diagnostic,
                 caret: p.caret as u32,
                 focus_end: p.focus_end as u32,
                 offset: p.offset,
                 selected: p.selected,
                 size: p.size,
                 count: p.words.len() as u32,
-                commit: save(0, &r.text),
+                commit: save(0, r.commit.as_deref().unwrap_or_default()),
                 raw: save(1, &p.raw),
                 display: save(2, &p.display),
                 words,

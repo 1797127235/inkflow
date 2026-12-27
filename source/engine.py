@@ -1,9 +1,11 @@
-"""Fetch the pinned, unmodified MSIME runtime and dictionary for Linux x86_64."""
+"""Fetch the pinned MSIME dictionary or collect notices for the native Rust build."""
 
 import hashlib
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tarfile
 import tempfile
 import urllib.request
@@ -45,25 +47,59 @@ def main():
             with tarfile.open(archive(name, digest)) as tar:
                 tar.extractall(tmp, filter="data")
             src = Path(tmp) / name.removesuffix(".tar.gz")
-            if name.startswith("msime-engine-data-"):
-                shutil.copytree(src, ROOT / "resources", dirs_exist_ok=True)
-                continue
-            for part in ("lib/libmsime_engine.so.1", "include/msime_engine.h"):
-                dest = (
-                    ROOT / part if part.startswith("lib/") else ROOT / "source" / part
-                )
-                dest.parent.mkdir(exist_ok=True)
-                shutil.copy2(src / part, dest)
-            notices = ROOT / "licenses"
-            for file in (
-                "LICENSE",
-                "SOURCE.txt",
-                "THIRD_PARTY_NOTICES.txt",
-                "README.md",
+            shutil.copytree(src, ROOT / "resources", dirs_exist_ok=True)
+
+
+def notices(dest):
+    """Use the locked native dependency graph, not a prebuilt library's credits."""
+    manifest = ROOT / "source/core/Cargo.toml"
+    graph = json.loads(
+        subprocess.check_output(
+            [
+                "cargo",
+                "+1.99.1",
+                "metadata",
+                "--format-version",
+                "1",
+                "--locked",
+                "--offline",
+                "--filter-platform",
+                "x86_64-unknown-linux-gnu",
+                "--manifest-path",
+                str(manifest),
+            ]
+        )
+    )
+    dest.mkdir(parents=True)
+    index = []
+    for package in graph["packages"]:
+        if package["id"] == graph["resolve"]["root"]:
+            continue
+        name, version = package["name"], package["version"]
+        source = Path(package["manifest_path"]).parent
+        url = f"https://crates.io/crates/{name}/{version}"
+        index.append(f"{name} {version}   {package['license']}   {url}")
+        folder = dest / f"{name}-{version}"
+        for item in source.iterdir():
+            if item.is_file() and item.name.lower().startswith(
+                ("license", "copying", "notice", "copyright")
             ):
-                shutil.copy2(src / file, notices)
-            shutil.copytree(src / "licenses", notices / "licenses", dirs_exist_ok=True)
+                folder.mkdir(exist_ok=True)
+                shutil.copy2(item, folder / item.name)
+        if name == "msime-engine":
+            shutil.copytree(source / "licenses", folder / "licenses")
+            shutil.copy2(source / "README.md", folder)
+    (dest / "SOURCE.txt").write_text(
+        "InkFlow native input core | Rust packages, licenses and corresponding source\n"
+        "Unmodified upstream packages. Dictionary notices are in resources/.\n\n"
+        + "\n".join(sorted(index))
+        + "\n",
+        encoding="utf-8",
+    )
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--notices":
+        notices(Path(sys.argv[2]))
+    else:
+        main()

@@ -1,20 +1,20 @@
 # InkFlow
 
-InkFlow 是一款本地运行的中文拼音输入法，支持全拼、五种双拼、个人词频学习、英文候选、全拼纠错和上屏前整句修改。Rust 输入核心调用水杉，Rune 负责绘制可定制的候选条。
+InkFlow 是一款本地运行的中文拼音输入法，支持全拼、五种双拼、个人词频学习、英文候选、全拼纠错和上屏前整句修改。Rust 输入核心直接调用水杉原生 API，Rune 负责绘制可定制的候选条。
 
-**v0.5.0 · Linux 试用版** 目前验证的平台是 Ubuntu 26.04 x86_64、GNOME Shell 50 Wayland、Fcitx5 5.1.19。尚未提供 Windows 或 macOS 版本。
+**v0.6.0 · Linux 试用版** 目前验证的平台是 Ubuntu 26.04 x86_64、GNOME Shell 50 Wayland、Fcitx5 5.1.19。尚未提供 Windows 或 macOS 版本。
 
 ![InkFlow 在文档光标下方显示青岚候选条](docs/preview.png)
 
 ## 先体验
 
-如果你已有打包好的 `InkFlow-0.5.0-Ubuntu26.04-x86_64.tar.gz`，完整解压，在解压后的目录执行 `bash start.sh`。工作台可以独立试打，不会自动安装插件或修改系统输入法。
+如果你已有打包好的 `InkFlow-0.6.0-Ubuntu26.04-x86_64.tar.gz`，完整解压，在解压后的目录执行 `bash start.sh`。工作台可以独立试打，不会自动安装插件或修改系统输入法。
 
 试试 `woyonggithub` 或 `nihoa`，分别会看到“我用 GitHub”和“你好”。工作台只预览候选，不读取或更新个人词库。
 
 - 安装后用 `bash try.sh` 打开系统试写。输入 `wojiaoxiaoming`，按 F2 进入整句编辑，按 5 把“明”改为“铭”，再回车提交“我叫小铭”。左右键可定位其他字，Esc 可退回拼音。
 - 工作台的“输入”页可开启本地词频学习，默认关闭。系统输入中两次选择 `xihu` 的“洗护”，之后会优先显示它。关闭学习恢复基础排序，卸载保留个人词库。
-- 全拼纠错和中英文混输默认开启。混输支持词典中的英文单词和一部分全拼后接英文的组合。回车保留普通组词的原文。双拼不使用全拼纠错。
+- 全拼纠错和中英文混输默认开启。全拼可以夹入词典中的英文单词，例如 `jintianxierustdaima` 的首选是“今天写 rust 代码”。回车保留普通组词的原文。双拼不使用全拼纠错。
 - 可以改颜色和字体，也可以直接编辑 TSX，控制布局、曲线、动画和点击区域。编辑出错时保留上一帧。
 - 内置 10 套日常横排和 5 套实验主题。可将主题另存副本、导出、导入和恢复旧版本。
 - “AI 设计”可复制提示词或连接兼容 Chat Completions 的接口。只有主动提交设计请求才会调用模型，打字与选词在本地完成。主题脚本可读取当前拼音，建议仅运行可信代码。
@@ -30,14 +30,14 @@ git clone https://github.com/1797127235/inkflow.git
 cd inkflow
 rustup toolchain install 1.99.1 --profile minimal --component rustfmt
 bash build.sh
-tar -xzf build/InkFlow-0.5.0-Ubuntu26.04-x86_64.tar.gz -C build/
-cd build/InkFlow-0.5.0-Ubuntu26.04-x86_64
+tar -xzf build/InkFlow-0.6.0-Ubuntu26.04-x86_64.tar.gz -C build/
+cd build/InkFlow-0.6.0-Ubuntu26.04-x86_64
 bash start.sh
 ```
 
 在源码目录完成构建后，也可直接运行 `bash scripts/start.sh` 预览。安装时请使用解压后的安装包，包内保留 `bash start.sh`、`bash install.sh` 等命令。
 
-首次构建会下载 [水杉 C API 与全拼词库](https://github.com/metasequoiaime/msime/releases/tag/msime-engine-capi-v0.1.2)、[Rune](https://github.com/anomalyco/rune)、[PsychoScript](https://github.com/anomalyco/psychoscript) 和 Cargo 依赖。版本和水杉归档的 SHA-256 见 [pins.json](source/pins.json)。构建不需要 sudo，也不会自动安装输入法。
+首次构建会下载 [水杉原生 Rust 引擎](https://crates.io/crates/msime-engine/0.2.0)、[全拼词库](https://github.com/metasequoiaime/msime/releases/tag/msime-engine-capi-v0.1.2)、[Rune](https://github.com/anomalyco/rune)、[PsychoScript](https://github.com/anomalyco/psychoscript) 和 Cargo 依赖。水杉引擎版本和依赖校验值见 [Cargo.lock](source/core/Cargo.lock)，词库和渲染框架版本见 [pins.json](source/pins.json)。构建不需要 sudo，也不会自动安装输入法。
 
 ## 开发与验证
 
@@ -54,7 +54,8 @@ tsc -p sdk/tsconfig.json
 | --- | --- |
 | [app](app) | GTK 工作台、场景预览和主题编辑，入口为 [studio.py](app/studio.py)，图标及插图位于 [assets](app/assets) |
 | [scripts](scripts) | 启动、试打、安装、卸载和主题管理脚本 |
-| [source/core](source/core) | Rust 输入核心与 C 接口，按键、候选、排序、预编辑和提交 |\n| [source/plugin](source/plugin) | Fcitx5 插件与水杉查词进程 |
+| [source/core](source/core) | 水杉原生会话与平台 C 接口，处理按键、候选页、预编辑和提交 |
+| [source/plugin](source/plugin) | Fcitx5 插件与水杉查词进程 |
 | [source/ui](source/ui) | Rust 渲染进程、主题热更新和几何命中测试 |
 | [extension](extension) | GNOME Shell 候选窗、光标定位和点击转发 |
 | [sdk](sdk) 和 [themes](themes) | 主题 SDK、示例和内置主题 |

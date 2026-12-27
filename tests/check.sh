@@ -16,7 +16,7 @@ done
 core=source/target-core/release/libinkflow_core.a
 if [[ -f "$core" ]]; then
     c++ -std=c++20 -Wall -Wextra -Isource/core tests/input.cpp "$core" -ldl -lpthread -lm \
-        -Llib -l:libmsime_engine.so.1 -Wl,-rpath,"$PWD/lib" -o "$tmp/replay"
+        -o "$tmp/replay"
     "$tmp/replay" "$PWD/resources" "$tmp/work" "$tmp/personal"
 else
     echo "Core replay needs a source build. Run bash build.sh in the repository first."

@@ -4,7 +4,7 @@
   "height": 56,
   "fontSize": 18,
   "weight": 600,
-  "maxChars": 6,
+  "maxChars": 12,
   "center": false,
   "fps": 0,
   "studioAccent": "#AA365B",

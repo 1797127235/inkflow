@@ -1,4 +1,4 @@
-# InkFlow 0.5.0
+# InkFlow 0.6.0
 
 面向 Ubuntu 26.04 x86_64、GNOME Shell 50 Wayland 和 Fcitx5 5.1.19 的本地试用版。安装包已包含水杉引擎与词库、Fcitx5 插件、Rune 渲染器、GNOME Shell 扩展、主题工作台、UI SDK 和本项目源码。
 
@@ -20,8 +20,8 @@ bash start.sh
 
 ## 系统输入和改字
 
-- 输入 `woyonggithub` 后按空格得到“我用 GitHub”。目前支持英文词典候选和部分全拼前缀加一个英文词的组合。数字在组词期间仍用于选词。
-- 输入 `nihoa` 会提示 `ni'hao`，空格确认“你好”，回车保留原文。全拼纠错尝试识别字母错序和邻键误触。已有完整词条优先。对部分长句，两种分段结果一致时会把新整句放在原候选前面。
+- 输入 `woyonggithub` 后按空格得到“我用 GitHub”。全拼模式下，英文词也可以放在开头或句中。试试 `firefoxliulanqi`（Firefox 浏览器）和 `jintianxierustdaima`（今天写 rust 代码）。英文识别与大小写取决于词典。数字在组词期间仍用于选词。
+- 输入 `nihoa` 会提示 `ni'hao`，空格确认“你好”，回车保留原文。全拼纠错尝试识别字母错序和邻键误触。开启纠错时，InkFlow 会在水杉已有的候选里优先保留匹配的简拼。长句有多种同音读法时，会参考开头的词典短语调整首选。
 - 输入 `wojiaoxiaoming`，按 F2 或 Ctrl + ←，用左右键定位，数字、空格或点击候选替换相应位置。按 5 把末字改成“铭”，再按回车提交。Esc 退回拼音，再按一次放弃。只能编辑上屏前的拼音整句。
 - 在“输入”页开启“本地词频学习”后，系统选词会影响下次排序。例如连续两次选择 `xihu` 的“洗护”。“学习词语搭配”依赖前一开关。两项默认关闭。工作台预览不会读取或训练个人词库。个人数据目录不可用时回退到基础排序。
 
@@ -60,7 +60,7 @@ bash start.sh
 | 星轨 | orbit | 环形排布，中心显示拼音和页码 |
 | 折扇 | fan | 朱红与米色扇面，按扇叶轮廓点选 |
 
-升级前请先用对应版本卸载脚本卸载已安装版本。较早的 Rune 拼音使用独立的应用标识和数据目录。已安装旧版时，请先在原工作台导出自定义主题，再用原安装包卸载旧版。仅试用过工作台时，无需卸载。新版不会自动搬移旧草稿或设置，可从“导入”打开原工作台导出的 .rune.json 文件。
+从 InkFlow v0.5 升级，请先用 v0.5 的卸载脚本卸载旧程序，再安装 v0.6。个人词库沿用原目录。较早的 Rune 拼音使用独立的应用标识和数据目录。已安装旧版时，请先在原工作台导出自定义主题，再用原安装包卸载旧版。仅试用过工作台时，无需卸载。新版不会自动搬移旧草稿或设置，可从“导入”打开原工作台导出的 .rune.json 文件。
 
 ## 安装与试写
 
@@ -107,7 +107,8 @@ bash theme.sh list
 | -、= 或 Page Up、Page Down | 前后翻页 |
 | ←、→、Home、End | 调整拼音中的编辑位置 |
 | 退格、Delete、Esc | 向前删除、向后删除、取消组词 |
-| F2 或 Ctrl + ← | 系统输入中进入整句修改 |\n| Enter | 普通组词时提交原文，改句时提交当前整句 |
+| F2 或 Ctrl + ← | 系统输入中进入整句修改 |
+| Enter | 普通组词时提交原文，改句时提交当前整句 |
 | 逗号、句点 | 输入中文标点 |
 
 请点击候选词或相应的扇叶。圆环中心等非候选区域允许点击穿透，可能改变下方应用的光标。长词根据主题的 maxChars 和 maxTextWidth 省略显示，实际提交完整内容。
@@ -120,12 +121,14 @@ bash theme.sh list
 bash "${XDG_DATA_HOME:-$HOME/.local/share}/inkflow/uninstall.sh"
 ```
 
-个人词库保存在用户数据目录下的 `inkflow-user`，通常是 `~/.local/share/inkflow-user`。关闭学习只恢复基础排序。卸载保留该目录和工作台设置。若要彻底清除个人词库，卸载后可移除此目录。\n\n卸载前会把 themes 目录备份至用户数据目录下的 inkflow-themes-时间戳 文件夹。卸载程序会删除此原型的插件、词库副本、状态目录、扩展及专属条目。如果组内默认输入法是 InkFlow，则优先选回 pinyin。若 Fcitx5 正在运行，会临时重启它。重新登录可清除已加载的扩展代码。
+个人词库保存在用户数据目录下的 `inkflow-user`，通常是 `~/.local/share/inkflow-user`。关闭学习只恢复基础排序。卸载保留该目录和工作台设置。若要彻底清除个人词库，卸载后可移除此目录。
+
+卸载前会把 themes 目录备份至用户数据目录下的 inkflow-themes-时间戳 文件夹。卸载程序会删除此原型的插件、词库副本、状态目录、扩展及专属条目。如果组内默认输入法是 InkFlow，则优先选回 pinyin。若 Fcitx5 正在运行，会临时重启它。重新登录可清除已加载的扩展代码。
 
 - 安装在用户数据目录（一般是 ~/.local/share）下的 inkflow、fcitx5/addon/inkflow.conf、fcitx5/inputmethod/inkflow.conf 和 gnome-shell/extensions/inkflow@local.prototype。
 - 在现有 Fcitx5 分组末尾增加一项，同时将扩展 UUID 写入 GNOME 的已启用列表。不会修改系统的输入模块环境变量。
 - 用户配置目录（一般是 ~/.config）下的 fcitx5/profile.before-inkflow-install-* 和 profile.before-inkflow-uninstall-* 是独立的配置备份。卸载保留备份。无需手工覆盖正常的 profile。
-- 安装本体约 158 MiB，初次加载会另建约 98 MiB 的运行词库。预览和启用学习时分别准备独立副本。建议至少留出 500 MiB 空间，另计压缩包与解压目录。
+- 安装本体约 167 MiB，初次加载会另建约 98 MiB 的运行词库。预览和启用学习时分别准备独立副本。建议至少留出 500 MiB 空间，另计压缩包与解压目录。
 - 应用入口位于用户数据目录的 applications/io.github.inkflow.Studio.desktop。卸载会移除该入口。inkflow-studio 子目录保留主题、草稿、历史和设置，默认路径为 ~/.local/share/inkflow-studio。退出后可清理 ~/.cache/inkflow-studio 预览缓存。设置了 XDG_DATA_HOME 或 XDG_CACHE_HOME 时请使用对应目录。
 
 ## 如果没看到候选窗

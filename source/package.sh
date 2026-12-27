@@ -15,11 +15,11 @@ cp --parents README.md build.sh scripts/{install,start,theme,try,uninstall}.sh \
     extension/{extension.js,placement.js,metadata.json} \
     sdk/{README.md,example.tsx.txt,graphics.ts,sdk.tsx,types.d.ts,celadon/index.tsx,celadon/manifest.json} \
     tests/{check.sh,test_themes.py,input.cpp} \
-    source/{README.md,prepare.py,engine.py,build.sh,package.sh,pins.json,include/msime_engine.h} \
+    source/{README.md,prepare.py,engine.py,build.sh,package.sh,pins.json} \
     source/core/{input.h,Cargo.toml,Cargo.lock,src/*.rs} \
     source/plugin/{inkflow.cpp,lookup.cpp} source/ui/{Cargo.toml,Cargo.lock,src/*.rs} \
     source/bindings/{generate.py,spec/*,generated/*,tools/Cargo.toml,tools/Cargo.lock,tools/src/*.rs} \
-    lib/{libinkflow.so,libmsime_engine.so.1,inkflow-lookup,inkflow-panel} "$dest"
+    lib/{libinkflow.so,inkflow-lookup,inkflow-panel} "$dest"
 # Keep the documented launch commands available in extracted packages.
 for cmd in start install theme try uninstall; do
     printf '%s\n' '#!/bin/sh' 'exec /bin/sh "$(dirname "$0")/scripts/'"$cmd"'.sh" "$@"' > "$dest/$cmd.sh"
@@ -30,7 +30,10 @@ for theme in jade paper lilac blossom brass tide apricot bamboo terminal dusk mi
     cp --parents "themes/$theme"/{index.tsx,manifest.json} "$dest"
 done
 cp themes/glass/palette.ts "$dest/themes/glass/"
-cp -r resources licenses "$dest/"
+cp -r resources "$dest/"
+mkdir -p "$dest/licenses"
+cp -r licenses/{Fcitx5-copyright,renderer} "$dest/licenses/"
+/usr/bin/python3 -B source/engine.py --notices "$dest/licenses/input"
 if [[ -n "$(find "$dest" -type l -print -quit)" ]]; then
     echo "Refusing to package symlinks" >&2
     exit 1

@@ -4,7 +4,7 @@
   "height": 50,
   "fontSize": 18,
   "weight": 600,
-  "maxChars": 6,
+  "maxChars": 12,
   "center": false,
   "fps": 0,
   "studioAccent": "#B64213",

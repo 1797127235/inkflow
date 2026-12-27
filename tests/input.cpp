@@ -52,6 +52,11 @@ int main(int argc, char **argv) {
         r.first("我用 GitHub");
         r.commit(INK_PICK, "我用 GitHub");
         r.commit(',', "，");
+        r.type("jintianxierustdaima");
+        r.first("今天写 rust 代码");
+        r.commit(INK_PICK, "今天写 rust 代码");
+        r.type("firefoxliulanqi");
+        r.commit(' ', "Firefox 浏览器");
         r.type("nihoa");
         r.first("你好");
         assert(f.display == "nihoa → ni'hao"sv);

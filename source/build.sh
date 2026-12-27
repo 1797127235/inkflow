@@ -6,13 +6,12 @@ mkdir -p build
 case "${1:-both}" in
   plugin|both)
     cargo +1.99.1 build --manifest-path core/Cargo.toml --target-dir "$PWD/target-core" --release --locked
-    core=("$PWD/target-core/release/libinkflow_core.a" -Wl,--exclude-libs,ALL -lpthread -ldl -lm)
+    core=("$PWD/target-core/release/libinkflow_core.a" -Wl,--exclude-libs,ALL,--gc-sections -s -lpthread -ldl -lm)
     c++ -std=c++20 -Wall -Wextra -O2 -fPIC -shared -fvisibility=hidden -Wl,-z,defs \
-      -I"$inc/Core" -I"$inc/Config" -I"$inc/Utils" -I"$inc/Module" -Iinclude plugin/inkflow.cpp \
-      -o build/libinkflow.so "${core[@]}" -L../lib -l:libmsime_engine.so.1 -Wl,-rpath,'$ORIGIN' \
+      -I"$inc/Core" -I"$inc/Config" -I"$inc/Utils" -I"$inc/Module" plugin/inkflow.cpp \
+      -o build/libinkflow.so "${core[@]}" \
       -l:libFcitx5Core.so.7 -l:libFcitx5Config.so.6 -l:libFcitx5Utils.so.2
-    cp -L ../lib/libmsime_engine.so.1 build/
-    c++ -std=c++20 -Wall -Wextra -O2 -Iinclude plugin/lookup.cpp -o build/inkflow-lookup "${core[@]}" -L../lib -l:libmsime_engine.so.1 -Wl,-rpath,'$ORIGIN'
+    c++ -std=c++20 -Wall -Wextra -O2 plugin/lookup.cpp -o build/inkflow-lookup "${core[@]}"
     ;;
   ui) ;;
   *) echo 'build.sh [plugin|ui|both]'; exit 2 ;;

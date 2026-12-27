@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Package only the application and its sources. Never include local settings or build caches.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/../.."
 version=$(/usr/bin/python3 -c 'import json; print(json.load(open("source/pins.json"))["version"])')
 name="InkFlow-$version-Ubuntu26.04-x86_64"
 output=${INKFLOW_PACKAGE_DIR:-"$PWD/build"}
@@ -10,19 +10,22 @@ tmp=$(mktemp -d "$output/pack.XXXXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 dest="$tmp/$name"
 mkdir "$dest"
-cp --parents README.md build.sh scripts/{install,start,theme,uninstall,mcp}.sh \
-    app/shortcuts.conf app/vocabulary.txt app/dictionaries/*.tsv scripts/manage.py \
+cp --parents README.md build.sh source/linux/installer/{install,start,theme,uninstall,mcp}.sh \
+    app/shortcuts.conf app/vocabulary.txt app/dictionaries/*.tsv source/linux/installer/manage.py \
     app/assets/inkflow.svg sdk/tsconfig.json docs/*.md docs/themes/{dark,light}.png \
     docs/themes/{obsidian,liquid,sumi,aurora,mono,retro}.json \
-    extension/{extension.js,placement.js,metadata.json} \
+    source/linux/extension/{extension.js,placement.js,metadata.json} \
     sdk/{README.md,example.tsx.txt,graphics.ts,sdk.tsx,types.d.ts,celadon/index.tsx,celadon/manifest.json} \
     tests/{terms.tsv,tatoeba.awk,compare.cpp,compare.sh,context.tsv,chat.awk,quality.sh,quality.tsv,check.sh,isolated.sh,bus.conf,input.cpp,latency.cpp} \
-    source/{Cargo.toml,Cargo.lock,cache.sh,kache.toml,README.md,prepare.py,engine.py,build.sh,package.sh,pins.json} \
+    source/{Cargo.toml,Cargo.lock,README.md,engine.py,prepare.py,pins.json} source/windows/README.md source/linux/{README.md,cache.sh,kache.toml,build.sh,package.sh} \
     source/desktop/{Cargo.toml,src/*.rs,src/registry.json,src/bin/*.rs,src/settings/*.rs} \
     source/core/{input.h,Cargo.toml,examples/quality.rs,src/*.rs,src/bin/*.rs} \
-    source/plugin/{Makefile,inkflow.cpp,health.h,lookup.cpp,shortcuts.h,applications.h} source/ui/{Cargo.toml,src/*.rs} \
+    source/linux/plugin/{Makefile,inkflow.cpp,health.h,lookup.cpp,shortcuts.h,applications.h} source/ui/{Cargo.toml,src/*.rs} \
     source/bindings/{generate.py,spec/*,generated/*,tools/Cargo.toml,tools/Cargo.lock,tools/src/*.rs} \
     lib/{libinkflow_core.so,glibc-hwcaps/x86-64-v3/libinkflow_core.so,libinkflow.so,inkflow-lookup,inkflow-dict,inkflow-panel,inkflow-settings,inkflow-mcp,inkflow-config} "$dest"
+# Preserve the runtime layout used by existing installations and upgrades.
+cp -r "$dest/source/linux/installer" "$dest/scripts"
+cp -r "$dest/source/linux/extension" "$dest/extension"
 # Keep the documented launch commands available in extracted packages.
 for cmd in start install theme uninstall mcp; do
     # shellcheck disable=SC2016

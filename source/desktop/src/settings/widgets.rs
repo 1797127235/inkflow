@@ -68,6 +68,7 @@ pub fn nav(title: &'static str, icon: &str, i: usize, sel: bool) -> El {
         .child(label(title, color))
         .on_press(move |s: &mut State| s.page(i))
 }
+#[cfg(not(windows))]
 pub fn win_button(id: &'static str, title: &str, action: fn(&mut Tx)) -> El {
     el().key(id)
         .role("button")

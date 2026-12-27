@@ -93,7 +93,18 @@ SDK 的 `tile` 接收这条路径。主题可以按 Rune 测出的文字宽度�
 
 ## 安装与试用
 
-当前提供 Linux 桌面版，目标环境为 **Ubuntu 26.04 x86_64、GNOME Shell 50、Wayland、Fcitx5 ≥ 5.1.19**。
+| 平台 | 状态 | 构建与安装 |
+| --- | --- | --- |
+| Linux x86_64 | 桌面版，含 Rune 主题和 MCP | [Linux 指南](source/linux/README.md) · `bash build.sh` |
+| Windows 11 x64 | 开发预览，含安装程序、托盘、Rune 设置、TSX 主题和 MCP，待实机验收 | [Windows 指南](source/windows/README.md) · [签名与验收](source/windows/release/README.md) · `./build.ps1 -Test` |
+
+### Windows 11 x64 预览版
+
+运行 `InkFlow-Windows11-x64-Setup.exe`，从开始菜单打开 InkFlow，按 Win + 空格切换输入法。左击托盘打开 Rune 设置中心，右击可开启登录启动。另提供 ZIP 和 PowerShell 安装脚本。预览版尚未签名，实机验证步骤见 [Windows 指南](source/windows/README.md)。可配置输入偏好、快捷键、场景、词库与主题，也可在「AI 连接」中授权本地 MCP 客户端。MCP 默认关闭。
+
+### Linux 桌面版
+
+目标环境为 **Ubuntu 26.04 x86_64、GNOME Shell 50、Wayland、Fcitx5 ≥ 5.1.19**。
 
 <details>
 <summary>安装 Ubuntu 运行依赖</summary>
@@ -123,7 +134,7 @@ bash build.sh
 cd build
 ```
 
-安装包位于仓库的 `build/` 目录。[构建说明](source/README.md#从源码重新构建) · [缓存管理](source/README.md#构建缓存与隔离测试)
+安装包位于仓库的 `build/` 目录。[构建说明](source/linux/README.md#从源码重新构建) · [缓存管理](source/linux/README.md#构建缓存与隔离测试)
 
 </details>
 

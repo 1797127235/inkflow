@@ -1,6 +1,7 @@
 //! Only manifest + named TS(X) sources cross the theme boundary.
 use super::*;
 use sha2::{Digest, Sha256};
+#[cfg(not(windows))]
 use std::process::{Command, Stdio};
 pub const STOCK: [&str; 16] = [
     "nocturne", "jade", "paper", "lilac", "blossom", "brass", "tide", "apricot", "bamboo",
@@ -118,9 +119,19 @@ impl Store {
             .unwrap_or("nocturne")
             .to_string()
     }
+    fn theme_dir(&self, key: &str) -> PathBuf {
+        #[cfg(windows)]
+        {
+            let user = self.base.join("themes").join(key);
+            if user.is_dir() {
+                return user;
+            }
+        }
+        self.active_root().join("themes").join(key)
+    }
     pub fn files(&self, key: &str) -> Result<V> {
         ensure!(id(key), "无效主题编号");
-        let dir = self.active_root().join("themes").join(key);
+        let dir = self.theme_dir(key);
         let mut files = json!({});
         if !dir.exists() && key.starts_with("studio-") {
             files = self.load(&format!("themes/{key}.json"));
@@ -142,6 +153,8 @@ impl Store {
         let mut keys = STOCK.map(String::from).to_vec();
         for (root, suffix) in [
             (self.active_root().join("themes"), ""),
+            #[cfg(windows)]
+            (self.base.join("themes"), ""),
             (self.home.join("themes"), ".json"),
         ] {
             if let Ok(entries) = fs::read_dir(root) {
@@ -192,6 +205,13 @@ impl Store {
         );
         Ok(files)
     }
+    #[cfg(windows)]
+    pub fn check_theme(&self, files: &V) -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        write_dir(&temp.path().join("InkFlow/themes/draft"), files)?;
+        self.validate_draft(temp.path())
+    }
+    #[cfg(not(windows))]
     pub fn check_theme(&self, files: &V) -> Result<()> {
         let temp = tempfile::tempdir()?;
         write_dir(temp.path(), files)?;
@@ -260,6 +280,7 @@ impl Store {
     fn publish_files(&self, key: &str, files: &V) -> Result<()> {
         ensure!(id(key), "无效主题编号");
         let dir = self.base.join("themes");
+        fs::create_dir_all(&dir)?;
         let staging = tempfile::Builder::new()
             .prefix(".publish-")
             .tempdir_in(&dir)?;
@@ -272,7 +293,7 @@ impl Store {
     pub fn select(&self, key: &str) -> Result<()> {
         ensure!(id(key), "无效主题编号");
         if self.installed() {
-            if !self.base.join("themes").join(key).is_dir() {
+            if !self.theme_dir(key).is_dir() {
                 let files = self.files(key)?;
                 self.check_theme(&files)?;
                 self.publish_files(key, &files)?;

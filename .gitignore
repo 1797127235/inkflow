@@ -28,3 +28,5 @@ __pycache__/
 /source/core/target/
 /source/target-core/
 /source/desktop/target/
+/source/windows/target/
+/source/linux/build/

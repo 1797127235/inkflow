@@ -11,9 +11,13 @@ use std::{
 };
 use tempfile::NamedTempFile;
 pub mod collections;
+#[cfg_attr(windows, path = "../../windows/desktop/health.rs")]
 pub mod health;
 pub mod lexicon;
 pub mod themes;
+#[cfg(windows)]
+#[path = "../../windows/desktop/mod.rs"]
+mod windows;
 
 pub const IDENT: &str = "InkFlow 0.18";
 pub const POLICIES: [&str; 8] = [
@@ -45,8 +49,17 @@ pub const GROUPS: [&str; 6] = [
     "packs",
     "phrases",
 ];
-pub static REG: LazyLock<V> =
-    LazyLock::new(|| serde_json::from_str(include_str!("registry.json")).unwrap());
+pub static REG: LazyLock<V> = LazyLock::new(|| {
+    let reg: V = serde_json::from_str(include_str!("registry.json")).unwrap();
+    #[cfg(windows)]
+    let reg = {
+        let mut r = reg;
+        r["settings"]["personal"]["default"] = json!(false);
+        windows::omit_unsupported(&mut r);
+        r
+    };
+    reg
+});
 pub static DEFAULT: LazyLock<V> = LazyLock::new(|| {
     let mut d =
         json!({"settings":{},"shortcuts":{},"applications":{},"scenes":{},"packs":{},"phrases":{}});
@@ -55,8 +68,16 @@ pub static DEFAULT: LazyLock<V> = LazyLock::new(|| {
     }
     for line in include_str!("../../../app/shortcuts.conf").lines() {
         if let Some((k, v)) = line.split_once('=') {
+            #[cfg(windows)]
+            if REG["shortcuts"].get(k).is_none() && k != "pending" {
+                continue;
+            }
             d["shortcuts"][k] = json!(v);
         }
+    }
+    #[cfg(windows)]
+    {
+        d["shortcuts"]["switch"] = json!("Control+space");
     }
     d
 });
@@ -136,6 +157,7 @@ pub fn decode(raw: &V) -> V {
     out
 }
 
+#[cfg(not(windows))]
 #[link(name = "xkbcommon")]
 unsafe extern "C" {
     fn xkb_keysym_from_name(name: *const std::ffi::c_char, flags: u32) -> u32;
@@ -175,9 +197,17 @@ pub fn validate_keys(keys: &V) -> Result<()> {
                     .eq(mods.iter().copied()),
                 "修饰键顺序为 Control、Alt、Super、Shift"
             );
-            let c = std::ffi::CString::new(key)?;
-            // SAFETY: c is NUL-terminated and lives through the synchronous XKB call.
-            let sym = unsafe { xkb_keysym_from_name(c.as_ptr(), 0) };
+            #[cfg(windows)]
+            let sym = match windows::vk(key) {
+                n @ 0x70..=0x87 => n - 0x70 + 0xffbe,
+                n => n,
+            };
+            #[cfg(not(windows))]
+            let sym = {
+                let c = std::ffi::CString::new(key)?;
+                // SAFETY: c is NUL-terminated and lives through the synchronous XKB call.
+                unsafe { xkb_keysym_from_name(c.as_ptr(), 0) }
+            };
             ensure!(sym != 0 && sym != 0xffffff, "无效按键 {key}");
             if ["Shift_", "Control_", "Alt_", "Super_", "Meta_", "ISO_"]
                 .iter()
@@ -225,7 +255,11 @@ pub struct Store {
     pub base: PathBuf,
     pub home: PathBuf,
 }
+#[cfg(not(windows))]
 impl Store {
+    pub fn mcp_path(&self) -> PathBuf {
+        self.base.join("mcp.sh")
+    }
     pub fn open() -> Result<Self> {
         let root = env::current_exe()?
             .parent()
@@ -263,6 +297,8 @@ impl Store {
         f.lock()?;
         Ok(f)
     }
+}
+impl Store {
     pub fn load(&self, name: &str) -> V {
         read(&self.home.join(name), 1_200_000)
             .ok()
@@ -390,6 +426,13 @@ impl Store {
         collections::describe(&mut out, &data, &perm, export);
         Ok(out)
     }
+    fn input_path(&self) -> PathBuf {
+        self.base.join(if cfg!(windows) {
+            "work/input.conf"
+        } else {
+            "input.conf"
+        })
+    }
     pub fn publish(&self, p: &V, fields: &V) -> Result<()> {
         let s = &p["settings"];
         collections::validate(p)?;
@@ -423,12 +466,18 @@ impl Store {
                 for g in ["packs", "scenes"] {
                     lines += &format!("{g}={}\n", p[g]);
                 }
-                put(&self.base.join("input.conf"), lines)?;
+                put(&self.input_path(), lines)?;
             }
         }
         if fields.get("shortcuts").is_some() {
             self.save("keymap.json", &p["shortcuts"])?;
             if installed {
+                #[cfg(windows)]
+                put(
+                    &self.home.join("keys.conf"),
+                    windows::keymap(&p["shortcuts"])?,
+                )?;
+                #[cfg(not(windows))]
                 put(&self.base.join("keymap.conf"), lines(&p["shortcuts"]))?;
             }
         }
@@ -625,13 +674,19 @@ impl Store {
         );
         // Preserve existing bindings when importing settings from older versions.
         let mut migrated = raw.clone();
+        #[cfg(windows)]
+        windows::omit_unsupported(&mut migrated);
         if let Some(settings) = migrated["settings"].as_object_mut() {
             settings.entry("frequency_mode").or_insert(json!("promote"));
+            #[cfg(not(windows))]
             settings.entry("reselect").or_insert(json!("0"));
             settings.entry("learn_english").or_insert(json!("0"));
         }
         if let Some(keys) = migrated["shortcuts"].as_object_mut() {
             for name in ["erase_syllable", "reselect"] {
+                if DEFAULT["shortcuts"].get(name).is_none() {
+                    continue;
+                }
                 let default = &DEFAULT["shortcuts"][name];
                 let taken = keys
                     .values()

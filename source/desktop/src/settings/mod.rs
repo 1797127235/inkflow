@@ -8,7 +8,9 @@ use rune::{
     Tx, col, el, row, text, text_input,
 };
 use serde_json::{Value as V, json};
-use std::{fs, path::PathBuf, process::Command, time::Duration};
+#[cfg(not(windows))]
+use std::process::Command;
+use std::{fs, path::PathBuf, time::Duration};
 mod dialogs;
 mod icons;
 mod pages;
@@ -83,14 +85,21 @@ enum Dialog {
     ImportProfile,
     RestoreWeights,
     ResetWeight,
-    Word { delete: bool },
-    Adjust { remove: bool },
+    Word {
+        delete: bool,
+    },
+    Adjust {
+        remove: bool,
+    },
     Vocab,
     Phrase,
     PackImport(bool),
     DeleteEntry(&'static str),
     Packs,
-    Batch { remove: bool },
+    Batch {
+        remove: bool,
+    },
+    #[cfg(not(windows))]
     Install,
 }
 struct State {
@@ -447,6 +456,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         ));
     }
     sidebar = sidebar.child(el().grow(1.).w_full().window_drag());
+    #[cfg(not(windows))]
     if !s.installed {
         let caption = if s.db.base.join(".managed").is_file() {
             "升级 InkFlow"
@@ -492,6 +502,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .on_press(|s: &mut State| s.dialog = Some(Dialog::Reset)),
         );
     }
+    #[cfg(windows)]
+    let top = el().h(16.);
+    #[cfg(not(windows))]
     let top = row()
         .w_full()
         .h(36.)
@@ -570,6 +583,13 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
 }
 pub fn run() -> Result<()> {
     let db = Store::open()?;
+    #[cfg(windows)]
+    {
+        db.initialize()?;
+        if std::env::args().nth(1).as_deref() == Some("--initialize") {
+            return Ok(());
+        }
+    }
     // One native window per installation, with activation on repeated launches.
     fs::create_dir_all(&db.home)?;
     let lock = fs::OpenOptions::new()
@@ -587,8 +607,9 @@ pub fn run() -> Result<()> {
         on_key: Some(dialogs::on_key),
         ..AppSpec::new("InkFlow", (940., 630.), State::new, view)
     };
-    let app = App::new(spec)
-        .color_scheme(rune::ColorScheme::Dark)
+    let app = App::new(spec).color_scheme(rune::ColorScheme::Dark);
+    #[cfg(not(windows))]
+    let app = app
         .titlebar(rune::Titlebar::new(36.).controls(false).own_frame(true))
         .chrome(rune::Chrome {
             full_size_content: true,
@@ -607,6 +628,9 @@ pub fn run() -> Result<()> {
         let h = worker.clone();
         let root = home.clone();
         h.update(|s, tx| {
+            #[cfg(windows)]
+            tx.set_font_families("Microsoft YaHei UI, Microsoft YaHei, Segoe UI", "Consolas");
+            #[cfg(not(windows))]
             tx.set_font_families("Noto Sans CJK SC, Inter", "monospace");
             s.refresh();
         });

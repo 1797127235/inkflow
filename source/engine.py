@@ -68,31 +68,22 @@ def main():
     shutil.copy2(path, ROOT / "resources" / model["name"])
 
 
-def notices(dest):
+def notices(dest, target="x86_64-unknown-linux-gnu", windows=False):
     """Use the locked native dependency graph, not a prebuilt library's credits."""
-    manifest = ROOT / "source/Cargo.toml"
-    graph = json.loads(
-        subprocess.check_output(
-            [
-                "cargo",
-                "+1.99.1",
-                "metadata",
-                "--format-version",
-                "1",
-                "--locked",
-                "--offline",
-                "--filter-platform",
-                "x86_64-unknown-linux-gnu",
-                "--manifest-path",
-                str(manifest),
-            ]
-        )
-    )
+    def packages(manifest, *features):
+        graph = json.loads(subprocess.check_output([
+            "cargo", "+1.99.1", "metadata", *features, "--format-version", "1",
+            "--locked", "--offline", "--filter-platform", target,
+            "--manifest-path", str(ROOT / manifest),
+        ]))
+        return {p["id"]: p for p in graph["packages"] if p["id"] not in graph["workspace_members"]}
+
+    deps = packages("source/Cargo.toml")
+    if windows:
+        deps.update(packages("source/windows/Cargo.toml", "--features", "panel"))
     dest.mkdir(parents=True)
     index = []
-    for package in graph["packages"]:
-        if package["id"] in graph["workspace_members"]:
-            continue
+    for package in deps.values():
         name, version = package["name"], package["version"]
         source = Path(package["manifest_path"]).parent
         url = (

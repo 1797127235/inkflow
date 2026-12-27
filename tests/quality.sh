@@ -2,7 +2,7 @@
 # Run one fixed corpus in two isolated, unpersonalized sessions.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source source/cache.sh
+source source/linux/cache.sh
 inkflow_lock_cache
 inkflow_prepare
 tmp=$(mktemp -d)

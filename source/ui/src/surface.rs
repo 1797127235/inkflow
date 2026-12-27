@@ -1,4 +1,4 @@
-use inkflow_panel::join::{Panel, W};
+use crate::join::{Panel, W};
 use rune::{
     gpu,
     render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer},
@@ -86,6 +86,12 @@ impl Painter {
         let renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
         let surface = Surface::new(&gpu, height);
         Self::Animated(Box::new((gpu, renderer, surface)))
+    }
+    pub fn try_gpu(height: usize) -> Result<Self, String> {
+        let gpu = Gpu::try_new(Gpu::instance(), None)?;
+        let renderer = Renderer::try_new(&gpu.device, OFFSCREEN_FORMAT)?;
+        let surface = Surface::new(&gpu, height);
+        Ok(Self::Animated(Box::new((gpu, renderer, surface))))
     }
     // Discard transient pixels without tearing down the renderer, font
     // atlas, GPU device, or the currently loaded theme.

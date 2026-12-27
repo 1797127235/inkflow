@@ -341,7 +341,7 @@ bash "${XDG_DATA_HOME:-$HOME/.local/share}/inkflow/uninstall.sh"
 - 安装在用户数据目录（一般是 ~/.local/share）下的 inkflow、fcitx5/addon/inkflow.conf、fcitx5/inputmethod/inkflow.conf 和 gnome-shell/extensions/inkflow@local.prototype。
 - 在现有 Fcitx5 分组末尾增加一项，同时将扩展 UUID 写入 GNOME 的已启用列表。不会修改系统的输入模块环境变量。
 - 用户配置目录（一般是 ~/.config）下的 fcitx5/profile.before-inkflow-install-* 和 profile.before-inkflow-uninstall-* 是独立的配置备份。卸载保留备份。无需手工覆盖正常的 profile。
-- 基础词库和个人词库分别使用独立副本。升级时还需为旧文件暂存、压缩包与解压目录预留空间。源码构建缓存另计，详见[构建缓存与隔离测试](../source/README.md#构建缓存与隔离测试)。
+- 基础词库和个人词库分别使用独立副本。升级时还需为旧文件暂存、压缩包与解压目录预留空间。源码构建缓存另计，详见[构建缓存与隔离测试](../source/linux/README.md#构建缓存与隔离测试)。
 - 应用入口位于用户数据目录的 applications/io.github.inkflow.Studio.desktop。卸载会移除该入口。设置、应用规则、AI 授权和修改历史保留在 `${XDG_DATA_HOME:-$HOME/.local/share}/inkflow-studio`。卸载前请在「AI 连接」关闭不再需要的授权。
 
 ## 查看输入延迟与恢复候选窗

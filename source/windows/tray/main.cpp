@@ -1,0 +1,355 @@
+#include "../ipc/status.h"
+#include "../tsf/preferences.h"
+#include <shellapi.h>
+#include <algorithm>
+#include <string>
+
+namespace {
+using namespace status;
+constexpr UINT iconMsg = WM_APP + 63;
+constexpr UINT refresh = 1, dismiss = 2;
+constexpr wchar_t runKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t runName[] = L"InkFlow Preview";
+const UINT taskbar = RegisterWindowMessageW(L"TaskbarCreated");
+std::wstring root, exe;
+HWND window{}, badge{};
+HFONT font{};
+HANDLE host{}, job{};
+DWORD ownerThread{};
+Mode mode = Idle;
+NOTIFYICONDATAW icon{};
+bool registered{};
+ULONGLONG retryAt{};
+unsigned failures{};
+
+std::wstring startupCommand() { return L"\"" + exe + L"\" --login"; }
+bool startupEnabled() {
+    wchar_t value[2048]{};
+    DWORD len = sizeof(value);
+    return RegGetValueW(HKEY_CURRENT_USER, runKey, runName, RRF_RT_REG_SZ, nullptr, value, &len)
+               == ERROR_SUCCESS && !_wcsicmp(value, startupCommand().c_str());
+}
+bool startup(bool enable) {
+    if (!enable)
+        return !startupEnabled() || RegDeleteKeyValueW(HKEY_CURRENT_USER, runKey, runName) == ERROR_SUCCESS;
+    DWORD size{};
+    auto rc = RegGetValueW(HKEY_CURRENT_USER, runKey, runName, RRF_RT_ANY, nullptr, nullptr, &size);
+    if (rc != ERROR_FILE_NOT_FOUND && !startupEnabled()) return false;
+    auto command = startupCommand();
+    return RegSetKeyValueW(HKEY_CURRENT_USER, runKey, runName, REG_SZ, command.c_str(),
+                           DWORD((command.size()+1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+}
+
+// Only control the processes we started. The job closes the host and its
+// renderer even if Explorer ends the tray during sign-out.
+HANDLE launch(const wchar_t *name, const wchar_t *args, bool supervised = false) {
+    std::wstring path = root + name;
+    auto command = L"\"" + path + L"\" " + args;
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW | (supervised ? CREATE_SUSPENDED : 0),
+                        nullptr, root.c_str(), &si, &pi))
+        return nullptr;
+    if (supervised && (!AssignProcessToJobObject(job, pi.hProcess) ||
+                       ResumeThread(pi.hThread) == DWORD(-1))) {
+        TerminateProcess(pi.hProcess, 1);
+        CloseHandle(pi.hProcess);
+        pi.hProcess = nullptr;
+    }
+    CloseHandle(pi.hThread);
+    return pi.hProcess;
+}
+
+void settings() {
+    if (HANDLE p = launch(L"InkFlow-Settings.exe", L""))
+        CloseHandle(p);
+    else
+        MessageBoxW(nullptr, L"无法打开设置中心，请检查安装目录。", L"InkFlow", MB_ICONERROR);
+}
+
+void stop() {
+    if (job) {
+        CloseHandle(job);
+        job = nullptr;
+    }
+    if (host) {
+        WaitForSingleObject(host, 2000);
+        CloseHandle(host);
+        host = nullptr;
+    }
+}
+
+void start() {
+    job = CreateJobObjectW(nullptr, nullptr);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+        host = launch(L"InkFlow-Host.exe", L"", true);
+    if (!host)
+        stop();
+    retryAt = GetTickCount64() + 2000;
+}
+
+const wchar_t *label(Mode value) {
+    switch (value) {
+    case Chinese: return L"中文";
+    case English: return L"英文";
+    case PrivateChinese: return L"中文 · 无痕";
+    case PrivateEnglish: return L"英文 · 无痕";
+    case Offline: return L"输入服务未连接";
+    default: return L"待命";
+    }
+}
+
+HICON glyph(Mode value) {
+    if (value == Idle)
+        return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101),
+                                            IMAGE_ICON, 32, 32, 0));
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc) return nullptr;
+    BITMAPINFO info{};
+    info.bmiHeader = {sizeof(BITMAPINFOHEADER), 32, -32, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
+    DWORD *pixels{};
+    auto color = CreateDIBSection(dc, &info, DIB_RGB_COLORS, reinterpret_cast<void **>(&pixels), nullptr, 0);
+    if (!color) { DeleteDC(dc); return nullptr; }
+    auto old = SelectObject(dc, color);
+    bool priv = value == PrivateChinese || value == PrivateEnglish;
+    SetBkColor(dc, value == Offline ? RGB(178,48,47) : priv ? RGB(105,54,169) : RGB(28,41,60));
+    SetTextColor(dc, RGB(255,255,255));
+    RECT r{0,0,32,32};
+    ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &r, nullptr, 0, nullptr);
+    auto face = CreateFontW(-25,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,
+                            ANTIALIASED_QUALITY,0,L"Microsoft YaHei UI");
+    auto oldFace = SelectObject(dc, face);
+    auto text = value == Offline ? L"!" : value == English || value == PrivateEnglish ? L"A" : L"中";
+    DrawTextW(dc, text, -1, &r, DT_CENTER|DT_VCENTER|DT_SINGLELINE);
+    GdiFlush();
+    for (int i = 0; i < 1024; ++i)
+        pixels[i] |= 0xff000000;
+    SelectObject(dc, oldFace);
+    SelectObject(dc, old);
+    BYTE clear[128]{};
+    auto mask = CreateBitmap(32,32,1,1,clear);
+    ICONINFO data{TRUE,0,0,mask,color};
+    auto result = CreateIconIndirect(&data);
+    DeleteObject(mask);
+    DeleteObject(face);
+    DeleteObject(color);
+    DeleteDC(dc);
+    return result;
+}
+
+void update(Mode next) {
+    if (registered && mode == next) return;
+    mode = next;
+    auto previous = icon.hIcon;
+    icon.hIcon = glyph(mode);
+    swprintf_s(icon.szTip, L"InkFlow · %ls", label(mode));
+    registered = Shell_NotifyIconW(registered ? NIM_MODIFY : NIM_ADD, &icon) != FALSE;
+    if (previous) DestroyIcon(previous);
+}
+
+void notify(const wchar_t *text) {
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    HWND foreground = GetForegroundWindow();
+    if (!GetMonitorInfoW(MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST), &mi))
+        return;
+    UINT dpi = foreground ? GetDpiForWindow(foreground) : 96;
+    auto px = [dpi](int i) { return MulDiv(i, dpi ? dpi : 96, 96); };
+    int w = px(196), h = px(46);
+    SetWindowTextW(badge, text);
+    auto face = CreateFontW(-px(17),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,
+                            ANTIALIASED_QUALITY,0,L"Microsoft YaHei UI");
+    SendMessageW(badge, WM_SETFONT, WPARAM(face), TRUE);
+    if (font) DeleteObject(font);
+    font = face;
+    auto region = CreateRoundRectRgn(0,0,w+1,h+1,px(24),px(24));
+    if (!SetWindowRgn(badge, region, TRUE)) DeleteObject(region);
+    SetWindowPos(badge, HWND_TOPMOST, (mi.rcWork.left+mi.rcWork.right-w)/2,
+                 mi.rcWork.bottom-px(100), w, h, SWP_SHOWWINDOW|SWP_NOACTIVATE);
+    SetTimer(window, dismiss, 1050, nullptr);
+}
+
+void menu() {
+    enum { Open = 1, Theme, Login, Restart, Quit };
+    HMENU m = CreatePopupMenu();
+    auto caption = std::wstring(L"InkFlow    ") + label(mode);
+    AppendMenuW(m, MF_GRAYED, 0, caption.c_str());
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, 0, Open, L"设置中心");
+    AppendMenuW(m, 0, Theme, L"切换下一个主题");
+    AppendMenuW(m, startupEnabled() ? MF_CHECKED : 0, Login, L"登录时自动启动");
+    AppendMenuW(m, 0, Restart, L"重启输入服务");
+    AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(m, 0, Quit, L"退出 InkFlow");
+    SetMenuDefaultItem(m, Open, FALSE);
+    POINT p{};
+    GetCursorPos(&p);
+    SetForegroundWindow(window);
+    int choice = TrackPopupMenu(m, TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTBUTTON,
+                                p.x, p.y, 0, window, nullptr);
+    PostMessageW(window, WM_NULL, 0, 0);
+    DestroyMenu(m);
+    switch (choice) {
+    case Open: settings(); break;
+    case Theme: Preferences().cycle(); notify(L"已切换全局主题"); break;
+    case Login:
+        if (startup(!startupEnabled()))
+            notify(startupEnabled() ? L"已开启登录启动" : L"已关闭登录启动");
+        else notify(L"无法修改登录启动");
+        break;
+    case Restart:
+        stop(); failures = 0; start(); update(host ? Idle : Offline);
+        notify(host ? L"正在重启输入服务" : L"重启失败");
+        break;
+    case Quit: PostMessageW(window, WM_CLOSE, 0, 0); break;
+    }
+}
+
+LRESULT CALLBACK events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == taskbar && taskbar) {
+        registered = false;
+        update(mode);
+        return 0;
+    }
+    switch (msg) {
+    case iconMsg:
+        if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU)
+            menu();
+        else if (lp == WM_LBUTTONUP) settings();
+        return 0;
+    case message: {
+        if (!host || (lp & ~flash) < Idle || (lp & ~flash) > PrivateEnglish) return 0;
+        auto next = Mode(lp & ~flash);
+        if (next == Idle) {
+            if (ownerThread != wp) return 0;
+            ownerThread = 0;
+        } else {
+            if (!wp || GetWindowThreadProcessId(GetForegroundWindow(), nullptr) != wp) return 0;
+            ownerThread = DWORD(wp);
+        }
+        update(next);
+        if ((lp & flash) && next != Idle) notify(label(next));
+        return 0;
+    }
+    case WM_TIMER:
+        if (wp == dismiss) {
+            ShowWindow(badge, SW_HIDE);
+            KillTimer(hwnd, dismiss);
+        } else if (wp == refresh) {
+            if (host && WaitForSingleObject(host, 0) == WAIT_OBJECT_0) {
+                if (GetTickCount64() > retryAt + 10000) failures = 0;
+                ++failures;
+                stop();
+                update(Offline);
+                if (failures == 1) notify(label(Offline));
+            }
+            if (!host && failures < 4 && GetTickCount64() >= retryAt) {
+                start();
+                if (!host) ++failures;
+                update(host ? Idle : Offline);
+            }
+            if (ownerThread && GetWindowThreadProcessId(GetForegroundWindow(), nullptr) != ownerThread) {
+                ownerThread = 0;
+                if (host) update(Idle);
+            }
+            if (!registered) update(mode);
+        }
+        return 0;
+    case WM_CTLCOLORSTATIC:
+        SetTextColor(HDC(wp), RGB(255,255,255));
+        SetBkColor(HDC(wp), RGB(0,0,0));
+        return LRESULT(GetStockObject(BLACK_BRUSH));
+    case WM_ENDSESSION:
+        if (!wp) break;
+        [[fallthrough]];
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        Shell_NotifyIconW(NIM_DELETE, &icon);
+        if (icon.hIcon) DestroyIcon(icon.hIcon);
+        stop();
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int quit() {
+    HWND other = FindWindowW(trayClass, nullptr);
+    if (!other) return 0;
+    DWORD pid{};
+    GetWindowThreadProcessId(other, &pid);
+    HANDLE p = OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!p) return 1;
+    wchar_t path[4096]{};
+    DWORD n = ARRAYSIZE(path);
+    bool ok = QueryFullProcessImageNameW(p, 0, path, &n) && !_wcsicmp(path, exe.c_str()) &&
+              PostMessageW(other, WM_CLOSE, 0, 0) && WaitForSingleObject(p, 5000) == WAIT_OBJECT_0;
+    CloseHandle(p);
+    return ok ? 0 : 1;
+}
+}
+
+int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR args, int) {
+    wchar_t path[4096]{};
+    DWORD n = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    if (!n || n >= ARRAYSIZE(path)) return 1;
+    exe = path;
+    root = exe.substr(0, exe.find_last_of(L'\\')+1);
+    if (!wcscmp(args, L"--quit")) return quit();
+    if (!wcscmp(args, L"--startup-off")) return startup(false) ? 0 : 1;
+    if (!wcscmp(args, L"--startup-on")) return startup(true) ? 0 : 1;
+    bool login = !wcscmp(args, L"--login");
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\InkFlow.Tray.4");
+    if (!mutex) return 1;
+    if (GetLastError() == ERROR_ALREADY_EXISTS) {
+        if (!login) settings();
+        CloseHandle(mutex);
+        return 0;
+    }
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    WNDCLASSW wc{};
+    wc.hInstance = module;
+    wc.lpfnWndProc = events;
+    wc.lpszClassName = trayClass;
+    if (!RegisterClassW(&wc)) return 1;
+    window = CreateWindowExW(WS_EX_TOOLWINDOW, trayClass, L"InkFlow", WS_POPUP,
+                             0,0,0,0,nullptr,nullptr,module,nullptr);
+    if (!window) return 1;
+    badge = CreateWindowExW(WS_EX_TOOLWINDOW|WS_EX_TOPMOST|WS_EX_NOACTIVATE|WS_EX_TRANSPARENT|WS_EX_LAYERED,
+                            L"STATIC", L"", WS_POPUP|SS_CENTER|SS_CENTERIMAGE|SS_NOPREFIX,
+                            0,0,0,0,window,nullptr,module,nullptr);
+    if (!badge) return 1;
+    SetLayeredWindowAttributes(badge, 0, 235, LWA_ALPHA);
+    HANDLE init = launch(L"InkFlow-Settings.exe", L"--initialize");
+    DWORD code{};
+    bool ready = init && WaitForSingleObject(init, 15000) == WAIT_OBJECT_0 &&
+                 GetExitCodeProcess(init, &code) && !code;
+    if (init) CloseHandle(init);
+    if (!ready) {
+        if (!login) MessageBoxW(nullptr, L"请检查安装文件和用户配置目录。", L"InkFlow", MB_ICONERROR);
+        return 1;
+    }
+    start();
+    icon.cbSize = sizeof(icon);
+    icon.hWnd = window;
+    icon.uID = 1;
+    icon.uFlags = NIF_ICON|NIF_TIP|NIF_MESSAGE;
+    icon.uCallbackMessage = iconMsg;
+    update(host ? Idle : Offline);
+    if (!login) notify(host ? L"InkFlow 已启动" : label(Offline));
+    SetTimer(window, refresh, 1000, nullptr);
+    MSG msg{};
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (font) DeleteObject(font);
+    CloseHandle(mutex);
+    return 0;
+}

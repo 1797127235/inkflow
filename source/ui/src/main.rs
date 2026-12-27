@@ -1,6 +1,5 @@
 mod studio;
-mod surface;
-mod theme;
+use inkflow_panel::{surface, theme};
 mod watch;
 use inkflow_panel::join::{Map, Page, SLOT};
 use std::{

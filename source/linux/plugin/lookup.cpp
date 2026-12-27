@@ -1,5 +1,5 @@
 // Preview uses the same core with no access to the installed personal profile.
-#include "../core/input.h"
+#include "../../core/input.h"
 #include <cstdlib>
 #include <iostream>
 #include <memory>

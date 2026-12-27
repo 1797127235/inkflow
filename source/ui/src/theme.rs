@@ -1,4 +1,4 @@
-use inkflow_panel::join::{Config, H, Page, Panel};
+use crate::join::{Config, H, Page, Panel};
 use rune_psychoscript::Sources;
 use serde_json::{Value, json};
 use std::{fs, io::Read, path::Path, time::Instant};
@@ -65,13 +65,13 @@ fn config(s: &str) -> Result<Config, String> {
         fps: integer("fps", 0, 24)? as u32,
     })
 }
-pub(crate) fn safe_name(s: &str) -> bool {
+pub fn safe_name(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 48
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
-pub(crate) fn read(p: &Path, limit: u64) -> Result<String, String> {
+pub fn read(p: &Path, limit: u64) -> Result<String, String> {
     let m = p.symlink_metadata().map_err(|_| "E_MISSING")?;
     if !m.is_file() || m.len() > limit {
         return Err("E_FILE".into());
@@ -181,7 +181,7 @@ impl Bundle {
     pub fn compile(&self, p: Option<&Page>) -> Result<Panel, String> {
         self.compile_for(p, false)
     }
-    fn compile_for(&self, p: Option<&Page>, cpu: bool) -> Result<Panel, String> {
+    pub fn compile_for(&self, p: Option<&Page>, cpu: bool) -> Result<Panel, String> {
         let mut cfg = config(&self.manifest)?;
         // Preserve explicit limits on custom layouts. Shipped horizontal
         // themes size their tiles from the measured content.
@@ -269,6 +269,10 @@ impl Live {
     }
     // Static mode intentionally zeros the runtime FPS. Read the original
     // manifest instead, including effects which need a GPU even at rest.
+    pub fn animation_rate(&self) -> u32 {
+        let m: Value = serde_json::from_str(&self.active.manifest).unwrap_or_default();
+        m["fps"].as_u64().unwrap_or(0).min(24) as u32
+    }
     pub fn prefers_gpu(&self) -> bool {
         let m: Value = serde_json::from_str(&self.active.manifest).unwrap_or_default();
         m["fps"].as_u64().unwrap_or(0) > 0 || m["requiresGpu"].as_bool() == Some(true)

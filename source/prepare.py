@@ -1,7 +1,6 @@
 """Share pinned upstream trees, never edit an existing checkout."""
 
 import argparse
-import fcntl
 import json
 import os
 import shutil
@@ -11,7 +10,7 @@ import urllib.request
 from pathlib import Path
 
 base = Path(__file__).resolve().parent
-policy = json.loads((base / "pins.json").read_text())
+policy = json.loads((base / "pins.json").read_text(encoding="utf-8"))
 flags = argparse.ArgumentParser()
 flags.add_argument(
     "--archives",
@@ -39,13 +38,23 @@ cache = Path(
 ).resolve()
 sources = cache / "sources"
 sources.mkdir(mode=0o700, parents=True, exist_ok=True)
-dest_root = sources / (policy["rune"] + "-" + policy["psychoscript"])
+key = policy["rune"] + "-" + policy["psychoscript"]
+if os.name == "nt":
+    import hashlib
+    key = hashlib.sha256(key.encode()).hexdigest()[:20]
+dest_root = sources / key
 lock = (sources / ".prepare.lock").open("a")
-fcntl.flock(lock, fcntl.LOCK_EX)
+if os.name == "nt":
+    import msvcrt
+    lock.seek(0)
+    msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+else:
+    import fcntl
+    fcntl.flock(lock, fcntl.LOCK_EX)
 for name in projects:
     local = base / name
-    if local.is_symlink():
-        if local.readlink().parent.parent != sources:
+    if local.is_symlink() or (os.name == "nt" and local.is_junction()):
+        if local.resolve().parent.parent != sources:
             raise SystemExit(f"Unmanaged link: {local}")
     elif local.exists():
         raise SystemExit(
@@ -76,7 +85,7 @@ if not dest_root.exists():
             checkout.rename(tmp / name)
         # Keep Rust sources untouched. Use the exact PsychoScript checkout instead of a Cargo Git fetch.
         manifest = tmp / "rune/Cargo.toml"
-        content = manifest.read_text()
+        content = manifest.read_text(encoding="utf-8")
         (line,) = [
             v for v in content.splitlines() if v.startswith("psychoscript = { git = ")
         ]
@@ -86,7 +95,7 @@ if not dest_root.exists():
             content.replace(
                 line,
                 'psychoscript = { path = "../psychoscript/rust/crates/psychoscript", default-features = false }',
-            )
+            ), encoding="utf-8"
         )
         staged = tmp / "ready"
         staged.mkdir()
@@ -102,7 +111,14 @@ for name in projects:
         else target / "rust/crates/psychoscript/Cargo.toml"
     ).is_file():
         raise SystemExit(f"Incomplete source cache: {target}")
-    if not local.is_symlink() or local.readlink() != target:
+    if os.name == "nt":
+        # NTFS directory junctions work without developer mode or elevation.
+        import _winapi
+        if local.is_junction() and local.resolve() != target:
+            local.rmdir()
+        if not local.is_junction():
+            _winapi.CreateJunction(str(target), str(local))
+    elif not local.is_symlink() or local.readlink() != target:
         with tempfile.TemporaryDirectory(dir=base) as staging:
             link = Path(staging) / name
             link.symlink_to(target, target_is_directory=True)

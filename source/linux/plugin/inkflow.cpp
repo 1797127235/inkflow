@@ -31,7 +31,7 @@
 #include <string>
 #include <sstream>
 #include <vector>
-#include "../core/input.h"
+#include "../../core/input.h"
 #include "shortcuts.h"
 #include "applications.h"
 #include "health.h"

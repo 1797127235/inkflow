@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; form-action 'none'">
+<title>InkFlow · 浏览器输入验收</title>
+<style>
+*{box-sizing:border-box}body{font:16px/1.65 "Microsoft YaHei UI",sans-serif;color:#182a38;background:#f6f8fa;margin:36px auto;padding:0 20px;max-width:780px}
+h1{font-size:26px;margin:0}p{color:#475b69}section{border-top:1px solid #ced8df;padding:18px 0}h2{font-size:17px;margin:0 0 8px}
+input,textarea,[contenteditable]{display:block;width:100%;padding:10px 14px;background:white;color:inherit;border:1px solid #8b9ca9;border-radius:7px;min-height:50px;font:inherit}
+:focus{outline:2px solid #156d97}output{display:block;margin-top:6px;color:#526274;font-size:14px}output.pass{color:#006c47;font-weight:bold}
+</style>
+<main>
+<h1>InkFlow · 浏览器输入验收</h1>
+<p>在 Edge 或 Chrome 打开本地文件，切到中文全拼。页面仅在本地检查组合事件和最终文本。请勿输入真实密码。刷新页面可重试。</p>
+<section data-result="你好"><h2>单行输入框 · 输入 nihao，按空格</h2>
+<input aria-label="单行输入框" autocomplete="off"><output>等待输入</output></section>
+<section data-result="中国"><h2>多行输入框 · 输入 zhongguo，按数字 1</h2>
+<textarea aria-label="多行输入框" rows="3" autocomplete="off"></textarea><output>等待输入</output></section>
+<section data-result="你好"><h2>富文本 · 输入 nihao，滚动页面后点击“你好”</h2>
+<div contenteditable="true" role="textbox" aria-label="富文本"></div><output>等待输入</output></section>
+<section><h2>密码框 · 只输入测试字符 ni，确认没有候选</h2>
+<input aria-label="密码框" type="password" maxlength="2" autocomplete="off"><output>等待输入</output></section>
+<section><h2>只读框 · 尝试输入 ni，确认没有候选且内容不变</h2>
+<input aria-label="只读框" readonly value="只读"><output>等待测试</output></section>
+</main>
+<script>
+for (const row of document.querySelectorAll('section')) {
+    const field = row.querySelector('input,textarea,[contenteditable]')
+    const result = row.querySelector('output')
+    const expected = row.dataset.result
+    let starts = 0, ends = 0
+    function check() {
+        if (expected) {
+            const text = field.isContentEditable ? field.textContent : field.value
+            const ok = starts > 0 && starts === ends && text === expected
+            result.className = ok ? 'pass' : ''
+            result.textContent = (ok ? '通过' : '待核对') + ' · 组合开始 ' + starts + ' 次，结束 ' + ends + ' 次'
+        } else {
+            result.textContent = starts || ends ? '检测到组合事件，请检查' : '未检测到组合事件，请手动确认候选窗未出现'
+        }
+    }
+    field.addEventListener('compositionstart', () => { starts++; check() })
+    field.addEventListener('compositionend', () => { ends++; check() })
+    field.addEventListener('input', check)
+    field.addEventListener('blur', check)
+}
+</script>
+</html>

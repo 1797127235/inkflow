@@ -157,11 +157,25 @@ impl Store {
     }
     pub fn dictionary(&self, request: V) -> Result<V> {
         let root = self.active_root();
-        let mut proc = Command::new("/usr/bin/timeout")
-            .arg("30")
-            .arg(root.join("lib/inkflow-dict"))
-            .arg(root.join("resources"))
-            .arg(self.base.with_file_name("inkflow-user"))
+        #[cfg(windows)]
+        let mut command = {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = Command::new(root.join("InkFlow-Dict.exe"));
+            cmd.creation_flags(0x08000000)
+                .arg(root.join("resources"))
+                .arg(self.base.join("user"));
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut cmd = Command::new("/usr/bin/timeout");
+            cmd.arg("30")
+                .arg(root.join("lib/inkflow-dict"))
+                .arg(root.join("resources"))
+                .arg(self.base.with_file_name("inkflow-user"));
+            cmd
+        };
+        let mut proc = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

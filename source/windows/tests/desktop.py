@@ -1,0 +1,111 @@
+"""End-to-end stdio test. Only use a disposable profile and the staged binaries."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+
+
+def run(directory):
+    with tempfile.TemporaryDirectory() as tmp:
+        profile = Path(tmp) / "InkFlow"
+        home = profile / "studio"
+
+        def start(name, *args, **kw):
+            return subprocess.Popen([directory / f"InkFlow-{name}.exe", *args], cwd=directory,
+                                    env=dict(os.environ, LOCALAPPDATA=tmp), **kw)
+
+        with start("Settings", "--initialize") as settings:
+            assert settings.wait(timeout=20) == 0
+        assert (home / "keys.conf").is_file()
+        assert not (home / "ai.json").exists()
+        proc = start("MCP", stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        host = None
+        counter = 0
+
+        def rpc(method, params, notify=False):
+            nonlocal counter
+            counter += 1
+            msg = dict(jsonrpc="2.0", method=method, params=params)
+            if not notify:
+                msg["id"] = counter
+            proc.stdin.write((json.dumps(msg) + "\n").encode())
+            proc.stdin.flush()
+            if not notify:
+                reply = json.loads(proc.stdout.readline())
+                assert reply.get("id") == counter and "result" in reply, reply
+                return reply["result"]
+
+        def call(name, deny=False, **arguments):
+            reply = rpc("tools/call", dict(name=name, arguments=arguments))
+            assert bool(reply.get("isError")) == deny, (name, str(reply)[:500])
+            return reply.get("structuredContent")
+
+        def grants(**values):
+            (home / "ai.json").write_text(json.dumps(dict(enabled=True, **values)), encoding="utf-8")
+
+        try:
+            rpc("initialize", dict(protocolVersion="2025-06-18", capabilities={},
+                                   clientInfo=dict(name="inkflow-test", version="1")))
+            rpc("notifications/initialized", {}, True)
+            tools = {t["name"] for t in rpc("tools/list", {})["tools"]}
+            assert "config_apply" in tools and "theme_apply" in tools and len(tools) >= 11
+            call("config_describe", deny=True)
+            grants(settings=True)
+            assert call("config_describe")["settings"]["count"]["value"] == 5
+            call("config_apply", deny=True, settings={"learning": True})
+            call("theme_list", deny=True)
+            grants(settings=True, themes=True, shortcuts=True, applications=True,
+                   phrases=True, scenes=True, diagnostics=True, packs=True)
+            patch = dict(settings={"count": 7}, shortcuts={"switch": "Control+F8"},
+                         applications={"inkflow-smoke": "en"},
+                         scenes={"办公": {"apps": ["inkflow-smoke"], "language": "zh", "theme": "moonrise"}},
+                         phrases={"weeknote": "本周总结"}, packs={"开发": {"source": "technology", "enabled": False}})
+            assert not call("config_apply", preview=True, **patch)["applied"]
+            assert not (profile / "work/input.conf").exists()
+            host = start("Host")
+            for _ in range(100):
+                status = call("diagnostics_read")
+                if status["host"] and status["ready"]:
+                    break
+                time.sleep(.1)
+            assert host.poll() is None and status["host"] and status["ready"], status
+            assert call("config_apply", **patch)["applied"]
+            assert call("config_export")["settings"]["count"] == 7
+            with start("Smoke", "--preferences") as smoke:
+                assert smoke.wait(timeout=20) == 0
+            call("undo_last")
+            assert call("config_export")["settings"]["count"] == 5
+            assert len(call("theme_list")["themes"]) == 17
+            assert "sdk.tsx" in call("theme_sdk")
+            theme = call("theme_read", theme_id="glass")
+            call("theme_apply", deny=True, manifest=theme["manifest"], tsx="export ???")
+            assert call("theme_apply", validate_only=True, **theme)["valid"]
+            assert call("theme_apply", **theme)["applied"]
+            assert call("theme_list")["active"].startswith("studio-")
+            call("undo_last")
+            assert call("theme_style", style="white", size=19)["applied"]
+            call("theme_select", theme_id="moonrise")
+            assert (profile / "active").read_text() == "moonrise"
+            grants(settings=True)
+            call("theme_read", deny=True)
+            call("undo_last", deny=True)
+            (home / "ai.json").write_text("{}")
+            call("config_export", deny=True)
+            print("Windows MCP permissions, live preferences, themes and undo OK")
+        finally:
+            if host and host.poll() is None:
+                host.kill()
+                host.wait()
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]).resolve())

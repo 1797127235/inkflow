@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-# shellcheck source=source/cache.sh
+# shellcheck source=source/linux/cache.sh
 source ./cache.sh
 mode=${1:-both}
 case "$mode" in
@@ -46,5 +46,5 @@ if [[ $mode != plugin ]]; then
     done
 fi
 if [[ ${INKFLOW_SWEEP:-auto} != off && $CARGO_TARGET_DIR == "$cache/target" ]]; then
-    inkflow_sweep || echo "缓存维护失败，请检查 bash source/cache.sh plan" >&2
+    inkflow_sweep || echo "缓存维护失败，请检查 bash source/linux/cache.sh plan" >&2
 fi

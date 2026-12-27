@@ -185,10 +185,18 @@ impl State {
                 ] {
                     body = body.child(section(title));
                     for k in entries.split_whitespace() {
+                        if keys.get(k).is_none() {
+                            continue;
+                        }
                         body =
                             body.child(compact(REG["shortcuts"][k].as_str().unwrap(), self.hot(k)));
                     }
                 }
+                #[cfg(windows)]
+                {
+                    body
+                }
+                #[cfg(not(windows))]
                 body.child(section("系统"))
                     .child(btn("打开 Fcitx5 全局配置", |s, _| match Command::new(
                         "fcitx5-configtool",
@@ -253,8 +261,22 @@ impl State {
                         pairs(&[
                             ("auto", "自动"),
                             ("native", "系统候选"),
-                            ("cpu", "Rune 静态"),
-                            ("gpu", "Rune 动画"),
+                            (
+                                "cpu",
+                                if cfg!(windows) {
+                                    "Rune CPU"
+                                } else {
+                                    "Rune 静态"
+                                },
+                            ),
+                            (
+                                "gpu",
+                                if cfg!(windows) {
+                                    "Rune GPU"
+                                } else {
+                                    "Rune 动画"
+                                },
+                            ),
                         ]),
                     ),
                 ))
@@ -276,7 +298,9 @@ impl State {
                     "surrounding",
                     "reselect",
                 ] {
-                    body = body.child(self.option(k));
+                    if a.get(k).is_some() {
+                        body = body.child(self.option(k));
+                    }
                 }
                 body.child(section("数据管理"))
                     .child(line(
@@ -300,10 +324,18 @@ impl State {
                         move |s| s.grant(k),
                     )
                 };
-                body=body.child(compact("MCP 服务",grant("enabled")))
-            .child(compact("连接配置",btn("复制配置",|s,tx|{
-                tx.copy(dump(&json!({"mcpServers":{"inkflow":{"command":s.db.base.join("mcp.sh")}}})));s.note("已复制");
-            }))).child(el().h(16.));
+                body = body
+                    .child(compact("MCP 服务", grant("enabled")))
+                    .child(compact(
+                        "连接配置",
+                        btn("复制配置", |s, tx| {
+                            tx.copy(dump(
+                                &json!({"mcpServers":{"inkflow":{"command":s.db.mcp_path()}}}),
+                            ));
+                            s.note("已复制");
+                        }),
+                    ))
+                    .child(el().h(16.));
                 for k in SCOPES {
                     body = body.child(compact(REG["permissions"][k].as_str().unwrap(), grant(k)));
                 }
@@ -392,7 +424,9 @@ impl State {
                         body = body.child(section(title));
                     }
                     for k in options.split_whitespace() {
-                        body = body.child(self.option(k));
+                        if a.get(k).is_some() {
+                            body = body.child(self.option(k));
+                        }
                     }
                 }
                 body
@@ -412,6 +446,28 @@ impl State {
                 .child(line("诊断", btn("打开", |s, _| s.page(8)))),
         }
     }
+    #[cfg(windows)]
+    fn diagnostics(&self, mut body: El) -> El {
+        body = body.child(line("Windows 服务", btn("刷新", |s, _| s.diagnose(false))));
+        if self.health.is_null() {
+            return body;
+        }
+        for (key, name) in [("host", "输入服务"), ("ready", "Rune 候选窗")] {
+            body = body.child(line(
+                name,
+                hint(if self.health[key] == true {
+                    "已连接"
+                } else {
+                    "未连接"
+                }),
+            ));
+        }
+        body.child(line(
+            "渲染偏好",
+            hint(self.health["renderer"].as_str().unwrap_or("auto")),
+        ))
+    }
+    #[cfg(not(windows))]
     fn diagnostics(&self, mut body: El) -> El {
         let v = &self.health;
         let mut actions = bar().child(btn("刷新", |s, _| s.diagnose(false)));

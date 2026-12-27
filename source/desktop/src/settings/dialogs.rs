@@ -347,6 +347,7 @@ impl State {
                     },
                 );
             }
+            #[cfg(not(windows))]
             Install => self.job(
                 |db| {
                     let r = Command::new("bash")
@@ -485,6 +486,7 @@ impl State {
                 content = content.child(hint(&format!("合并 {n} 条，覆盖相同词的权重。")));
                 ("备份当前词频并恢复？", "恢复")
             }
+            #[cfg(not(windows))]
             Install => ("安装 InkFlow 并重启 Fcitx5？", "继续"),
             Vocab => {
                 content = content.child(field("vocab", &self.a, "", true, |s| &mut s.a));

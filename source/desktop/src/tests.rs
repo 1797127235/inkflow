@@ -9,6 +9,10 @@ fn fixture() -> (tempfile::TempDir, Store) {
         home: dir.path().join("inkflow-studio"),
     };
     put(&db.base.join(".managed"), IDENT).unwrap();
+    #[cfg(windows)]
+    for file in ["InkFlow-Panel.exe", "InkFlow-Host.exe"] {
+        put(&db.root.join(file), "").unwrap();
+    }
     (dir, db)
 }
 #[test]
@@ -66,7 +70,7 @@ fn user_edits_take_precedence() -> Result<()> {
             .is_err()
     );
     db.change(patch.clone(), true, false)?;
-    assert!(read(&db.base.join("input.conf"), 64000)?.contains("count=7\n"));
+    assert!(read(&db.input_path(), 64000)?.contains("count=7\n"));
     db.undo(true)?;
     assert_eq!(db.profile(), old);
     db.change(patch, true, false)?;
@@ -112,7 +116,9 @@ fn import_v14_preserves_shortcut_and_keeps_english_learning_off() -> Result<()> 
     let p = db.prefs();
     assert_eq!(p["settings"]["learn_english"], false);
     assert_eq!(p["shortcuts"]["erase_syllable"], "");
+    #[cfg(not(windows))]
     assert_eq!(p["settings"]["reselect"], false);
+    #[cfg(not(windows))]
     assert_eq!(p["shortcuts"]["reselect"], "Control+Shift+BackSpace");
     assert_eq!(p["shortcuts"]["edit"], "Shift+BackSpace");
     Ok(())
@@ -255,5 +261,25 @@ fn manual_scene_is_exclusive_and_can_return_to_automatic() -> Result<()> {
     let auto = bindings()?;
     assert!(!auto.contains("manual="));
     assert!(auto.contains("scene.code=a\n"));
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_uses_supported_profile_fields() -> Result<()> {
+    let (_tmp, db) = fixture();
+    db.initialize()?;
+    let mut profile = db.profile();
+    assert_eq!(profile["settings"]["personal"], "0");
+    assert_eq!(profile["shortcuts"]["switch"], "Control+space");
+    profile["shortcuts"]["traditional"] = json!("Control+Shift+f");
+    profile["settings"]["surrounding"] = json!("1");
+    profile["settings"]["count"] = json!("9");
+    db.import_profile(&profile)?;
+    assert_eq!(db.prefs()["settings"]["count"], 9);
+    assert!(db.prefs()["shortcuts"].get("traditional").is_none());
+    assert!(db.prefs()["settings"].get("surrounding").is_none());
+    profile["settings"]["unknown"] = json!("1");
+    assert!(db.import_profile(&profile).is_err());
     Ok(())
 }

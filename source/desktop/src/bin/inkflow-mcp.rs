@@ -170,7 +170,7 @@ impl Server {
         })
         .await
     }
-    /// Aggregate timing, memory and renderer status. No input data or user history.
+    /// Read platform-specific service and renderer diagnostics. No input data or user history.
     #[tool]
     async fn diagnostics_read(&self) -> Reply {
         self.run("diagnostics", |_| health::summary()).await
@@ -179,6 +179,9 @@ impl Server {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
     let store = Store::open()?;
+    #[cfg(windows)]
+    anyhow::ensure!(store.installed(), "请使用完整的 InkFlow 程序目录");
+    #[cfg(not(windows))]
     anyhow::ensure!(
         store.installed() && store.base.canonicalize()? == store.root,
         "请使用已安装的 InkFlow MCP"

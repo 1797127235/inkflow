@@ -1,4 +1,4 @@
-# Run from source/. Track the actual system and local headers used by the plugin.
+# Run from source/linux/. Track the actual system and local headers used by the plugin.
 .DELETE_ON_ERROR:
 FCITX_HEADERS ?= /usr/include/Fcitx5
 includes = $(addprefix -I$(FCITX_HEADERS)/,Core Config Utils Module)

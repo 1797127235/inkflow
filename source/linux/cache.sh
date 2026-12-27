@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Project-private cache. Never sweep a user-supplied global Cargo directory.
 set -euo pipefail
-source_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+source_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 tool_root="${XDG_DATA_HOME:-$HOME/.local/share}/inkflow-build"
 export PATH="$tool_root/bin:$PATH"
 export INKFLOW_BUILD_CACHE="${INKFLOW_BUILD_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/inkflow-build}"
@@ -15,14 +15,14 @@ if [[ $CARGO_TARGET_DIR != /* ]]; then
     CARGO_TARGET_DIR=$(realpath -m "$CARGO_TARGET_DIR")
 fi
 export KACHE_CACHE_DIR="$cache/kache" KACHE_SOCKET_PATH="$cache/kache.sock"
-export KACHE_CONFIG="$source_dir/kache.toml" KACHE_MAX_SIZE="${INKFLOW_KACHE_LIMIT:-1GiB}"
+export KACHE_CONFIG="$source_dir/linux/kache.toml" KACHE_MAX_SIZE="${INKFLOW_KACHE_LIMIT:-1GiB}"
 export RUSTUP_TOOLCHAIN=1.99.1
 if [[ ${INKFLOW_KACHE:-auto} != off && -z ${RUSTC_WRAPPER:-} ]]; then
     if command -v kache >/dev/null; then
         RUSTC_WRAPPER=$(command -v kache)
         export RUSTC_WRAPPER
     elif [[ ${INKFLOW_KACHE:-auto} == on ]]; then
-        echo "请先运行 bash source/cache.sh install" >&2
+        echo "请先运行 bash source/linux/cache.sh install" >&2
         exit 1
     fi
 fi
@@ -91,6 +91,6 @@ if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
                 if command -v kache >/dev/null; then kache gc; fi
             fi
             ;;
-        *) echo "usage: bash source/cache.sh [install|status|plan|prune]" >&2;exit 2 ;;
+        *) echo "usage: bash source/linux/cache.sh [install|status|plan|prune]" >&2;exit 2 ;;
     esac
 fi

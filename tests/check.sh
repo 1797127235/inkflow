@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-source ./source/cache.sh
+source ./source/linux/cache.sh
 if [[ -f source/rune/Cargo.toml ]]; then
     (
         inkflow_lock_cache

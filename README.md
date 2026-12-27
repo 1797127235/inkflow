@@ -2,16 +2,24 @@
 
 InkFlow 是一款本地运行的中文拼音输入法，支持全拼、五种双拼、个人词频学习、按应用记忆中英文、离线整句排序、全拼纠错和上屏前整句修改。Rust 输入核心直接调用水杉原生 API，Rune 负责绘制可定制的候选条。
 
-**v0.11.0 · Linux 试用版** 目前验证的平台是 Ubuntu 26.04 x86_64、GNOME Shell 50 Wayland、Fcitx5 5.1.19。尚未提供 Windows 或 macOS 版本。
+**v0.12.0 · Linux 试用版** 目前验证的平台是 Ubuntu 26.04 x86_64、GNOME Shell 50 Wayland、Fcitx5 5.1.19。尚未提供 Windows 或 macOS 版本。
 
 ![InkFlow 在文档光标下方显示青岚候选条](docs/preview.png)
 
-## v0.11 日常输入与轻量候选
+## v0.12 选词与个人偏好
+
+- 输入 `nihap`，候选条给出“你好”，确认后不会留下末尾的 p。输入 `mingtianjiudian` 可选“明天九点”，输入 `bangwoxiegedockerfile` 可选“帮我写个 Dockerfile”。常用简拼和英文写法可在个人词库编辑。
+- 打拼音时用 **Tab** 临时展开至多九项，**Shift + ← / →** 按音节定位，**F8** 查看所选候选的原文、读音和可用的离线释义。可改键或禁用。
+- 水杉本地学习可选择触发次数，默认关闭。个人词库可查看和调整基础词的已学习权重。在“应用偏好”中可以同时指定启动语言和原生候选。
+- 在侧栏搜索设置。打开“入门与备份”检查输入环境、导出或恢复输入选项、应用规则和快捷键。个人词条另行备份。
+- [使用说明](docs/GUIDE.md#选词与改字) · [实际试打记录](docs/VERIFICATION.md)
+
+## 日常输入与轻量候选
 
 - 默认用 Rune 的 CPU 绘制静态主题。**外观与主题** 还能切换到 Fcitx5 原生候选或 Rune GPU 动画。个别应用候选窗错位时，可在 **应用偏好** 为它指定原生候选。
 - 全拼模式下，输入 `openai`、`inkflow` 可优先得到 OpenAI、InkFlow。词表和混输开关在设置中心，短码、个人词条和固定位置仍有各自的优先规则。
 - 中文模式下按 Shift + V 再输 `2*(3+4)` 可以得到 14。还支持金额大写、日期、Unicode、符号、拆字与表情。参见 [日常工具](docs/GUIDE.md#日常工具)。
-- 从 v0.10 升级时，关闭旧版设置窗口，解压新版，执行 `bash start.sh`，直接点 **升级至 0.11**。升级保留个人数据、已应用的主题和原有扩展开关。命令行入口为 `bash install.sh`。完成后请注销再登录。
+- 从 v0.10 或 v0.11 升级时，关闭旧版设置窗口，解压新版，执行 `bash start.sh`，直接点 **升级至 0.12**。升级保留个人数据、已应用的主题和原有扩展开关。命令行入口为 `bash install.sh`。完成后请注销再登录。
 
 ## 输入响应与恢复
 
@@ -28,7 +36,7 @@ InkFlow 是一款本地运行的中文拼音输入法，支持全拼、五种双
 
 ## 先体验
 
-如果你已有打包好的 `InkFlow-0.11.0-Ubuntu26.04-x86_64.tar.gz`，完整解压，在解压后的目录执行 `bash start.sh`。打开设置中心。点击“主题工作台”可以独立试打，启动时不会自动安装插件或修改系统输入法。
+如果你已有打包好的 `InkFlow-0.12.0-Ubuntu26.04-x86_64.tar.gz`，完整解压，在解压后的目录执行 `bash start.sh`。打开设置中心。点击“主题工作台”可以独立试打，启动时不会自动安装插件或修改系统输入法。
 
 - **输入与语言** 可选左 Shift、右 Shift、两侧 Shift、Ctrl、录制组合键或禁用。Fcitx5 默认占用左 Shift，建议用右 Shift 体验 InkFlow 内部中英文切换。
 - **应用偏好** 记住每个应用上次手动选择的中英文，也可单独指定默认语言。终端、邮箱、网址和数值框默认使用英文，识别取决于应用向 Fcitx5 提供的信息。
@@ -59,8 +67,8 @@ git clone https://github.com/1797127235/inkflow.git
 cd inkflow
 rustup toolchain install 1.99.1 --profile minimal --component rustfmt
 bash build.sh
-tar -xzf build/InkFlow-0.11.0-Ubuntu26.04-x86_64.tar.gz -C build/
-cd build/InkFlow-0.11.0-Ubuntu26.04-x86_64
+tar -xzf build/InkFlow-0.12.0-Ubuntu26.04-x86_64.tar.gz -C build/
+cd build/InkFlow-0.12.0-Ubuntu26.04-x86_64
 bash start.sh
 ```
 

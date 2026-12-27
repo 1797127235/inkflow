@@ -1,4 +1,4 @@
-//! Explicit personal dictionary operations only. JSON travels over stdin, never argv.
+//! User-initiated dictionary operations. JSON travels over stdin, never argv.
 use inkflow_core::config::Runtime;
 use msime_engine::{
     PersonalDictionaryEntry as Entry, PersonalDictionaryKind as Kind, edit_personal_dictionary,
@@ -43,6 +43,46 @@ fn run() -> Result<Value, String> {
         .map_err(|_| "无法打开个人词库，请检查数据目录")?;
     let err = |e: msime_engine::EngineError| e.to_string();
     match req["action"].as_str() {
+        Some("learned") => {
+            use msime_engine::{DictionaryStateRecord, stream_dictionary_state};
+            let mut rows = Vec::new();
+            stream_dictionary_state(paths, &mut |record| {
+                if let DictionaryStateRecord::Entry {
+                    kind: Kind::Pinyin,
+                    key,
+                    value,
+                    weight,
+                    deleted: false,
+                    user_inserted: false,
+                    ..
+                } = record
+                    && value.chars().count() > 1
+                {
+                    rows.push(json!({"kind":"pinyin","key":key,"value":value,"weight":weight}));
+                }
+                true
+            })
+            .map_err(err)?;
+            Ok(Value::Array(rows))
+        }
+        Some("adjust") => {
+            let old = entry(&req["old"])?.ok_or("请选择一个已调频的词")?;
+            if old.kind != Kind::Pinyin || old.value.chars().count() < 2 {
+                return Err("不支持此项".into());
+            }
+            let weight = if req["remove"] == true {
+                None
+            } else {
+                Some(
+                    req["weight"]
+                        .as_i64()
+                        .filter(|w| (1..=100_000_000).contains(w))
+                        .ok_or("词频超出范围")?,
+                )
+            };
+            msime_engine::edit_bundled_dictionary_entry(paths, &old, weight, "").map_err(err)?;
+            Ok(json!(true))
+        }
         Some("list") => {
             let mut rows = Vec::new();
             loop {

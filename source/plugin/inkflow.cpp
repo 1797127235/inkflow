@@ -155,7 +155,7 @@ bool secret(InputContext *ic) {
     return f.test(CapabilityFlag::Password) || f.test(CapabilityFlag::Sensitive) ||
            f.test(CapabilityFlag::Disable);
 }
-class Engine final : public InputMethodEngine {
+class Engine final : public InputMethodEngineV3 {
     Instance *inst;
     Shortcuts shortcuts;
     string base = basePath();
@@ -857,6 +857,7 @@ class Engine final : public InputMethodEngine {
             return;
         auto *next = state(ic);
         next->english = english;
+        ic->updateUserInterface(UserInterfaceComponent::StatusArea);
         next->pathInput = next->tilde = next->numeric = next->history = false;
         ink_clear(next->core);
         if (!privateMode && !applications.remember(next->choice, english))
@@ -975,6 +976,7 @@ class Engine final : public InputMethodEngine {
             privateMode = !privateMode;
             cancel(ic);
             ink_private(s->core, privateMode);
+            ic->updateUserInterface(UserInterfaceComponent::StatusArea);
             inst->showCustomInputMethodInformation(ic, privateMode ? "InkFlow · 无痕已开启"
                                                                    : "InkFlow · 无痕已关闭");
             return true;
@@ -1020,6 +1022,16 @@ class Engine final : public InputMethodEngine {
         if (composing && !s->tool && !s->url && op == "emoji" && !s->rows.empty())
             return showEmoji(ic, s);
         if (composing) {
+            if (!s->tool && !s->url && !s->prediction) {
+                if (op == "expand" && !s->rows.empty())
+                    return dispatch(ic, INK_EXPAND);
+                if (op == "reading" && !s->rows.empty())
+                    return dispatch(ic, INK_READING);
+                if (op == "syllable_left")
+                    return dispatch(ic, INK_SYLLABLE_LEFT);
+                if (op == "syllable_right")
+                    return dispatch(ic, INK_SYLLABLE_RIGHT);
+            }
             if (op == "theme" && workerReady)
                 return writeWorker("N");
             if (op == "edit")
@@ -1068,6 +1080,11 @@ class Engine final : public InputMethodEngine {
         }
         if (mods.test(KeyState::Ctrl) || mods.test(KeyState::Alt) || mods.test(KeyState::Super)) {
             s->pathInput = s->tilde = false;
+            // Leave clipboard and application undo operations to the editor,
+            // without later inserting an obsolete composition into its new selection.
+            if (composing && mods.test(KeyState::Ctrl) && !mods.test(KeyState::Alt) &&
+                (k == FcitxKey_v || k == FcitxKey_x || k == FcitxKey_z || k == FcitxKey_y))
+                cancel(ic);
             return false;
         }
         if (!bound)
@@ -1326,6 +1343,40 @@ class Engine final : public InputMethodEngine {
         ink_finish_preparation(runtime.get());
         ink_shutdown();
     }
+    string subModeLabelImpl(const InputMethodEntry &, InputContext &ic) override {
+        if (secret(&ic))
+            return "IF";
+        return state(&ic)->english ? "EN" : (privateMode ? "隐" : "中");
+    }
+    string subMode(const InputMethodEntry &, InputContext &ic) override {
+        if (secret(&ic))
+            return {};
+        return string(state(&ic)->english ? "英文" : "中文") + (privateMode ? " · 无痕" : "");
+    }
+    void invokeActionImpl(const InputMethodEntry &entry, InvokeActionEvent &e) override {
+        auto *ic = e.inputContext();
+        if (!valid(ic) || e.action() != InvokeActionEvent::Action::LeftClick || e.cursor() < 0) {
+            InputMethodEngineV3::invokeActionImpl(entry, e);
+            return;
+        }
+        auto *s = state(ic);
+        if (s->raw.empty() || s->emoji || s->tool || s->url || s->focusEnd != s->caret)
+            return;
+        // Only translate an unambiguous ASCII preedit prefix. A separator
+        // inserted by MSIME occupies a display column but no typed byte.
+        size_t raw = 0;
+        if (size_t(e.cursor()) > s->shown.size())
+            return;
+        for (int i = 0; i < e.cursor(); ++i) {
+            const char c = s->shown[i];
+            if (raw < s->raw.size() && c == s->raw[raw])
+                ++raw;
+            else if (c != 39 && c != ' ')
+                return;
+        }
+        if (dispatch(ic, INK_CARET, false, raw))
+            e.filter();
+    }
     void activate(const InputMethodEntry &, InputContextEvent &e) override {
         auto *ic = e.inputContext();
         if (active.get() != ic)
@@ -1358,7 +1409,15 @@ class Engine final : public InputMethodEngine {
     }
     void keyEvent(const InputMethodEntry &, KeyEvent &e) override {
         auto *ic = e.inputContext();
-        if (!active.get() && ic->hasFocus()) {
+        // Some frontends deliver the first key before the old context's
+        // focus-out. Switch to the focused IC without transferring preedit.
+        if (active.get() != ic && ic->hasFocus() && inst->inputMethod(ic) == "inkflow") {
+            if (auto *old = active.get()) {
+                hide();
+                state(old)->clear();
+                state(old)->retireLater(inst);
+                old->inputPanel().reset();
+            }
             active = ic->watch();
             state(ic)->keep();
             applyMode(ic, true);

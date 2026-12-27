@@ -39,6 +39,11 @@ pub const EXPRESSION: u32 = 285;
 pub const DATE: u32 = 286;
 pub const SYMBOL: u32 = 287;
 pub const CHAIZI: u32 = 288;
+pub const EXPAND: u32 = 289;
+pub const SYLLABLE_LEFT: u32 = 290;
+pub const SYLLABLE_RIGHT: u32 = 291;
+pub const READING: u32 = 292;
+pub const CARET: u32 = 293;
 const CAN_PIN: u32 = 1;
 const CAN_REMOVE: u32 = 2;
 const FIXED: u32 = 4;
@@ -97,6 +102,20 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
         })
     {
         return index;
+    }
+    if opt.clock_phrases
+        && opt.inline
+        && opt.scheme == "quanpin"
+        && s.editing_text.ends_with("dian")
+        && !opt.vocabulary.contains_key(&s.editing_text)
+        && first.source != Source::Database
+        && let Some(i) = s.candidates.iter().position(|c| {
+            c.source == Source::QuickPhrase
+                && c.word.as_str().ends_with('点')
+                && c.pinyin.as_str() == s.editing_text
+        })
+    {
+        return i;
     }
     // Select a configured English spelling only when the complete key
     // matches. Never promote an English completion over a full Han dictionary hit.
@@ -197,13 +216,71 @@ fn preferred(s: &Snapshot, opt: &Options) -> usize {
     0
 }
 
+// A final neighbour can make a valid prefix look multilingual. Only accept
+// the engine's top exact prefix when its full reading differs in that one key.
+// No new candidate, dictionary query or inferred syllable is created.
+fn final_neighbor(s: &Snapshot, opt: &Options) -> Option<usize> {
+    let raw = s.editing_text.as_bytes();
+    if !opt.correct
+        || !opt.neighbor
+        || opt.scheme != "quanpin"
+        || raw.len() < 5
+        || s.local_mode != LocalInputMode::None
+        || s.prediction
+        || !s.conversion.is_empty()
+        || s.caret_edit_suffix
+        || s.caret_position != raw.len()
+        || s.candidates.first()?.source != Source::Multilingual
+        || s.candidates.iter().any(|c| c.fixed_position > 0)
+        || opt.vocabulary.contains_key(&s.editing_text)
+    {
+        return None;
+    }
+    let mix = s.multilingual_conversion.as_ref()?;
+    let tail = mix.segments.last()?;
+    if tail.language != Language::English
+        || tail.input.len() > 3
+        || opt.vocabulary.contains_key(&tail.text.to_ascii_lowercase())
+    {
+        return None;
+    }
+    let c = s.candidates.get(1)?;
+    if c.source != Source::Database
+        || c.fuzzy
+        || !c.corrected_from.is_empty()
+        || s.candidate_answers_key[1]
+        || c.word.as_str().chars().count() < 2
+    {
+        return None;
+    }
+    let (&pressed, prefix) = raw.split_last()?;
+    let letters = |x: &str| x.bytes().filter(|&c| c != 39).collect::<Vec<_>>();
+    let full = letters(c.canonical_pinyin.as_str());
+    let (&want, stem) = full.split_last()?;
+    if stem != prefix || letters(c.pinyin.as_str()) != prefix {
+        return None;
+    }
+    ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
+        .iter()
+        .any(|row| {
+            row.as_bytes()
+                .windows(2)
+                .any(|w| w == [pressed, want] || w == [want, pressed])
+        })
+        .then_some(1)
+}
+
 struct Active {
     opt: Options,
     engine: Engine,
     view: Snapshot,
     revision: u64,
     lead: usize,
-    duplicate: Option<usize>,
+    duplicates: Vec<usize>,
+    neighbor: Option<usize>,
+    expanded: bool,
+    reading: bool,
+    resources: String,
     chinese: bool,
     // Keep the user's other characters intact if the decoder recalculates neighbors.
     edited: Option<String>,
@@ -218,9 +295,17 @@ impl Active {
             revision: engine.candidate_revision(),
             engine,
             chinese: opt.chinese,
-            opt,
             lead: 0,
-            duplicate: None,
+            duplicates: Vec::new(),
+            neighbor: None,
+            expanded: false,
+            reading: false,
+            resources: rt
+                .paths(opt.personal)?
+                .resources
+                .to_string_lossy()
+                .into_owned(),
+            opt,
             edited: None,
         })
     }
@@ -242,31 +327,50 @@ impl Active {
             self.edited = None;
         }
         self.lead = preferred(&self.view, &self.opt);
-        self.duplicate = None;
-        // A local spelling and an English dictionary entry can have the same
-        // displayed form. Collapse that duplicate only, retaining native indices.
-        if !self.view.candidates.iter().any(|c| c.fixed_position > 0)
-            && let Some(first) = self.view.candidates.get(self.lead)
-            && matches!(
-                first.source,
-                Source::EnglishDictionary | Source::QuickPhrase
-            )
-            && self.opt.vocabulary.contains_key(&self.view.editing_text)
+        self.neighbor = (self.lead == 0)
+            .then(|| final_neighbor(&self.view, &self.opt))
+            .flatten();
+        if let Some(i) = self.neighbor {
+            self.lead = i;
+        }
+        if self.view.editing_text.is_empty() {
+            self.expanded = false;
+            self.reading = false;
+        }
+        // Only compare the first two expanded pages. A matching prefix that
+        // leaves a different suffix is a distinct action, even if spelled alike.
+        self.duplicates.clear();
+        let v = &self.view;
+        if v.local_mode == LocalInputMode::None
+            && v.conversion.is_empty()
+            && !v.caret_edit_suffix
+            && !v.candidates.iter().any(|c| c.fixed_position > 0)
         {
-            let label = self.label(self.lead);
-            self.duplicate = (1..self.view.candidates.len()).find(|&i| {
-                let row = self.reordered(i);
-                let c = &self.view.candidates[row];
-                matches!(c.source, Source::EnglishDictionary | Source::QuickPhrase)
-                    && self.label(row) == label
-            });
+            let mut seen = std::collections::HashSet::new();
+            for rank in 0..v.candidates.len().min(18) {
+                let row = self.reordered(rank);
+                if (v.candidate_answers_key[row] || v.candidates[row].source == Source::QuickPhrase)
+                    && !seen.insert(self.label(row))
+                {
+                    self.duplicates.push(rank);
+                }
+            }
         }
     }
     fn count(&self) -> usize {
-        self.view.candidates.len() - usize::from(self.duplicate.is_some())
+        self.view.candidates.len() - self.duplicates.len()
     }
-    fn native(&self, visible: usize) -> usize {
-        self.reordered(visible + usize::from(self.duplicate.is_some_and(|index| visible >= index)))
+    fn page_size(&self) -> u32 {
+        if self.expanded { 9 } else { self.opt.count }
+    }
+    fn native(&self, mut visible: usize) -> usize {
+        for &skip in &self.duplicates {
+            if skip > visible {
+                break;
+            }
+            visible += 1;
+        }
+        self.reordered(visible)
     }
     fn reordered(&self, visible: usize) -> usize {
         if visible == 0 {
@@ -380,6 +484,15 @@ impl Active {
             }
             return Ok(result);
         }
+        if Some(index) == self.neighbor {
+            // A normal select commits the dictionary prefix. Cancel only
+            // the single unmatched keystroke that we marked as corrected.
+            let result = self.engine.select(index);
+            if result.commit.as_deref() == Some(row.word.as_str()) {
+                self.engine.command(Command::Cancel);
+            }
+            return Ok(result);
+        }
         let mut result = if finish {
             self.engine.finish(index)
         } else {
@@ -399,6 +512,8 @@ impl Active {
         Ok(())
     }
     fn cancel(&mut self) {
+        self.expanded = false;
+        self.reading = false;
         if !self.view.conversion.is_empty() {
             self.engine.command(Command::Cancel);
         }
@@ -427,6 +542,21 @@ impl Active {
         let count = self.count();
         let selected = self.native(visible);
         match key {
+            SYLLABLE_LEFT | SYLLABLE_RIGHT
+                if active && !converting && self.view.local_mode == LocalInputMode::None =>
+            {
+                let cuts = self.engine.segment_raw_boundaries();
+                let cursor = self.view.caret_position;
+                let next = if key == SYLLABLE_LEFT {
+                    cuts.into_iter().rev().find(|p| *p < cursor).unwrap_or(0)
+                } else {
+                    cuts.into_iter()
+                        .find(|p| *p > cursor)
+                        .unwrap_or(self.view.editing_text.len())
+                };
+                self.engine.set_caret(Some(next));
+                return Ok(KeyResult::handled());
+            }
             PIN => return Ok(self.engine.pin(selected)),
             REMOVE => return Ok(self.engine.remove(selected)),
             UNFIX => return Ok(self.engine.clear_position(selected)),
@@ -536,7 +666,7 @@ impl Active {
                 }
                 return Ok(result);
             }
-            if (b'1'..=b'9').contains(&ch) && u32::from(ch - b'0') <= self.opt.count {
+            if (b'1'..=b'9').contains(&ch) && u32::from(ch - b'0') <= self.page_size() {
                 let at = offset + usize::from(ch - b'1');
                 if at < count {
                     return self.pick(self.native(at), false);
@@ -596,7 +726,7 @@ impl Active {
     fn render(&self, p: &mut Page) {
         let v = &self.view;
         p.token = p.token.wrapping_add(1);
-        p.size = self.opt.count;
+        p.size = self.page_size();
         p.raw.clone_from(&v.editing_text);
         p.words.clear();
         p.chinese = self.chinese;
@@ -623,9 +753,20 @@ impl Active {
             p.focus_end = byte_at(&p.display, v.conversion_focus.1);
         } else {
             let end = v.caret_position >= p.raw.len();
-            p.display.clone_from(if end { &v.preedit } else { &p.raw });
+            let segmented =
+                self.opt.split && v.local_mode == LocalInputMode::None && !v.caret_edit_suffix;
+            p.display.clone_from(
+                if end && (segmented || v.local_mode != LocalInputMode::None || v.caret_edit_suffix)
+                {
+                    &v.preedit
+                } else {
+                    &p.raw
+                },
+            );
             if end && let Some(row) = v.candidates.get(self.native(start + p.selected as usize)) {
-                if !row.corrected_from.is_empty() {
+                if Some(self.native(start + p.selected as usize)) == self.neighbor {
+                    p.display = format!("{} → {}", p.raw, row.canonical_pinyin.as_str());
+                } else if !row.corrected_from.is_empty() {
                     p.display = format!("{} → {}", p.raw, row.pinyin.as_str());
                 } else if row.source == Source::Multilingual {
                     p.display.clone_from(&p.raw);
@@ -637,6 +778,42 @@ impl Active {
                 v.caret_position
             };
             p.focus_end = p.caret;
+            if self.reading
+                && end
+                && let Some(row) = v.candidates.get(self.native(start + p.selected as usize))
+            {
+                let text = if row.canonical_pinyin.is_empty() {
+                    row.pinyin.as_str()
+                } else {
+                    row.canonical_pinyin.as_str()
+                };
+                // Explicit lookup only. An absent gloss database must not
+                // change the selected row, its original text, or the commit.
+                let word = &p.words[p.selected as usize];
+                let gloss = msime_engine::host::candidate_glosses(
+                    &self.resources,
+                    &[(word.clone(), row.source as u8)],
+                )
+                .ok()
+                .and_then(|mut g| g.pop())
+                .unwrap_or_default();
+                let mut parts = vec![word.as_str()];
+                if !text.is_empty() && text != word {
+                    parts.push(text);
+                }
+                if !gloss.is_empty() {
+                    parts.push(gloss.as_str());
+                }
+                let info: String = parts
+                    .join(" · ")
+                    .chars()
+                    .filter(|c| !c.is_control())
+                    .take(72)
+                    .collect();
+                p.display.push_str(" 〔");
+                p.display.push_str(&info);
+                p.display.push('〕');
+            }
         }
     }
 }
@@ -805,7 +982,33 @@ impl Session {
         let len = p.words.len() as u32;
 
         let mut result = KeyResult::handled();
-        if len > 0 && matches!(key, UP | DOWN) {
+        if key == CARET {
+            if token != p.token
+                || p.raw.is_empty()
+                || row as usize > p.raw.len()
+                || !p.raw.is_ascii()
+                || p.tool != 0
+                || !a.view.conversion.is_empty()
+            {
+                return Err(STALE);
+            }
+            a.engine.set_caret(Some(row as usize));
+            a.refresh();
+            p.offset = 0;
+            p.selected = 0;
+        } else if len > 0 && key == EXPAND {
+            let anchor = p.offset + p.selected;
+            if !a.expanded && a.engine.expand_initial_candidates() {
+                a.refresh();
+            }
+            a.expanded = !a.expanded;
+            let size = a.page_size();
+            let index = anchor.min(a.count().saturating_sub(1) as u32);
+            p.offset = index / size * size;
+            p.selected = index % size;
+        } else if len > 0 && key == READING {
+            a.reading = !a.reading;
+        } else if len > 0 && matches!(key, UP | DOWN) {
             p.selected = (p.selected + if key == UP { len - 1 } else { 1 }) % len;
         } else if len > 0 && matches!(key, PREV | NEXT) {
             if key == NEXT && p.offset == 0 && a.engine.expand_initial_candidates() {

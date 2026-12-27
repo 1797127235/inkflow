@@ -126,7 +126,8 @@ keys = css(Gtk.Box(spacing=21), "keys")
 bindings = lib.keymap()
 for key, title in [
     ("空格", "确认"),
-    ("1 – 5", "选词"),
+    ("1 – " + lib.settings()["count"], "选词"),
+    (bindings["expand"], "展开"),
     ("↑ ↓", "移动"),
     (bindings["next"].split(",")[0].replace("equal", "="), "下页"),
     ("Esc", "取消"),
@@ -154,12 +155,18 @@ def im(*args):
         return ""
 
 
-def activate():
+def activate(attempt=0):
     if not w.is_active() or not v.has_focus():
         return False
-    im("-s", "inkflow")
+    # Wait for the editor to own the input context. Do not synthesize text
+    # or redirect the switch to a window that acquired focus in the meantime.
+    if im("-n") or attempt >= 2:
+        im("-s", "inkflow")
     if im("-n") != "inkflow":
-        info.set_text("切换失败。请从 Fcitx5 菜单选择“InkFlow”。")
+        if attempt < 3:
+            GLib.timeout_add(160, activate, attempt + 1)
+            return False
+        info.set_text("切换失败。请聚焦正文，再从 Fcitx5 菜单选择“InkFlow”。")
     else:
         info.set_text("试试 woyonggithub、nihoa，或右键管理候选词。")
     return False
@@ -167,7 +174,7 @@ def activate():
 
 def choose(*args):
     v.grab_focus()
-    GLib.timeout_add(200, activate)
+    GLib.timeout_add(250, activate)
 
 
 button.connect("clicked", choose)

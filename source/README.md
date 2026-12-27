@@ -1,5 +1,8 @@
-# InkFlow 0.11 源码与构建
+# InkFlow 0.12 源码与构建
 
+- v0.12 直接依赖 [msime-engine 0.2.0 的 Session](https://docs.rs/crate/msime-engine/0.2.0/source/src/session/mod.rs)，使用 `segment_raw_boundaries`、`set_caret`、`expand_initial_candidates`。调频次数走 `FrequencyAdjustmentOptions`，详情只在显式请求时读取 [水杉离线释义](https://docs.rs/crate/msime-engine/0.2.0/source/src/host/glosses.rs)。调权页调用 `stream_dictionary_state` 和 [edit_bundled_dictionary_entry](https://docs.rs/crate/msime-engine/0.2.0/source/src/user_dictionary/bundled.rs)，与用户自己新增的词条分开。
+- [Fcitx5 的 InputMethodEngineV3](https://github.com/fcitx/fcitx5/blob/5.1.19/src/lib/fcitx/inputmethodengine.h) 负责子模式标签和预编辑点击。仅把可映射到原始拼音的 ASCII 位置发送给核心。`INK_CARET` 用 `row` 传原始字母偏移，复用令牌校验。`*-native` 规则只覆盖该应用的候选窗。设置页用 [Gtk.SearchEntry](https://docs.gtk.org/gtk4/class.SearchEntry.html) 筛选导航。
+- [Rune](https://github.com/anomalyco/rune/tree/fe9b5cfd5409a32d66958d3ecad4645197ae2c75/crates/rune-text) 提供文字测量。长行截断采用二分查找，保留完整候选供详情和上屏使用。CPU 与 GPU 共用同一排版路径。
 - `app/manage.py` 先核对五处安装标记。升级时在同一个数据目录暂存原件，保留用户目录中的词库和主题记录，重建运行配置。安装期异常会触发恢复。配置写入依赖原子替换，多文件升级不能抵抗断电。
 - `InkFrame.tool` 同步当前本地模式。计算、日期、Unicode、符号、拆字均通过水杉 Session 的字符入口处理，表情按需调用 Fcitx5 的 IEmoji::query。英文词表复用水杉 QuickPhrase，保留原候选索引供点击和上屏。
 - `applications.conf` 的 `renderer` 接受 native、cpu、gpu，单应用 `rule.<id>=native` 走原生列表。切换时释放上一套画面和 IPC。卸载插件时直接回收子进程，避免重新启用已停止的 Fcitx5 事件循环。

@@ -48,6 +48,10 @@ fn config(s: &str) -> Result<Config, String> {
         size: integer("fontSize", 12, 27)? as f32,
         weight: integer("weight", 300, 800)? as f32,
         limit: integer("maxChars", 2, 12)? as usize,
+        long_lead: m
+            .get("longLead")
+            .map(|v| v.as_bool().ok_or("E_LONG_LEAD"))
+            .transpose()?,
         max_text_width: if m.get("maxTextWidth").is_some() {
             integer("maxTextWidth", 80, 1152)? as f32
         } else {
@@ -174,7 +178,29 @@ impl Bundle {
         self.compile_for(p, false)
     }
     fn compile_for(&self, p: Option<&Page>, cpu: bool) -> Result<Panel, String> {
-        let mut panel = Panel::new(config(&self.manifest)?, self.files.clone())?;
+        let mut cfg = config(&self.manifest)?;
+        // Preserve explicit limits on custom layouts. Shipped horizontal
+        // themes size their tiles from the measured content.
+        if cfg.long_lead.is_none()
+            && cfg.limit == 12
+            && cfg.max_text_width == 170.
+            && matches!(
+                self.id.as_str(),
+                "jade"
+                    | "paper"
+                    | "lilac"
+                    | "blossom"
+                    | "brass"
+                    | "tide"
+                    | "apricot"
+                    | "bamboo"
+                    | "terminal"
+                    | "dusk"
+            )
+        {
+            cfg.long_lead = Some(true);
+        }
+        let mut panel = Panel::new(cfg, self.files.clone())?;
         if cpu {
             panel.static_mode();
         }

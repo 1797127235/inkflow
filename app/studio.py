@@ -915,7 +915,7 @@ class Studio:
 
 
 def install_dialog(parent, refresh):
-    upgrading = lib.installed_version() == "InkFlow 0.10"
+    upgrading = lib.installed_version() in ("InkFlow 0.10", "InkFlow 0.11")
     action = "升级" if upgrading else "安装"
     win = Gtk.Window(
         title=action + " InkFlow",
@@ -926,7 +926,7 @@ def install_dialog(parent, refresh):
     win.set_default_size(432, 200)
     text = label(
         (
-            "将从 0.10 升级到 0.11，保留词库、快捷键和主题。"
+            "将升级到 0.12，保留词库、快捷键和主题。"
             if upgrading
             else "将为当前用户添加 InkFlow 和 GNOME 扩展，保留默认输入法。"
         )

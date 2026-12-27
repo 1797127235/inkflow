@@ -10,6 +10,36 @@ hjbj 好久不见
 gzh 公众号
 rgzn 人工智能
 jqr 机器人
+wjtxqcs 我今天想去超市
+wmyq 我们一起
+smsh 什么时候
+yhjl 一会儿就来
+ddw 等等我
+hdmwtd 好的没问题的
+wzls 我在路上
+mtyk 明天有空
+mygx 没关系
+wzcf 我在吃饭
+ykzlx 有空再联系
+msd 马上到
+wdjl 我到家了
+xczl 下次再聊
+dockerfile Dockerfile
+kubernetes Kubernetes
+postgresql PostgreSQL
+mysql MySQL
+githubactions GitHub Actions
+chatgptapp ChatGPT App
+typescriptreact TypeScript React
+javascriptcore JavaScriptCore
+webgpu WebGPU
+wayland Wayland
+fcitx Fcitx
+ubuntucli Ubuntu CLI
+windows Windows
+wechat WeChat
+nodejs Node.js
+cplusplus C++
 github GitHub
 gitlab GitLab
 rust Rust

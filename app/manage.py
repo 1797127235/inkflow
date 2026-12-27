@@ -145,8 +145,8 @@ def installed_version():
         if version is None:
             version = first
             require(
-                version in ("InkFlow 0.10", ident),
-                "仅支持从 InkFlow 0.10 升级或重装当前版本。",
+                version in ("InkFlow 0.10", "InkFlow 0.11", ident),
+                "仅支持从 InkFlow 0.10、0.11 升级或重装当前版本。",
             )
         require(
             first == (version if p in (base, ext) else "# " + version),
@@ -388,7 +388,7 @@ Keywords=InkFlow;Pinyin;水杉;拼音;输入法;
                 + f"""[Addon]
 Name=InkFlow
 Category=InputMethod
-Version=0.11.0
+Version=0.12.0
 Library={base}/lib/libinkflow
 Type=SharedLibrary
 OnDemand=True

@@ -39,6 +39,7 @@ pub struct Config {
     pub weight: f32,
     pub limit: usize,
     pub max_text_width: f32,
+    pub long_lead: Option<bool>,
     pub center: bool,
     pub fps: u32,
     pub font: rune::Family,
@@ -62,8 +63,10 @@ impl Config {
         // Only shorten the measured label. The engine's candidate and its revision
         // remain untouched, even if a wide font takes the row over its budget.
         let count = word.chars().count();
-        let mut limit = count.min(self.limit);
-        let (text, w, h) = loop {
+        // Measure the full candidate once. In expanded pages a tight width
+        // can hide most of a long sentence. Bound the number of Rune shaping
+        // passes by searching the prefix that fits, keeping the commit intact.
+        let measure = |limit: usize| {
             let text = if count > limit {
                 word.chars()
                     .take(limit.saturating_sub(1))
@@ -73,11 +76,25 @@ impl Config {
                 word.to_owned()
             };
             let (w, h) = rune_text::measure(&text, &[], self.style(), None);
-            if w <= self.max_text_width || limit <= 2 {
-                break (text, w, h);
-            }
-            limit -= 1;
+            (text, w, h)
         };
+        let cap = count.min(self.limit);
+        let mut best = measure(cap);
+        if best.1 > self.max_text_width && cap > 2 {
+            let (mut lo, mut hi) = (2, cap);
+            best = measure(lo);
+            while hi - lo > 1 {
+                let middle = (lo + hi) / 2;
+                let attempt = measure(middle);
+                if attempt.1 <= self.max_text_width {
+                    lo = middle;
+                    best = attempt;
+                } else {
+                    hi = middle;
+                }
+            }
+        }
+        let (text, w, h) = best;
         let num_w =
             rune_text::measure(&(i + 1).to_string(), &[], TextStyle::new(12., 600.), None).0;
         let lines = rune_text::measure_line_metrics(&text, self.style(), None);
@@ -361,11 +378,22 @@ impl Panel {
             if p.words != self.cached {
                 // Keep the longest available prefix for the lead. Shorten only
                 // rendered labels when several long phrases share a single row.
+                let mut lead = self.cfg.clone();
+                if lead.long_lead == Some(true) {
+                    lead.limit = lead.limit.max(28);
+                    lead.max_text_width = lead.max_text_width.max(360.);
+                }
                 let mut labels: Vec<_> = p
                     .words
                     .iter()
                     .enumerate()
-                    .map(|(i, w)| self.cfg.label(w, i))
+                    .map(|(i, w)| {
+                        if i == 0 {
+                            lead.label(w, i)
+                        } else {
+                            self.cfg.label(w, i)
+                        }
+                    })
                     .collect();
                 let mut remaining = W as f32 - 100. - 52. * labels.len() as f32;
                 let mut reserved = labels.iter().map(|l| l.w.min(58.)).sum::<f32>();
@@ -373,7 +401,11 @@ impl Panel {
                     reserved -= label.w.min(58.);
                     let available = (remaining - reserved).max(58.);
                     if label.w > available {
-                        let mut measure = self.cfg.clone();
+                        let mut measure = if i == 0 {
+                            lead.clone()
+                        } else {
+                            self.cfg.clone()
+                        };
                         measure.max_text_width = available;
                         *label = measure.label(&p.words[i], i);
                     }

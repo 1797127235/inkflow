@@ -53,6 +53,10 @@ TITLES = {
     "unfix": "取消固定",
     "remove": "移除候选 · 连按两次",
     "theme": "切换主题",
+    "expand": "展开或收起候选",
+    "reading": "候选详情与释义",
+    "syllable_left": "上一个音节",
+    "syllable_right": "下一个音节",
 }
 TAPS = {
     "Shift_L,Shift_R": "左右 Shift",
@@ -140,8 +144,8 @@ class Center:
           .settings .big {font-size:23px; letter-spacing:0.2px;}
           .settings switch:checked {background:#146450;}
           .settings switch {min-width:42px;}
-          .sidebar07 {background:white; padding:24px 15px 16px; border-right:1px solid #dfebe5;}
-          .sidebar07 button {padding:11px 12px;}
+          .sidebar07 {background:white; padding:18px 15px 12px; border-right:1px solid #dfebe5;}
+          .sidebar07 button {padding:4px 10px; min-height:28px;}
           .sidebar07 .minor {font-size:12px;}
           .settings .h {margin-top:4px;}
           .settings .keycap {font-weight:600; border-radius:7px; padding:4px 12px;}
@@ -166,16 +170,15 @@ class Center:
                 logo,
                 col(
                     label("InkFlow", "brand"),
-                    label("拼音输入法   0.11", "minor"),
+                    label("拼音输入法   0.12", "minor"),
                     gap=1,
                 ),
                 gap=12,
             ),
-            label("", "fine"),
             gap=5,
             cls="sidebar07",
         )
-        side.set_size_request(198, -1)
+        side.set_size_request(206, -1)
         side.set_hexpand(False)
         self.pages = [
             ("输入与语言", "input-keyboard-symbolic", self.language),
@@ -189,7 +192,12 @@ class Center:
             ("应用偏好", "preferences-system-symbolic", self.applications),
             ("外观与主题", "applications-graphics-symbolic", self.appearance),
             ("运行状态", "utilities-system-monitor-symbolic", self.health),
+            ("入门与备份", "help-about-symbolic", self.setup),
         ]
+        find = Gtk.SearchEntry(placeholder_text="搜索设置")
+        find.set_max_width_chars(13)
+        find.set_width_chars(10)
+        side.append(find)
         self.nav = []
         for i, (title, icon, _) in enumerate(self.pages):
             button = btn(
@@ -199,6 +207,11 @@ class Center:
             )
             side.append(button)
             self.nav.append(button)
+        self.empty_search = label("没有匹配的设置", "minor")
+        self.empty_search.set_visible(False)
+        side.append(self.empty_search)
+        find.connect("search-changed", self.find_settings)
+        find.connect("activate", self.go_result)
         side.append(tall(box()))
         side.append(divider())
         side.append(
@@ -215,11 +228,15 @@ class Center:
         side.append(self.install_status)
         self.install_state()
         self.contents = wide(scroll(box()))
-        self.window.set_child(box(side, self.contents, gap=0))
+        navigation = scroll(side)
+        navigation.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        navigation.set_propagate_natural_width(True)
+        navigation.set_hexpand(False)
+        self.window.set_child(box(navigation, self.contents, gap=0))
         self.timer = 0
         self.page = 0
         self.epoch = 0
-        self.show(0)
+        self.show(0 if lib.installed() else 7)
         self.window.present()
 
     def message(self, text, error=False):
@@ -243,8 +260,8 @@ class Center:
         self.install_status.set_text(
             "已安装  ·  Fcitx5"
             if lib.installed()
-            else "可从 0.10 升级"
-            if lib.installed_version() == "InkFlow 0.10"
+            else "可升级至 0.12"
+            if lib.installed_version() in ("InkFlow 0.10", "InkFlow 0.11")
             else "本地预览  ·  尚未安装"
         )
 
@@ -303,6 +320,7 @@ class Center:
             "remember",
             "smart",
             "correct",
+            "inline",
         ):
             self.show(self.page)
 
@@ -558,7 +576,18 @@ class Center:
                 ],
             ),
             ("日常工具", ["calc", "date", "unicode", "symbol", "chaizi", "emoji"]),
-            ("编辑与外观", ["edit", "edit_right", "theme"]),
+            (
+                "编辑与外观",
+                [
+                    "expand",
+                    "reading",
+                    "syllable_left",
+                    "syllable_right",
+                    "edit",
+                    "edit_right",
+                    "theme",
+                ],
+            ),
         ]:
             self.add(
                 label(title, "h"),
@@ -574,6 +603,8 @@ class Center:
                                 "keycap",
                             ),
                             {
+                                "expand": "当前组词临时显示至多 9 个候选，再按一次收起。",
+                                "reading": "查看候选原文、读音和可用的离线释义，结束组词自动收起。",
                                 "calc": "输入 2*(3+4) 或 123，按 ↓ 选金额大写",
                                 "date": "输入 rq、sj 或 mingtian",
                                 "unicode": "输入 4e2d 得到「中」",
@@ -619,6 +650,16 @@ class Center:
         )
         win.present()
 
+    def threshold(self):
+        options = ["1", "2", "3", "5", "10"]
+        d = dropdown(
+            [n + " 次" for n in options],
+            options.index(self.opts["learn_after"]),
+            lambda i: self.setting("learn_after", options[i]),
+        )
+        d.set_sensitive(self.opts["learning"] == "1")
+        return d
+
     def candidates(self):
         count = dropdown(
             [f"{n} 个" for n in range(3, 10)],
@@ -627,7 +668,22 @@ class Center:
         )
         self.add(
             card(
-                line("每页候选数", count, "支持 3 至 9 个，固定位置限前五位。"),
+                line(
+                    "每页候选数",
+                    count,
+                    "可用“展开或收起候选”临时显示至多 9 项，固定位置限前五位。",
+                ),
+                self.switch(
+                    "split",
+                    "按音节显示拼音",
+                    "例如 ni'hao。移动到中间改拼音时显示原始字母。",
+                ),
+                self.switch(
+                    "clock_phrases",
+                    "优先识别时间",
+                    "全拼混排中，明天九点、下午三点等带时间前缀的表达优先。",
+                    self.opts["inline"] == "1",
+                ),
                 line(
                     "首页英文候选上限",
                     dropdown(
@@ -650,8 +706,17 @@ class Center:
                 self.switch(
                     "learning",
                     "本地词频学习",
-                    "两次选择相同候选可提升排序，关闭后停止新增学习。",
+                    "按选择次数逐步调高词频，关闭后停止新增学习。",
                     self.opts["personal"] == "1",
+                ),
+                line(
+                    "调频所需选择次数", self.threshold(), "次数越少，候选排序变化越快。"
+                ),
+                self.switch(
+                    "learn_shortcuts",
+                    "学习短语位置",
+                    "根据选择习惯调节快捷短语组在候选中的位置。",
+                    self.opts["learning"] == "1" and self.opts["inline"] == "1",
                 ),
                 self.switch(
                     "context",
@@ -708,8 +773,33 @@ class Center:
             "zh": "默认中文",
             "en": "默认英文",
             "remember": "记住上次",
-            "native": "原生候选 · 跟随默认语言",
+            "default": "全局语言",
         }
+
+        def encode(mode, native):
+            return (
+                ("native" if mode == "default" else mode + "-native")
+                if native
+                else mode
+            )
+
+        def controls(name, policy):
+            lang = "default" if policy == "native" else policy.removesuffix("-native")
+            native = policy.endswith("native")
+            return box(
+                dropdown(
+                    list(policies.values()),
+                    list(policies).index(lang),
+                    lambda i: change(name, encode(list(policies)[i], native)),
+                ),
+                dropdown(
+                    ["跟随渲染设置", "原生候选"],
+                    int(native),
+                    lambda i: change(name, encode(lang, i)),
+                ),
+                btn("移除", lambda: change(name, None), "flatbtn"),
+            )
+
         rules = lib.rules()
         saved = lib.remembered()
 
@@ -730,7 +820,8 @@ class Center:
         def new_rule():
             win = self.dialog("添加应用规则")
             name = Gtk.Entry(placeholder_text="应用标识，例如 code 或 firefox")
-            choices = dropdown(list(policies.values()), 1, lambda i: None)
+            choices = dropdown(list(policies.values()), 3, lambda i: None)
+            panel = dropdown(["跟随渲染设置", "原生候选"], 0, lambda i: None)
             notice = label(
                 "用 Fcitx5 上报的应用标识。可从下方记忆列表查看。", "minor", wrap=True
             )
@@ -746,7 +837,12 @@ class Center:
                     notice.set_text("应用已在列表中，请直接修改已有规则。")
                     return
                 win.destroy()
-                change(value, list(policies)[choices.get_selected()])
+                change(
+                    value,
+                    encode(
+                        list(policies)[choices.get_selected()], panel.get_selected()
+                    ),
+                )
 
             win.set_child(
                 col(
@@ -754,6 +850,7 @@ class Center:
                     name,
                     notice,
                     line("获得焦点时", choices),
+                    line("候选窗口", panel),
                     box(
                         wide(box()),
                         btn("取消", win.destroy),
@@ -824,14 +921,7 @@ class Center:
                     *(
                         line(
                             name,
-                            box(
-                                dropdown(
-                                    list(policies.values()),
-                                    list(policies).index(mode),
-                                    lambda i, k=name: change(k, list(policies)[i]),
-                                ),
-                                btn("移除", lambda k=name: change(k, None), "flatbtn"),
-                            ),
+                            controls(name, mode),
                         )
                         for name, mode in sorted(rules.items())
                     )
@@ -984,6 +1074,152 @@ class Center:
         )
         win.present()
 
+    def find_settings(self, entry):
+        # Keywords include the actions hidden below the fold and in dialogs.
+        query = entry.get_text().strip().casefold()
+        terms = [
+            "拼音 全拼 双拼 小鹤 纠错 模糊音 混输 英文 标点 切换 shift 数字 路径",
+            "键盘 组合键 热键 " + " ".join(TITLES.values()),
+            "词表 词频 导入 导出 简拼 词语 备份 学习 专业",
+            "排序 调频 上下文 整句 识别 时间 读音 音节 记忆 无痕 隐私 预测 联想 混排",
+            "应用 规则 中英文 记忆 原生候选 邮箱 终端",
+            "皮肤 样式 动画 渲染 轻量 rune gpu cpu 主题",
+            "性能 延迟 内存 诊断 重启 恢复 默认",
+            "环境 初次 使用 配置 设置 导出 导入 备份 恢复 升级 安装",
+        ]
+        for b, (title, _, _), words in zip(self.nav, self.pages, terms):
+            b.set_visible(query in (title + " " + words).casefold())
+        self.empty_search.set_visible(not any(b.get_visible() for b in self.nav))
+
+    def go_result(self, entry):
+        for i, b in enumerate(self.nav):
+            if b.get_visible():
+                entry.set_text("")
+                self.show(i)
+                break
+
+    def setup(self):
+        report = label("正在检查本机环境…", "minor", wrap=True)
+
+        def check():
+            report.set_text("检查中…")
+            background(
+                diagnostics.environment,
+                lambda data, error: report.set_text(error or data),
+            )
+
+        self.add(
+            card(
+                line(
+                    "开始输入",
+                    btn(lib.install_label(), self.trial, "primary"),
+                    "安装后重新登录，在 Fcitx5 选择 InkFlow。试打 nihao，再按空格确认。",
+                ),
+                line(
+                    "如何切换中英文",
+                    btn("输入与语言", lambda: self.show(0)),
+                    "可以单独指定切换键。若左 Shift 被桌面占用，试试右 Shift。",
+                ),
+                line(
+                    "选词和改字",
+                    btn("快捷键", lambda: self.show(1)),
+                    "默认用 Tab 展开候选，Shift 加方向键按音节移动，F2 在整句中改字。",
+                ),
+            ),
+            label("本机环境", "h"),
+            card(line("依赖与连接", btn("重新检查", check)), report),
+            label("迁移与恢复", "h"),
+            card(
+                line(
+                    "输入偏好",
+                    box(
+                        btn("导出设置", lambda: self.profile(True)),
+                        btn("导入设置", lambda: self.profile(False)),
+                    ),
+                    "包含输入选项、快捷键和应用规则。导入前自动备份当前设置。",
+                ),
+                line(
+                    "个人词库",
+                    btn("词条管理", lambda: self.show(2)),
+                    "个人词条和学习数据不随设置迁移。个人词条可单独备份和合并。",
+                ),
+                line(
+                    "本地数据",
+                    btn("隐私选项", lambda: self.show(3)),
+                    "配置文件可能含应用名称，不含正文、API 密钥或输入历史。",
+                ),
+            ),
+        )
+        check()
+
+    def profile(self, export):
+        picker = Gtk.FileDialog(title="导出设置" if export else "导入设置")
+
+        def selected(d, res):
+            try:
+                file = d.save_finish(res) if export else d.open_finish(res)
+                if not file.get_path():
+                    raise ValueError("请选择本地文件。")
+                path = Path(file.get_path())
+                if export:
+                    lib.put(path, lib.dump(lib.profile_data()))
+                    self.message("设置已导出")
+                    return
+                data = lib.read_profile(path)
+            except GLib.Error:
+                return
+            except (OSError, ValueError, RecursionError) as e:
+                self.message(str(e), True)
+                return
+            win = self.dialog("导入设置")
+            details = label(
+                f"替换输入选项、快捷键和 {len(data['applications'])} 条应用规则。\n"
+                + (
+                    "将开启本地学习。"
+                    if data["settings"]["learning"] == "1"
+                    else "本地学习将关闭。"
+                )
+                + (
+                    "将允许在本地读取光标前正文。"
+                    if data["settings"]["surrounding"] == "1"
+                    else "不读取光标前正文。"
+                )
+                + "旧配置备份到 inkflow-studio/backups 目录。",
+                wrap=True,
+            )
+
+            def apply():
+                try:
+                    lib.restore_profile(data)
+                except OSError as exc:
+                    details.set_text(str(exc))
+                    return
+                win.destroy()
+                self.show(self.page)
+                self.message("导入完成，旧设置已备份")
+                if lib.installed():
+                    background(diagnostics.reload_display, lambda *_: None)
+
+            win.set_child(
+                col(
+                    details,
+                    box(
+                        wide(box()),
+                        btn("取消", win.destroy),
+                        btn("备份并导入", apply, "primary"),
+                    ),
+                    gap=14,
+                    cls="dialog07",
+                )
+            )
+            win.present()
+
+        if export:
+            picker.set_initial_name("InkFlow-设置.json")
+            picker.save(self.window, None, selected)
+        else:
+            picker.open(self.window, None, selected)
+
     def appearance(self):
         self.add(
             card(
@@ -1007,6 +1243,136 @@ class Center:
             info = lib.conf(lib.original(name))
             self.add(line(info["name"], label(info.get("description", ""), "minor")))
 
+    def learned_words(self):
+        win = self.dialog("已学习词频")
+        win.set_default_size(610, 520)
+        query = Gtk.SearchEntry(placeholder_text="按拼音或词语查找")
+        results = col(gap=10)
+        feedback = label("正在读取…", "minor", wrap=True)
+        items = []
+
+        def render(start=0):
+            while results.get_first_child():
+                results.remove(results.get_first_child())
+            term = query.get_text().casefold().replace("'", "").replace(" ", "")
+            rows = [
+                r
+                for r in items
+                if term in (r["key"] + r["value"]).replace("'", "").replace(" ", "")
+            ]
+            feedback.set_text(f"{len(rows)} 个基础词有调频记录，数值是水杉的排序权重。")
+            if not rows:
+                results.append(
+                    label(
+                        "试试开启本地词频学习，重复选择一个非首位的多字词。",
+                        "minor",
+                        wrap=True,
+                    )
+                )
+            for row in rows[start : start + 20]:
+                results.append(
+                    line(
+                        row["value"],
+                        box(
+                            label(str(row["weight"]), "minor"),
+                            btn("调整", lambda r=row: edit(r)),
+                            btn("移除", lambda r=row: edit(r, True), "flatbtn"),
+                        ),
+                        row["key"],
+                    )
+                )
+            pages = box()
+            if start:
+                pages.append(btn("上一页", lambda: render(start - 20)))
+            if len(rows) > start + 20:
+                pages.append(btn("下一页", lambda: render(start + 20)))
+            results.append(pages)
+            view.get_vadjustment().set_value(0)
+
+        def reload():
+            def loaded(rows, err):
+                if err:
+                    feedback.set_text(err)
+                    return
+                items[:] = sorted(rows, key=lambda r: -r["weight"])
+                render()
+
+            background(lambda: dictionary(action="learned"), loaded)
+
+        def edit(row, remove=False):
+            dialog = Gtk.Window(
+                title="移除候选" if remove else "调整排序权重",
+                modal=True,
+                transient_for=win,
+            )
+            dialog.set_default_size(400, -1)
+            value = Gtk.SpinButton.new_with_range(1, 100_000_000, 100)
+            value.set_value(row["weight"])
+            tip = label(
+                "从本机候选中移除此词，会保留移除记录。请确认后操作。"
+                if remove
+                else "数值越大越靠前。其他候选的权重也会影响排序。",
+                "minor",
+                wrap=True,
+            )
+
+            def apply():
+                weight = value.get_value_as_int()
+                dialog.set_sensitive(False)
+
+                def done(_, err):
+                    if err:
+                        tip.set_text(err)
+                        dialog.set_sensitive(True)
+                        return
+                    dialog.destroy()
+                    self.changed_words("已更新词频")
+                    reload()
+
+                background(
+                    lambda: dictionary(
+                        action="adjust", old=row, remove=remove, weight=weight
+                    ),
+                    done,
+                )
+
+            layout = col(label(row["value"], "h"), tip, cls="dialog07", gap=14)
+            if not remove:
+                layout.append(value)
+            layout.append(
+                box(
+                    wide(box()),
+                    btn("取消", dialog.destroy),
+                    btn(
+                        "确认移除" if remove else "保存",
+                        apply,
+                        "danger" if remove else "primary",
+                    ),
+                )
+            )
+            dialog.set_child(layout)
+            dialog.present()
+
+        query.connect("search-changed", lambda *_: render())
+        view = tall(scroll(results))
+        win.set_child(
+            col(
+                label(
+                    "仅显示基础词库里学过或调过权重的多字词。自建词语在个人词库管理。",
+                    "minor",
+                    wrap=True,
+                ),
+                query,
+                feedback,
+                view,
+                box(btn("刷新", reload), wide(box()), btn("关闭", win.destroy)),
+                gap=12,
+                cls="dialog07",
+            )
+        )
+        win.present()
+        reload()
+
     def words(self):
         if self.opts["personal"] != "1":
             self.add(
@@ -1023,6 +1389,11 @@ class Center:
         self.word_count = label("正在读取个人词库…", "minor")
         self.add(
             card(
+                line(
+                    "已学习词频",
+                    btn("查看与调整", self.learned_words),
+                    "查看水杉已调频的多字词，调整权重或移除候选。",
+                ),
                 line(
                     "简拼与英文写法",
                     btn("编辑词表", self.edit_vocabulary),

@@ -77,3 +77,38 @@ def timing(row):
     if not row["n"]:
         return "暂无样本"
     return f"{row['p50'] / 1000:.2f}  /  {row['p95'] / 1000:.2f}  /  {row['max'] / 1000:.2f}  ms"
+
+
+def environment():
+    """Read installation and session status without activating an input method."""
+    import shutil
+    import subprocess
+    import library as lib
+
+    def run(program, *args):
+        if not shutil.which(program):
+            return ""
+        try:
+            return subprocess.check_output(
+                [program, *args], stderr=subprocess.STDOUT, text=True, timeout=2
+            ).strip()
+        except (OSError, subprocess.SubprocessError):
+            return ""
+
+    fc = run("fcitx5", "--version")
+    shell = run("gnome-shell", "--version")
+    im = run("fcitx5-remote", "-n")
+    rows = [
+        "Fcitx5  " + fc if fc else "未检测到 Fcitx5，请安装 5.1.19 或更高版本。",
+        shell or "未检测到 GNOME Shell，此安装包适用于 GNOME 50。",
+        "当前输入法  ·  " + (im or "未获取，检查 Fcitx5 是否已启动并聚焦输入框"),
+    ]
+    if lib.installed():
+        try:
+            data = snapshot()
+            rows.append("候选窗  ·  " + state(data))
+        except RuntimeError:
+            rows.append("插件尚未连接，请先在 Fcitx5 中切换到 InkFlow。")
+    else:
+        rows.append("当前版本尚未安装。")
+    return "\n".join(rows)

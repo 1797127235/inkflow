@@ -58,6 +58,10 @@ pub struct Options {
     pub personal: bool,
     pub generation: u64,
     pub learning: bool,
+    pub learn_after: i32,
+    pub clock_phrases: bool,
+    pub learn_shortcuts: bool,
+    pub split: bool,
     pub context: bool,
 }
 impl Default for Options {
@@ -87,6 +91,10 @@ impl Default for Options {
             personal: false,
             generation: 0,
             learning: false,
+            learn_after: 2,
+            clock_phrases: true,
+            learn_shortcuts: false,
+            split: true,
             context: false,
         }
     }
@@ -135,6 +143,10 @@ impl Options {
                     "symbols" => o.symbols = yes,
                     "personal" => o.personal = yes && !preview,
                     "generation" if !preview => o.generation = v.parse().unwrap_or_default(),
+                    "learn_after" => o.learn_after = v.parse::<i32>().unwrap_or(2).clamp(1, 10),
+                    "clock_phrases" => o.clock_phrases = yes,
+                    "learn_shortcuts" => o.learn_shortcuts = yes,
+                    "split" => o.split = yes,
                     "learning" => o.learning = yes && !preview,
                     "context" => o.context = yes,
                     _ => {}
@@ -164,7 +176,8 @@ impl Options {
         opts.learn_english_on_enter = false;
         if self.learning {
             opts.frequency.mode = FrequencyAdjustmentMode::Promote;
-            opts.frequency.trigger_count = 2;
+            opts.frequency.trigger_count = self.learn_after;
+            opts.quick_phrase_frequency = self.learn_shortcuts;
         }
         opts.first_page_rows = self.count as usize;
         opts.chinese_punctuation = self.chinese;
@@ -206,6 +219,47 @@ impl Options {
                     text: v.clone(),
                 })
                 .collect();
+        }
+        if self.inline && self.scheme == "quanpin" && self.clock_phrases {
+            // A time expression is much less ambiguous with a day or daypart.
+            // MSIME does all matching. Do not replace a user's explicit entry.
+            for (prefix, label) in [
+                ("jintian", "今天"),
+                ("mingtian", "明天"),
+                ("houtian", "后天"),
+                ("zuotian", "昨天"),
+                ("zaoshang", "早上"),
+                ("shangwu", "上午"),
+                ("xiawu", "下午"),
+                ("wanshang", "晚上"),
+                ("jintianxiawu", "今天下午"),
+                ("mingtianshangwu", "明天上午"),
+                ("mingtianxiawu", "明天下午"),
+                ("mingtianzaoshang", "明天早上"),
+            ] {
+                for (hour, han) in [
+                    ("yi", "一"),
+                    ("liang", "两"),
+                    ("san", "三"),
+                    ("si", "四"),
+                    ("wu", "五"),
+                    ("liu", "六"),
+                    ("qi", "七"),
+                    ("ba", "八"),
+                    ("jiu", "九"),
+                    ("shi", "十"),
+                    ("shiyi", "十一"),
+                    ("shier", "十二"),
+                ] {
+                    let key = format!("{prefix}{hour}dian");
+                    if !self.vocabulary.contains_key(&key) {
+                        opts.quick_phrase_table.push(QuickPhraseEntry {
+                            key,
+                            text: format!("{label}{han}点"),
+                        });
+                    }
+                }
+            }
         }
         opts.english.mixed_candidates = self.mixed;
         opts.english.minimum_prefix = 4;

@@ -54,6 +54,30 @@ int main(int argc, char **argv) {
             r.first(text);
             r.commit(' ', text);
         }
+        for (auto [code, text] : {std::pair{"nihap", "你好"}, {"mingtianjiudian","明天九点"},
+                {"wjtxqcs","我今天想去超市"}, {"bangwoxiegedockerfile","帮我写个 Dockerfile"},
+                {"wozaishiyonglinux","我在使用 Linux"}}) {
+            r.type(code);
+            r.first(text);
+            r.commit(' ', text);
+        }
+        r.type("nihao");
+        r.key(INK_SYLLABLE_LEFT);
+        assert(f.caret == 2);
+        r.key(INK_SYLLABLE_RIGHT);
+        r.key(INK_READING);
+        assert(std::string_view(f.display).find("你好") != std::string_view::npos);
+        r.commit(' ', "你好");
+        r.type("ni");
+        r.key(INK_EXPAND);
+        assert(f.count == 9 && f.page_size == 9);
+        auto extra = std::string(f.words[8]);
+        r.commit('9', extra);
+        r.type("niho");
+        assert(f.page_size==5);
+        r.key(INK_CARET,3);
+        r.type("a");
+        r.commit(' ', "你好");
         r.key(INK_EXPRESSION);
         r.type("2*(3+4)");
         r.commit(' ', "14");

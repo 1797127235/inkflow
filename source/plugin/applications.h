@@ -105,8 +105,10 @@ class Applications {
         else if (flags.test(F::Terminal) || terminal(c.app))
             c.field = Field::Terminal;
         const auto found = rules.find("rule." + c.app);
-        const auto policy = found == rules.end() ? "" : found->second;
-        c.nativePanel = policy == "native";
+        std::string policy = found == rules.end() ? "" : found->second;
+        c.nativePanel = policy == "native" || policy.ends_with("-native");
+        if (policy.ends_with("-native"))
+            policy.resize(policy.size() - 7);
         // Special fields are temporary: their language never replaces the
         // app's last explicit choice. Explicit app rules override terminal hints.
         if (enabled("smart") && (c.field == Field::Number || c.field == Field::Address)) {

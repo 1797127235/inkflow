@@ -69,7 +69,7 @@ def check(names):
 
 def main():
     if not (root / ".managed").is_file():
-        raise SystemExit("请先安装 InkFlow v0.11。")
+        raise SystemExit("请先安装 InkFlow v0.12。")
     args = sys.argv[1:] or ["list"]
     if args == ["list"]:
         active = (root / "active").read_text().strip()

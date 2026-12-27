@@ -12,7 +12,7 @@ HOME = BASE.parent / "inkflow-studio"
 CACHE = (
     Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "inkflow-studio"
 )
-IDENT = "InkFlow 0.11"
+IDENT = "InkFlow 0.12"
 DAILY = theme.stock
 EXTRAS = theme.extras
 STOCK = DAILY + EXTRAS
@@ -47,6 +47,10 @@ DEFAULTS = dict(
     surrounding="0",
     predict="0",
     learning="0",
+    learn_after="2",
+    clock_phrases="1",
+    learn_shortcuts="0",
+    split="1",
     personal="1",
     context="0",
 )
@@ -67,7 +71,11 @@ def installed():
 def install_label():
     if installed():
         return "系统试打"
-    return "升级至 0.11" if installed_version() == "InkFlow 0.10" else "安装输入法"
+    return (
+        "升级至 0.12"
+        if installed_version() in ("InkFlow 0.10", "InkFlow 0.11")
+        else "安装输入法"
+    )
 
 
 def put(path, text):
@@ -94,6 +102,10 @@ def load(path, default=None):
 
 def settings():
     values = load(HOME / "settings.json", {})
+    return valid_settings(values)
+
+
+def valid_settings(values):
     result = DEFAULTS.copy()
     if isinstance(values, dict):
         for k in result:
@@ -102,6 +114,8 @@ def settings():
                 if k == "renderer"
                 else SCHEMES
                 if k == "scheme"
+                else ["1", "2", "3", "5", "10"]
+                if k == "learn_after"
                 else list("3456789")
                 if k == "count"
                 else list("123")
@@ -155,15 +169,23 @@ def save_keys(values):
 APP_ID = re.compile(r"[a-z0-9._-]{1,128}", re.ASCII)
 
 
+POLICIES = (
+    "default",
+    "zh",
+    "en",
+    "remember",
+    "native",
+    "zh-native",
+    "en-native",
+    "remember-native",
+)
+
+
 def rules():
     data = load(HOME / "applications.json", {})
     if not isinstance(data, dict):
         return {}
-    return {
-        k: v
-        for k, v in data.items()
-        if APP_ID.fullmatch(k) and v in ("zh", "en", "remember", "native")
-    }
+    return {k: v for k, v in data.items() if APP_ID.fullmatch(k) and v in POLICIES}
 
 
 def remembered():
@@ -406,3 +428,73 @@ def create_design(files):
     put(HOME / "themes" / (key + ".json"), dump(base))
     store_draft(key, files)
     return key
+
+
+def profile_data():
+    """Settings only. Dictionary history and credentials do not belong here."""
+    return {
+        "format": "inkflow-settings-1",
+        "settings": settings(),
+        "shortcuts": keymap(),
+        "applications": rules(),
+    }
+
+
+def read_profile(path):
+    if not path.is_file() or path.stat().st_size > 512 * 1024:
+        raise ValueError("请选择 512 KiB 以内的设置文件。")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("format") != "inkflow-settings-1":
+        raise ValueError("请使用由 InkFlow 导出的设置。")
+    opts, keys, apps = (data.get(k) for k in ("settings", "shortcuts", "applications"))
+    if (
+        not isinstance(opts, dict)
+        or valid_settings(opts) != opts
+        or (
+            opts["learning"] == "1"
+            and opts["personal"] != "1"
+            or opts["context"] == "1"
+            and opts["learning"] != "1"
+        )
+    ):
+        raise ValueError("输入选项不完整或有冲突。")
+    if (
+        not isinstance(keys, dict)
+        or keys.keys() != default_keys().keys()
+        or keys["pending"] not in ("raw", "finish", "cancel")
+    ):
+        raise ValueError("快捷键不完整。")
+    taken = set()
+    for name, value in keys.items():
+        if not isinstance(value, str) or not re.fullmatch(
+            r"[A-Za-z0-9_+,]{0,96}", value
+        ):
+            raise ValueError("快捷键格式不正确。")
+        if value and name != "pending":
+            for key in value.lower().split(","):
+                if not key or key in taken:
+                    raise ValueError("快捷键重复或为空。")
+                taken.add(key)
+    if not isinstance(apps, dict) or any(
+        not APP_ID.fullmatch(k) or v not in POLICIES for k, v in apps.items()
+    ):
+        raise ValueError("应用规则格式不正确。")
+    return data
+
+
+def restore_profile(data):
+    previous = profile_data()
+    backup = HOME / "backups" / ("settings-" + str(time.time_ns()) + ".json")
+    put(backup, dump(previous))
+
+    def apply(value):
+        put(HOME / "applications.json", dump(value["applications"]))
+        save_settings(value["settings"].copy())
+        save_keys(value["shortcuts"])
+
+    try:
+        apply(data)
+    except OSError:
+        apply(previous)
+        raise
+    return backup

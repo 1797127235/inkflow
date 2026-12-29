@@ -1,16 +1,24 @@
 // Generated from bindings/spec/protocol.json.
-pub const MAGIC: &[u8; 4] = b"IF09";
-pub const CONTEXT: &[u8; 4] = b"IFC9";
+pub const MAGIC: &[u8; 4] = b"IF11";
+pub const CONTEXT: &[u8; 4] = b"IC11";
 pub const MAX_BYTES: usize = 131072;
 pub const REQUEST: usize = 21;
-pub const PIPE_VERSION: &str = "v9";
+pub const PIPE_VERSION: &str = "v11";
 pub const PANEL_VERSION: &str = "Panel-v6";
+pub const TRAY_CLASS: &str = "InkFlow.Tray.6";
+pub const SAMPLE_PANEL_PID: u32 = 32836;
+pub const SAMPLE_RECOVERY: u32 = 32837;
+pub const SAMPLE_QUEUE_FULL: u32 = 32838;
+pub const SAMPLE_TIMEOUT: u32 = 32839;
+pub const SAMPLE_FRAME: u32 = 32840;
 pub const MODE_ZH: u32 = 65536;
 pub const MODE_EN: u32 = 65537;
 pub const TEXT_PRESS: u32 = 65538;
 pub const DELETE_PRESS: u32 = 65539;
 pub const ENTER_PRESS: u32 = 65540;
 pub const COMMITTED: u32 = 65541;
+pub const FOCUS: u32 = 65542;
+pub const BLUR: u32 = 65543;
 pub const HANDLED: u16 = 1;
 pub const TRAILING: u16 = 2;
 pub const HAS_NEXT: u16 = 4;

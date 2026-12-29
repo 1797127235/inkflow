@@ -1,7 +1,6 @@
-//! Theme snapshots hash both source and declared PNG assets.
+//! Theme snapshots hash both source and declared assets.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use sha2::{Digest, Sha256};
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
 #[allow(dead_code)]
@@ -32,10 +31,11 @@ pub fn window_capabilities() -> V {
 }
 
 pub fn native_example() -> V {
-    serde_json::from_str(include_str!("../../../sdk/native.json")).expect("bundled Rune window example")
+    serde_json::from_str(include_str!("../../../sdk/native.json"))
+        .expect("bundled Rune window example")
 }
 
-fn validate(files: &V) -> Result<assets::Images> {
+fn validate(files: &V) -> Result<assets::Assets> {
     assets::sources(files)
         .map(|(_, images)| images)
         .map_err(anyhow::Error::msg)
@@ -51,19 +51,23 @@ pub fn read_package(path: &Path) -> Result<V> {
     } else {
         text
     };
-    unpack(&serde_json::from_str(text)?)
+    let mut package: V = serde_json::from_str(text)?;
+    let fields = package.as_object_mut().context("无效界面包")?;
+    let files = fields.remove("files").context("缺少源码")?;
+    let images = fields.remove("assets").unwrap_or_default();
+    let files = unpack(&package["manifest"], files, images)?;
+    validate(&files)?;
+    Ok(files)
 }
-pub fn unpack(v: &V) -> Result<V> {
-    let mut files = v["files"].clone();
+pub fn unpack(manifest: &V, mut files: V, images: V) -> Result<V> {
     ensure!(
         files
             .as_object()
             .is_some_and(|map| map.keys().all(|name| assets::source(name))),
         "无效源码文件"
     );
-    assets::attach(&mut files, &v["assets"]).map_err(anyhow::Error::msg)?;
-    files["manifest.json"] = json!(dump(&v["manifest"]));
-    validate(&files)?;
+    assets::attach(&mut files, images).map_err(anyhow::Error::msg)?;
+    files["manifest.json"] = V::String(dump(manifest));
     Ok(files)
 }
 pub fn bundle(mut files: V) -> V {
@@ -78,14 +82,17 @@ pub fn bundle(mut files: V) -> V {
         }
         true
     });
-    let mut result = json!({"manifest":m,"files":files});
+    let mut result = json!({"manifest":m});
+    result["files"] = files;
     if images != json!({}) {
         result["assets"] = images;
     }
     result
 }
 fn write_dir(dir: &Path, files: &V) -> Result<()> {
-    let images = validate(files)?;
+    write_sources(dir, files, validate(files)?)
+}
+fn write_sources(dir: &Path, files: &V, images: assets::Assets) -> Result<()> {
     for (name, image) in images {
         put(&dir.join("assets").join(name), &*image.bytes)?;
     }
@@ -97,10 +104,71 @@ fn write_dir(dir: &Path, files: &V) -> Result<()> {
     Ok(())
 }
 pub fn revision(key: &str, files: &V) -> V {
-    let digest = Sha256::digest(serde_json::to_vec(files).unwrap());
-    json!({"id":key,"revision":format!("{digest:x}")})
+    json!({"id":key,"revision":programs::hash(files)})
 }
+// Snapshots keep immutable object references outside the bounded undo journal.
+// The stamp always identifies the complete portable project, including asset bytes.
+pub(super) fn snapshot_revision(files: &V) -> V {
+    files
+        .get("$revision")
+        .cloned()
+        .unwrap_or_else(|| json!(programs::hash(files)))
+}
+
 impl Store {
+    pub(super) fn compact_ui(&self, files: &mut V) -> Result<()> {
+        for (key, value) in files.as_object_mut().context("无效主题")? {
+            if !key.starts_with(assets::PREFIX) {
+                continue;
+            }
+            if let Some(encoded) = value.as_str() {
+                let bytes = STANDARD.decode(encoded)?;
+                let meta =
+                    json!({"sha256":inkflow_plugins::resources::digest(&bytes),"size":bytes.len()});
+                *value = if inkflow_plugins::resources::verify(&self.home, &meta).is_ok() {
+                    meta
+                } else {
+                    packages::stage(&self.home, bytes.as_slice())?
+                };
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn ui_snapshot(&self, mut files: V) -> Result<V> {
+        let version = programs::hash(&files);
+        self.compact_ui(&mut files)?;
+        files["$revision"] = json!(version);
+        Ok(files)
+    }
+
+    pub(super) fn expand_ui(&self, mut files: V) -> Result<V> {
+        let map = files.as_object_mut().context("无效主题")?;
+        let stamp = map.remove("$revision");
+        let mut fonts = assets::FONT_BYTES as u64;
+        let mut images = assets::MAX_BYTES as u64;
+        for (path, value) in map {
+            let Some(name) = path.strip_prefix(assets::PREFIX) else {
+                continue;
+            };
+            let remaining = if assets::is_font(name) {
+                &mut fonts
+            } else {
+                &mut images
+            };
+            if value.is_object() {
+                let data = inkflow_plugins::resources::read(&self.home, value, *remaining)
+                    .map_err(anyhow::Error::msg)?;
+                *remaining -= data.len() as u64;
+                *value = V::String(STANDARD.encode(data));
+            }
+        }
+        if let Some(version) = stamp {
+            ensure!(version == programs::hash(&files), "主题历史资源已变化");
+        }
+        Ok(files)
+    }
+
     pub fn selection(&self) -> Result<Option<String>> {
         Ok(self
             .read_saved("selection.json")?
@@ -114,7 +182,7 @@ impl Store {
             ensure!(id(key.trim()), "当前主题编号无效");
             return Ok(key.trim().into());
         }
-        Ok(self.selection()?.unwrap_or_else(|| "nocturne".into()))
+        Ok(self.selection()?.unwrap_or_else(|| STOCK[0].into()))
     }
     pub(super) fn theme_dir(&self, key: &str) -> PathBuf {
         #[cfg(windows)]
@@ -138,7 +206,7 @@ impl Store {
         let dir = self.source_dir(key)?;
         let (mut files, _, images) = assets::directory(&dir, None).map_err(anyhow::Error::msg)?;
         for (name, image) in images {
-            files[format!("{}{name}", assets::PREFIX)] = json!(STANDARD.encode(&*image.bytes));
+            files[format!("{}{name}", assets::PREFIX)] = V::String(STANDARD.encode(&*image.bytes));
         }
         Ok(files)
     }
@@ -221,11 +289,17 @@ impl Store {
         });
         Ok(json!({"id":id,"pid":pid}))
     }
+    pub(super) fn check_view(&self, project: &V, view: &V, assets: &V) -> Result<()> {
+        let (files, _, images) =
+            assets::plugin_view(&self.home, project, view, assets).map_err(anyhow::Error::msg)?;
+        self.draft_output(&files, images, "--check").map(|_| ())
+    }
     pub fn check_theme(&self, files: &V) -> Result<()> {
-        self.draft_output(files, "--check").map(|_| ())
+        self.draft_output(files, validate(files)?, "--check")
+            .map(|_| ())
     }
     pub fn thumbnail(&self, files: &V) -> Result<(u32, u32, Vec<u8>)> {
-        let mut data = self.draft_output(files, "--thumbnail")?;
+        let mut data = self.draft_output(files, validate(files)?, "--thumbnail")?;
         ensure!(data.len() >= 8, "E_THUMBNAIL");
         let w = u32::from_le_bytes(data[..4].try_into()?);
         let h = u32::from_le_bytes(data[4..8].try_into()?);
@@ -239,15 +313,15 @@ impl Store {
         Ok((w, h, data))
     }
     #[cfg(windows)]
-    fn draft_output(&self, files: &V, action: &str) -> Result<Vec<u8>> {
+    fn draft_output(&self, files: &V, images: assets::Assets, action: &str) -> Result<Vec<u8>> {
         let temp = tempfile::tempdir()?;
-        write_dir(&temp.path().join("InkFlow/themes/draft"), files)?;
+        write_sources(&temp.path().join("InkFlow/themes/draft"), files, images)?;
         self.validate_draft(temp.path(), action)
     }
     #[cfg(not(windows))]
-    fn draft_output(&self, files: &V, action: &str) -> Result<Vec<u8>> {
+    fn draft_output(&self, files: &V, images: assets::Assets, action: &str) -> Result<Vec<u8>> {
         let temp = tempfile::tempdir()?;
-        write_dir(temp.path(), files)?;
+        write_sources(temp.path(), files, images)?;
         let result = Command::new("/usr/bin/timeout")
             .args([
                 "10",
@@ -351,8 +425,10 @@ impl Store {
         let (width, height, rgba) = self.thumbnail(files)?;
         let png = rune_codecs::png::encode_rgba8(width, height, &rgba)
             .map_err(|_| anyhow::anyhow!("E_PNG"))?;
-        Ok(json!({"width":width,"height":height,"png_base64":STANDARD.encode(png),
-            "renderer":"cpu","shader_effects":false}))
+        Ok(
+            json!({"width":width,"height":height,"png_base64":STANDARD.encode(png),
+            "renderer":"cpu","shader_effects":false}),
+        )
     }
 
     pub(super) fn replace_theme(
@@ -419,16 +495,17 @@ impl Store {
             "主题已修改，请重新读取"
         );
         let mut result = revision(key, &files);
-        if old != files {
+        let changed = old != files;
+        if changed {
             self.commit(false, |tx| {
                 self.replace_theme(tx, key, &old, &files)?;
                 self.record(
                     tx,
-                    json!({"theme_edit":true,"before":{"files":old},"after":result}),
+                    json!({"theme_edit":true,"before":{"files":self.ui_snapshot(old)?},"after":result}),
                 )
             })?;
         }
-        result["applied"] = json!(old != files);
+        result["applied"] = json!(changed);
         Ok(result)
     }
     pub(super) fn restore_theme(&self, tx: &mut Publication, before: &V, after: &V) -> Result<V> {
@@ -438,8 +515,9 @@ impl Store {
             revision(key, &current) == *after,
             "主题已被修改，未覆盖后续版本"
         );
-        self.replace_theme(tx, key, &current, &before["files"])?;
-        Ok(revision(key, &before["files"]))
+        let files = self.expand_ui(before["files"].clone())?;
+        self.replace_theme(tx, key, &current, &files)?;
+        Ok(revision(key, &files))
     }
     pub fn switch_theme(
         &self,
@@ -533,7 +611,7 @@ impl Store {
     pub fn create_theme(&self, key: &str) -> Result<()> {
         let _guard = self.lock()?;
         ensure!(id(key), "无效主题编号");
-        let mut files = self.files("minimal")?;
+        let mut files = self.files(STOCK[0])?;
         let mut m = manifest(&files);
         m["name"] = json!(key);
         files["manifest.json"] = json!(dump(&m));

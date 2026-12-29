@@ -5,7 +5,6 @@
 #include <map>
 #include <string>
 
-constexpr unsigned togglePrivate = 0xfffe, startTask = 0xfffc, toggleTask = 0xfffb;
 
 // Only frontend controls and application bindings are read by the injected DLL.
 // The vocabulary, dictionaries, MCP permissions and themes stay out of process.
@@ -14,8 +13,11 @@ class Preferences {
     std::string app;
     ULONGLONG checkAt{};
     std::map<std::string, std::string> shortcuts;
-    std::string language, uiCode;
-    FILETIME uiStamp{};
+    std::string language, uiCode, revision;
+    FILETIME stamp{};
+    RuntimeBindings snapshot;
+    bool dirty = true;
+    bool update();
     LanguageMemory memory;
     bool remember{}, initialized{};
     unsigned tapped{};
@@ -24,7 +26,10 @@ class Preferences {
     mutable std::string route;
     std::string pending = "raw";
     Preferences();
+    static std::string applicationId(std::wstring name);
     const std::string &application() const { return app; }
+    unsigned ruleId{};
+    void targetChanged() { dirty = true; checkAt = 0; }
     void refresh(bool &chinese);
     void saveMode(bool chinese);
     std::string uiLanguage();

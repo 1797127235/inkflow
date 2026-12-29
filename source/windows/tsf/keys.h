@@ -2,7 +2,6 @@
 #include <windows.h>
 #include "input.h"
 
-constexpr unsigned toggleMode = 0xffff;
 
 inline bool textKey(WPARAM vk) {
     return vk == VK_BACK || vk == VK_DELETE || vk == VK_SPACE || vk == VK_RETURN ||

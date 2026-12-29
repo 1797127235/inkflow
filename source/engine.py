@@ -88,6 +88,28 @@ def prepare_voice(platform):
             raise RuntimeError(f"Missing voice assets in {name}: {list(wanted)}")
 
 
+def copy_plugin_sources(dest):
+    """The runtime catalog is embedded. Include only its declared rebuild inputs."""
+    root = ROOT / "plugins"
+    for item in json.loads((root / "stock.json").read_text("utf8")):
+        project = root / item["id"]
+        bundle = json.loads((project / "bundle.json").read_text("utf8"))
+        files = {"project.json", "bundle.json", *bundle["files"]}
+        for modules in bundle.get("views", {}).values():
+            files.update(modules)
+        for source in bundle.get("json", {}).values():
+            path = source.partition("#")[0]
+            if not path.startswith("themes/"):
+                files.add(path)
+        for name in files:
+            path = project / name
+            if not path.resolve().is_relative_to(root.resolve()) or path.is_symlink() or ".." in path.parts:
+                raise ValueError(f"Invalid plugin input {path}")
+            out = dest / path.relative_to(ROOT)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, out)
+
+
 def copy_themes(dest):
     """Ship only stock themes, their source modules and declared assets."""
     for name in (ROOT / "source/themes.txt").read_text("utf8").splitlines():

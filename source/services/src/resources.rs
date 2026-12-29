@@ -5,11 +5,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
 };
-pub fn digest_id(s: &str) -> bool {
-    s.len() == 64
-        && s.bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-}
+pub use crate::project::digest_id;
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
@@ -56,20 +52,6 @@ pub fn home(work: &Path) -> PathBuf {
     } else {
         "inkflow-studio"
     })
-}
-
-/// Keep the Rune bundle format unchanged. Only plugin projects understand
-/// content-addressed sources, and Studio and the panel resolve them identically.
-pub fn view(home: &Path, source: &Value, slot: &str) -> Result<Value, &'static str> {
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    let mut view = source["views"][slot].clone();
-    for (_, item) in view["assets"].as_object_mut().into_iter().flatten() {
-        if let Some(name) = item.as_str().and_then(|v| v.strip_prefix("resource:")) {
-            let data = read(home, &source["resources"][name], 8 << 20)?;
-            *item = Value::String(STANDARD.encode(data));
-        }
-    }
-    Ok(view)
 }
 
 /// Reuse the service client's TLS/redirect policy. The caller verifies the

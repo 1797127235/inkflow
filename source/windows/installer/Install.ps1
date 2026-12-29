@@ -9,6 +9,7 @@ foreach ($item in $files) {
     if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot $item))) { throw "Missing $item" }
 }
 $createdMenu = $false
+$registered = $false
 New-Item -ItemType Directory -Path $dest | Out-Null
 try {
     foreach ($item in $files) {
@@ -16,7 +17,7 @@ try {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $item) -Destination $target
     }
-    Set-Content -LiteralPath "$dest/.inkflow-preview" -Value 'InkFlow-TIP-x64-v1' -Encoding Ascii
+    Set-Content -LiteralPath "$dest/.inkflow-preview" -Value 'InkFlow-TIP-dual-v2' -Encoding Ascii
     $shell = New-Object -ComObject WScript.Shell
     $menu = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'InkFlow Preview'
     New-Item -ItemType Directory -Path $menu | Out-Null
@@ -30,7 +31,14 @@ try {
     }
     $register = Start-Process "$env:SystemRoot/System32/regsvr32.exe" -ArgumentList "/s `"$dest\InkFlow-TIP.dll`"" -Wait -PassThru
     if ($register.ExitCode -ne 0) { throw "TSF registration failed ($($register.ExitCode))" }
+    $registered = $true
+    $register = Start-Process "$env:SystemRoot/SysWOW64/regsvr32.exe" -ArgumentList "/s `"$dest\x86\InkFlow-TIP.dll`"" -Wait -PassThru
+    if ($register.ExitCode -ne 0) { throw "x86 COM registration failed ($($register.ExitCode))" }
 } catch {
+    if ($registered) {
+        $register = Start-Process "$env:SystemRoot/System32/regsvr32.exe" -ArgumentList "/u /s `"$dest\InkFlow-TIP.dll`"" -Wait -PassThru
+        if ($register.ExitCode -ne 0) { throw "Registration rollback failed, retained files ($($register.ExitCode))" }
+    }
     if ($createdMenu) { Remove-Item -LiteralPath $menu -Recurse -Force }
     Remove-Item -LiteralPath $dest -Recurse -Force
     throw

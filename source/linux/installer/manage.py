@@ -241,7 +241,7 @@ def install_transaction(settings, upgrading):
         return
     files = [environment if ibus else profile] + [
         data / "inkflow-studio" / name
-        for name in ("selection.json", "applications.conf")
+        for name in ("selection.json", "runtime.conf")
     ]
     before = {}
     for path in files:
@@ -429,7 +429,7 @@ def main():
                 shutil.copytree(root / name, base / name)
             for name in ("state", "cache"):
                 (base / name).mkdir()
-            atomic(base / "active", "nocturne")
+            atomic(base / "active", (root / "source/themes.txt").read_text("utf8").splitlines()[0])
             shutil.copy2(root / "README.md", base / "README.md")
             (base / "scripts").mkdir()
             (base / "inkflow").symlink_to("lib/inkflow-cli")

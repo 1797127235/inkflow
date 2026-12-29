@@ -63,6 +63,7 @@ bool upload(HWND hwnd, POINT at, SIZE size, const unsigned char *pixels, int w, 
 }
 
 void Panel::hide() {
+    displayed(Display::Hidden);
     renderer.close();
     feedback.clear();
     celebrating = false;
@@ -126,6 +127,7 @@ void Panel::basic() {
     bands.clear();
     reading.hide();
     fallback.show(owner, anchor, page);
+    displayed(fallback.visible() ? Display::Native : Display::Hidden);
 }
 
 void Panel::show(HWND parent, RECT rect, const Frame &input, HMODULE library, Pick action) {
@@ -133,9 +135,19 @@ void Panel::show(HWND parent, RECT rect, const Frame &input, HMODULE library, Pi
         hide();
         return;
     }
+    auto target = MonitorFromRect(&rect, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(target, &info)) { hide(); return; }
+    const auto scale = anchorDpi(parent, rect);
+    bool sameSpace = target == screen && ownerDpi == scale && EqualRect(&work, &info.rcWork);
+    if (sameSpace && parent == owner && visible && visible == input.token &&
+        rect.top == anchor.top && rect.bottom == anchor.bottom &&
+        std::abs(rect.left-anchor.left) <= 1 && std::abs(rect.right-anchor.right) <= 1) rect = anchor;
     if (input.native || (input.panelPreedit && input.words.empty())) {
         if (window) hide();
         fallback.show(parent, rect, input);
+        displayed(fallback.visible() ? Display::Native : Display::Hidden);
         return;
     }
     if (celebrating || parent != owner || !window)
@@ -143,7 +155,7 @@ void Panel::show(HWND parent, RECT rect, const Frame &input, HMODULE library, Pi
     // Layout notifications often repeat while typing or scrolling. A move
     // within one DPI can reuse the uploaded surface and its hit regions.
     if (window && visible && visible == input.token && visible == page.token &&
-        ownerDpi == GetDpiForWindow(parent)) {
+        sameSpace) {
         pick = std::move(action);
         if (EqualRect(&anchor, &rect)) return;
         anchor = rect;
@@ -161,7 +173,16 @@ void Panel::show(HWND parent, RECT rect, const Frame &input, HMODULE library, Pi
     }
     module = library;
     owner = parent;
-    if (!EqualRect(&anchor, &rect) || ownerDpi != GetDpiForWindow(parent) ||
+    if (!sameSpace) {
+        bands.clear();
+        renderer.events.clear();
+        pressed = 0;
+        if (window && IsWindowVisible(window)) ShowWindow(window, SW_HIDE);
+        reading.hide();
+        screen = target;
+        work = info.rcWork;
+    }
+    if (!EqualRect(&anchor, &rect) || !sameSpace ||
         visible == input.token) visible = 0;
     anchor = rect;
     pick = std::move(action);
@@ -228,13 +249,12 @@ bool Panel::draw() {
     if (!GetMonitorInfoW(MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST), &monitor))
         return false;
     const auto &r = monitor.rcWork;
-    LONG dpi = LONG(GetDpiForWindow(owner));
-    dpi = dpi ? dpi : 96;
+    LONG dpi = LONG(anchorDpi(owner, anchor));
     dpi = std::min({dpi, 480L, (r.right-r.left)*96/LONG(w), (r.bottom-r.top)*96/LONG(h)});
     SIZE size{MulDiv(w,dpi,96), MulDiv(h,dpi,96)};
     if (size.cx < 1 || size.cy < 1)
         return false;
-    ownerDpi = GetDpiForWindow(owner);
+    ownerDpi = UINT(anchorDpi(owner, anchor));
     centered = field(3) != 0;
     POINT pos{};
     if (!position(size, pos)) return false;
@@ -251,6 +271,7 @@ bool Panel::draw() {
     bool shown = IsWindowVisible(window);
     SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    displayed(Display::Rune);
     if (newPage)
         reading.showReading(owner, {pos.x, pos.y, pos.x + size.cx, pos.y + size.cy}, page);
     NotifyWinEvent(shown ? EVENT_OBJECT_IME_CHANGE : EVENT_OBJECT_IME_SHOW,
@@ -325,6 +346,14 @@ LRESULT CALLBACK Panel::events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_P
     auto &self = *reinterpret_cast<Panel *>(ref);
     POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
     switch (msg) {
+    case WM_DPICHANGED:
+    case WM_DISPLAYCHANGE:
+        self.visible = self.pressed = 0;
+        self.ownerDpi = 0;
+        self.bands.clear();
+        self.renderer.events.clear();
+        if (!self.celebrating) SetTimer(hwnd, 1, 1, nullptr);
+        return 0;
     case WM_NCDESTROY:
         RemoveWindowSubclass(hwnd, events, 1);
         self.window = nullptr;

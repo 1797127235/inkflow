@@ -12,6 +12,7 @@ pub const END: u32 = 265;
 pub const ESC: u32 = 266;
 pub const ENTER: u32 = 267;
 pub const PICK: u32 = 270;
+pub const HIGHLIGHT: u32 = 271;
 pub const REMOVE: u32 = 272;
 pub const FIRST: u32 = 279;
 pub const LAST: u32 = 280;

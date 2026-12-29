@@ -5,6 +5,8 @@ pub mod config;
 mod pack;
 pub use pack::valid_app;
 mod rime;
+#[cfg(windows)]
+pub use rime::with_engine_deadline;
 #[path = "../../rime/schemes.rs"]
 pub mod schemes;
 pub mod session;

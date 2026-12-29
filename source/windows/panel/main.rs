@@ -6,17 +6,23 @@ use inkflow_panel::{
     theme::{self, Bundle, Live},
 };
 use std::{
-    fs,
     io::{self, Read},
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
 #[cfg(windows)]
+#[path = "../ipc/sample.rs"]
+mod sample;
+#[cfg(windows)]
 #[path = "../ipc/listener.rs"]
 mod listener;
 #[cfg(windows)]
 mod server;
+#[cfg(windows)]
+#[allow(dead_code)]
+#[path = "../../bindings/generated/pipe.rs"]
+mod wire;
 
 struct Themes {
     stock: PathBuf,
@@ -34,7 +40,7 @@ impl Themes {
     fn active(&self) -> String {
         theme::read(&self.user.join("active"), 96)
             .map(|s| s.trim().to_owned())
-            .unwrap_or_else(|_| "nocturne".to_owned())
+            .unwrap_or_else(|_| include_str!("../../themes.txt").lines().next().unwrap().to_owned())
     }
     fn check(&self, id: &str) -> Result<(), String> {
         let bundle = Bundle::load(self.root(id), id)?;
@@ -45,9 +51,9 @@ impl Themes {
         let mut panel = bundle.compile_for(None, !gpu)?;
         theme::verify(&mut panel)?;
         let mut painter = if gpu {
-            Painter::try_gpu(panel.cfg.height)?
+            Painter::try_gpu()?
         } else {
-            Painter::new(true, panel.cfg.height)
+            Painter::cpu()
         };
         let sample = Page::sample();
         let map = panel.present(&sample, 0.)?;
@@ -66,6 +72,7 @@ struct Render {
     painter: Painter,
     gpu: bool,
     gpu_failed: bool,
+    sampled: Option<(Instant, bool, bool)>,
     check_at: Instant,
     bound_theme: String,
     revision: u64,
@@ -76,10 +83,11 @@ impl Render {
         let live = Live::new(true, true);
         Self {
             themes,
-            painter: Painter::new(true, live.panel.cfg.height),
+            painter: Painter::cpu(),
             live,
             gpu: false,
             gpu_failed: false,
+            sampled: None,
             check_at: Instant::now(),
             bound_theme: String::new(),
             revision: 0,
@@ -103,8 +111,8 @@ impl Render {
         let mut changed = self.live.check(root, Some(page), &id);
         let backend = std::env::var("INKFLOW_RENDERER").unwrap_or_else(|_| {
             theme::read(
-                &self.themes.user.join("studio/applications.conf"),
-                1_200_000,
+                &self.themes.user.join("studio/runtime.conf"),
+                4_800_000,
             )
             .unwrap_or_default()
             .lines()
@@ -115,7 +123,8 @@ impl Render {
             !self.gpu_failed && backend != "cpu" && (backend == "gpu" || self.live.prefers_gpu());
         if gpu != self.gpu {
             let painter = if gpu {
-                match Painter::try_gpu(self.live.panel.cfg.height) {
+                match std::panic::catch_unwind(Painter::try_gpu)
+                    .unwrap_or_else(|_| Err("GPU initialization failed".into())) {
                     Ok(p) => Some(p),
                     Err(_) => {
                         self.gpu_failed = true;
@@ -123,7 +132,7 @@ impl Render {
                     }
                 }
             } else {
-                Some(Painter::new(true, self.live.panel.cfg.height))
+                Some(Painter::cpu())
             };
             if let Some(painter) = painter {
                 let mut next = Live::new(!gpu, true);
@@ -145,11 +154,18 @@ impl Render {
         self.live.panel.connect(&self.themes.user.join("work"));
         let map = self.live.panel.present(page, seconds)?;
         let mut pixels = vec![0; map.width * map.height * 4];
-        if !self
-            .painter
-            .draw(&mut self.live.panel, map.width, &mut pixels)
-        {
-            return Err("E_PAINT".into());
+        let paint = || self.painter.draw(&mut self.live.panel, map.width, &mut pixels);
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(paint)) {
+            Ok(true) => {}
+            Err(_) if self.gpu => std::process::exit(72),
+            _ => return Err("E_PAINT".into()),
+        }
+        #[cfg(windows)]
+        if self.sampled.is_none_or(|(at, gpu, failed)| {
+            gpu != self.gpu || failed != self.gpu_failed || at.elapsed() >= Duration::from_secs(1)
+        }) {
+            sample::send(wire::SAMPLE_FRAME, 1 + self.gpu as u32 + 2 * self.gpu_failed as u32);
+            self.sampled = Some((Instant::now(), self.gpu, self.gpu_failed));
         }
         // UpdateLayeredWindow expects premultiplied BGRA.
         for px in pixels.chunks_exact_mut(4) {

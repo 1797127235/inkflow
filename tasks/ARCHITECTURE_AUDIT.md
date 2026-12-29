@@ -100,14 +100,14 @@
 | 编号 | 处理 | 当前行为及依据 |
 | --- | --- | --- |
 | G1 | 本轮修改 | [Windows 打包](../source/windows/package.py)以实际载荷生成安装和卸载清单，排除两个 ZIP 专用脚本，不依赖 app 目录。[卸载](../source/windows/installer/Uninstall.ps1)只删除列出的文件与空目录。 |
-| G2 | 已有实现 | [内置主题清单](../source/themes.txt)供设置列表及[两平台打包](../source/engine.py)读取。只复制指定主题的模块及声明资源，Windows 单独提供 moonrise 示例。 |
+| G2 | 已有实现 | [内置主题清单](../source/themes.txt)供设置列表及[两平台打包](../source/engine.py)读取。只复制指定主题的模块及声明资源，日冕作为单独的主题包供导入。 |
 | G3 | 已有实现 | Linux 版本来自[工作区](../source/Cargo.toml)，Windows 发行版本来自[版本文件](../source/windows/version.json)并由[统一解析器](../source/windows/release/version.py)派生。Rust 工具链由 [pins.json](../source/pins.json)指定。 |
 | G4 | 本轮修改 | [Linux 产物清单](../source/linux/artifacts.sh)驱动暂存、复制和入包，保留可选 IBus 和优化库。[Windows 清单](../source/windows/artifacts.json)驱动 Cargo 二进制选择、复制与打包，两个工作区仍独立输出。 |
 | G5 | 已有实现 | [Linux 安装器](../source/linux/installer/manage.py)按管理标记确认归属，保留原主题备份，仅将不冲突的自有目录放回新安装。不会用旧内置目录覆盖新包。 |
 | G6 | 本轮修改 | [构建路径](../source/build_paths.py)统一源码和资源准备使用的缓存、归档、版本清单位置。源码检出、平台词典编译、离线模型和用户部署各自独立。 |
 | G7 | 按要求移除 | 专用换键检查随测试目录和单元测试移除。用户仍可通过[词包范围功能](../source/desktop/src/scopes.rs)检查合成范围，未增加新的测试入口。 |
 | G8 | 按要求移除 | 按用户后续决定，不恢复已删除的测试套件。保留[核心示例](../source/core/examples/quality.rs)、主题加载校验和构建入口的职责区分。[历史记录](../docs/VERIFICATION.md)不代表当前版本已通过验证。 |
-| G9 | 本轮修改 | [目标](../docs/GOALS.md)、[定位](../docs/PRODUCT.md)、[架构决策](plan.md)、[使用指南](../docs/GUIDE.md)和[开发清单](todo.md)各自维护。修正范围默认方案、学习目录占用和配置恢复说明，本表取代分批进度。 |
+| G9 | 本轮修改 | [目标](../docs/GOALS.md)、[定位](../docs/PRODUCT.md)、[架构决策](plan.md)、[使用指南](../docs/GUIDE.md)和当时的开发清单各自维护。修正范围默认方案、学习目录占用和配置恢复说明，本表取代分批进度。 |
 
 ---
 
@@ -230,7 +230,7 @@ InkFlow 的目标是让用户日常打字顺手，候选窗好看，并能让 AI
 
 ### D2　默认主题的定制重现了双拼的问题
 
-[themes.rs L216](../source/desktop/src/themes.rs#L216) 的 `style` 同时修改 manifest 和替换 [nocturne 源码中的两段字符串](../themes/nocturne/index.tsx#L4)。只要主题作者调整空格或变量写法，字符串替换就可能不发生，而清单依然显示已经改过。[mod.rs L328](../source/desktop/src/settings/mod.rs#L328) 会搜索相同主题并复用，[inkflow-mcp.rs L312](../source/desktop/src/bin/inkflow-mcp.rs#L312) 的 `theme_style` 单独走创建路径。
+[themes.rs L216](../source/desktop/src/themes.rs#L216) 的 `style` 同时修改 manifest 和替换 旧版墨黑主题源码中的两段字符串。只要主题作者调整空格或变量写法，字符串替换就可能不发生，而清单依然显示已经改过。[mod.rs L328](../source/desktop/src/settings/mod.rs#L328) 会搜索相同主题并复用，[inkflow-mcp.rs L312](../source/desktop/src/bin/inkflow-mcp.rs#L312) 的 `theme_style` 单独走创建路径。
 
 **删除对 TSX 源文本的字符串替换和专用 AI 写入分支**。如果保留面向人的简便样式选择，让它修改默认主题明确读取的同一份参数或选择预设，统一调用主题发布。AI 通过 `theme_read` 和 `theme_apply` 改主题。保留默认主题本身，普通主题无需支持这几个专有选项。
 
@@ -297,14 +297,14 @@ InkFlow 的目标是让用户日常打字顺手，候选窗好看，并能让 AI
 
 | 编号与裁决 | 源码依据和建议 |
 | --- | --- |
-| G2 合并随包主题清单 | [themes.rs L7](../source/desktop/src/themes.rs#L7)、[package.sh L40](../source/linux/package.sh#L40)、[package.py L114](../source/windows/package.py#L114)、现有检查脚本 各列 17 个内置主题。两个打包器还单独处理 glass 的 `palette.ts` 和 whale 的 PNG。用一份随包 ID 和允许文件声明驱动打包、设置列表和通用枚举。Windows 额外示例 moonrise 单独标记。工作区的 neko、snownight 没有由此自动成为发行主题，不应全目录打包 |
+| G2 合并随包主题清单 | [themes.rs L7](../source/desktop/src/themes.rs#L7)、[package.sh L40](../source/linux/package.sh#L40)、[package.py L114](../source/windows/package.py#L114)、现有检查脚本 各列 17 个内置主题。两个打包器还单独处理 glass 的 `palette.ts` 和 whale 的 PNG。用一份随包 ID 和允许文件声明驱动打包、设置列表和通用枚举。工作区的 neko、snownight 没有由此自动成为发行主题，不应全目录打包 |
 | G3 合并版本与工具链来源 | [pins.json L2](../source/pins.json#L2)、[Cargo.toml L7](../source/Cargo.toml#L7)、[manage.py L25](../source/linux/installer/manage.py#L25)、[manage.py L160](../source/linux/installer/manage.py#L160) 和 [manage.py L496](../source/linux/installer/manage.py#L496) 分别写 Linux 版本。Rust 工具链又写在 [cache.sh L19](../source/linux/cache.sh#L19)、[build.sh L29](../source/linux/build.sh#L29)、[build.ps1 L44](../source/windows/build.ps1#L44)、[generate.py L293](../source/bindings/generate.py#L293)、[engine.py L108](../source/engine.py#L108) 和 [CI](../.github/workflows/windows.yml#L50)。同一发行线只维护一份版本和工具链。Windows 的 [version.json L2](../source/windows/version.json#L2) 是独立预览发行线，应与自身标签及文件版本一致 |
 | G4 合并产物清单，保留构建层次 | [根构建脚本](../build.sh#L8)、[build.sh L35](../source/linux/build.sh#L35)、[package.sh L21](../source/linux/package.sh#L21) 分别维护生成、复制和入包的二进制集合。[build.ps1 L53](../source/windows/build.ps1#L53) 和 [package.py L87](../source/windows/package.py#L87) 也分别列工具名。让每个平台的复制和打包读取同一份产物清单。保留 Linux 局部构建不更新根 `lib`、可选 IBus、CPU 优化版本和 Windows 分离的 Cargo 输出目录 |
 | G5 删除旧版本专用升级决策，保留数据保护 | [manage.py L210](../source/linux/installer/manage.py#L210) 写死旧版本名单，[manage.py L228](../source/linux/installer/manage.py#L228) 复制整棵旧主题目录覆盖新包，可能使同名内置主题仍是旧代码。区分用户自有主题、编辑过的内置副本与随包文件。无法确认归属时保留原件并明确提示，不能按目录名判断用户从未改过。保留安装事务、失败恢复和卸载保护 |
 | G6 划清构建缓存和用户部署目录 | [prepare.py L21](../source/prepare.py#L21) 管理 Rune 与 PsychoScript 源码，[engine.py L98](../source/engine.py#L98) 调度 Rime 和语音资源，[prepare.py L121](../source/rime/prepare.py#L121) 依据平台与构建输入做缓存。它们准备的对象不同，不能简单删除两个脚本。可复用路径解析和归档校验。Windows 与 Linux 的 Rime 依赖和本地产物不同，保留按平台准备，不能跨平台复制编译词典 |
 | G7 删除失去产品对象的专用检查 | pack_scope.py 已包含换键授权、五方案交换及导出断言。这些段落随 A1 退役后将失去验证对象。按仓库约定，用户明确要求调整测试时再移除这些段落，保留词包范围、冲突和隐私相关场景。check.sh 的固定按键是独立的预期值，若从被检查的转换表反向生成，错误也会跟着通过 |
 | G8 保留不同层次的验证入口 | quality.sh 经 [quality.rs L8](../source/core/examples/quality.rs#L8) 使用共享会话，测到的是包含宿主处理的可见候选。compare.sh 比较构建，IBus 脚本 经过平台。核对单个规则时按问题选一条路径。不要把它们串成每次改动都要执行的流程，也不要把会话结果称为纯引擎排序 |
-| G9 合并状态说明和待办来源 | [目标](../docs/GOALS.md#L99)、[产品定位](../docs/PRODUCT.md#L84)、[架构计划](plan.md#L66)、[清单](todo.md#L18) 和 [使用指南](../docs/GUIDE.md#L52) 都在描述当前能力或顺序。旧的 [功能对照](../other.md#L9) 仍按全拼描述独立词库，和当前预编辑读音路径不同。目标只描述结果，使用指南描述实际入口，计划只记录架构决策，清单只跟踪已决定的工作。保留历史验证条件和个人想法，不从想法集自动派生功能 |
+| G9 合并状态说明和待办来源 | [目标](../docs/GOALS.md#L99)、[产品定位](../docs/PRODUCT.md#L84)、[架构计划](plan.md#L66)、当时的开发清单 和 [使用指南](../docs/GUIDE.md#L52) 都在描述当前能力或顺序。旧的 [功能对照](../other.md#L9) 仍按全拼描述独立词库，和当前预编辑读音路径不同。目标只描述结果，使用指南描述实际入口，计划只记录架构决策，清单只跟踪已决定的工作。保留历史验证条件和个人想法，不从想法集自动派生功能 |
 
 ## 收敛后的职责分工
 

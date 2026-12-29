@@ -2,6 +2,7 @@
   "id": "sounds",
   "name": "打字音效",
   "entry": "main.ts",
+  "channels": {"commands":["audition"]},
   "events": [
     "key.handled",
     "mode.changed"

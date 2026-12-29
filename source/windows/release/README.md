@@ -2,6 +2,8 @@
 
 本地和分支构建使用 [version.json](../version.json)。版本标签构建从标签生成 Windows 版本号，只修改临时构建目录中的文件。构建机使用 [Windows 指南](../README.md) 中的工具链。构建脚本不安装输入法，不上传或发布产物。
 
+构建脚本使用两个 CMake 目录生成根目录的 x64 TIP 和 `x86/InkFlow-TIP.dll`。清单和签名覆盖两份 DLL 及共享工具。发布核验按 ZIP 内路径检查 PE 机器类型和哈希，并检查 `licenses/windinput/LICENSE`。x64 注册共享 TSF 配置，两份 DLL 分别注册自己的 COM 视图。卸载先移除 x86 视图，再移除共享配置。
+
 ## GitHub Actions
 
 [Windows x64 工作流](../../../.github/workflows/windows.yml) 在 PR、推送到 `main`、推送版本标签和手动运行时启动。工作流和 Windows 源码、锁文件需一同提交。首次运行可在仓库的 **Actions → Windows x64 → Run workflow** 选择 `main`，保持 `sign` 关闭。

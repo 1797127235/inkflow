@@ -42,11 +42,23 @@ impl Report {
             let _ = f.persist(&self.file);
         }
     }
+    pub fn fail(&mut self, code: &str, subject: &str) {
+        self.status["failedAt"] = self.status["phase"].clone();
+        self.error(code, subject);
+        self.phase("failed");
+    }
+    pub fn failed(&self) -> bool {
+        self.status["phase"] == "failed"
+    }
     pub fn device_failure(&mut self) {
         if self.status["phase"] != "failed" {
             self.error("device_unavailable", "microphone");
             self.phase("failed");
         }
+    }
+    pub fn memory(&mut self, bytes: usize) {
+        self.status["scriptAllocatedBytes"] = bytes.into();
+        self.save();
     }
     pub fn queue(&mut self, dropped: u64) {
         if dropped > 0 && self.status["dropped"] != dropped {
@@ -88,7 +100,12 @@ impl Report {
         let kind = event["type"].as_str().unwrap_or_default();
         if matches!(
             kind,
-            "native.failed" | "job.failed" | "socket.failed" | "window.failed" | "channel.failed" | "action.failed"
+            "native.failed"
+                | "job.failed"
+                | "socket.failed"
+                | "window.failed"
+                | "channel.failed"
+                | "action.failed"
         ) {
             self.error(
                 event["reason"].as_str().unwrap_or("view_failed"),
@@ -119,9 +136,10 @@ impl Report {
 }
 impl Drop for Report {
     fn drop(&mut self) {
-        if self.status["phase"] == "starting" {
-            self.error("startup_failed", "entry");
-            self.phase("failed")
+        if std::thread::panicking() {
+            self.fail("worker_panic", "instance");
+        } else if self.status["phase"] == "starting" {
+            self.fail("startup_failed", "entry");
         }
         if self.status["phase"] != "failed" {
             self.phase("stopped")
@@ -156,7 +174,12 @@ pub fn inspect(home: &Path, p: &V, connections: &V, deep: bool) -> V {
             .write(true)
             .open(root.join(format!("{scope}.lock")))
             .is_ok_and(|f| matches!(f.try_lock(), Err(fs::TryLockError::WouldBlock)));
-        info["running"] = live.into();
+        info["running"] = (live
+            && !matches!(
+                info["phase"].as_str(),
+                Some("failed" | "stopped" | "starting")
+            ))
+        .into();
         info["currentVersion"] = (info["version"] == current).into();
         if !live && !matches!(info["phase"].as_str(), Some("failed" | "stopped")) {
             info["phase"] = "disconnected".into();
@@ -185,7 +208,7 @@ pub fn inspect(home: &Path, p: &V, connections: &V, deep: bool) -> V {
 }
 
 pub fn guidance() -> V {
-    json!({
+    let mut codes = json!({
         "peer_unavailable":"检查对方是否处于当前应用的启用范围，且已有运行实例。",
         "action_unavailable":"检查 channels.commands 或目标动作的 callable 声明。",
         "action_busy":"等待同一动作结束后再调用。",
@@ -220,10 +243,26 @@ pub fn guidance() -> V {
         "handshake_failed":"核对 WebSocket 服务地址、TLS 与鉴权配置。",
         "authorization_failed":"检查服务授权和本地连接头。",
         "backpressure":"减少发送频率或增大音频分块间隔。",
+        "target_unavailable":"当前输入框缺少动作要求的显示或编辑能力，请检查触发时的 target 条件。",
         "stale_target":"项目或焦点已更换，已丢弃旧结果。",
         "outcome_unknown":"发送结果未知，先核对服务端，避免重复请求。",
         "disconnected":"工作进程未正常结束，检查运行环境后重新启用。"
-    })
+    });
+    codes.as_object_mut().unwrap().extend(
+        json!({
+            "state_invalid":"存档格式损坏，原件已保留。修复后重新启用。",
+            "state_read":"无法读取存档，检查文件权限后重新启用。",
+            "state_write":"未能保存状态，检查磁盘空间和写入权限。",
+            "worker_panic":"工作线程异常结束，检查插件及原生执行日志。",
+            "event_failed":"检查事件处理返回的动作与资源声明。",
+            "worker_failed":"插件已退出，修正项目后重新启用。",
+            "instance_unavailable":"检查实例锁或状态目录，确认是否已有同作用域实例。"
+        })
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
+    codes
 }
 // Publish only the effective switches. Never persist the focused application.
 pub struct Coverage {
@@ -243,8 +282,8 @@ impl Coverage {
             previous: V::Null,
         })
     }
-    pub fn publish(&mut self, b: &V, app: &str) {
-        let mut v = json!({});
+    pub fn publish(&mut self, b: &V, app: &str, lost: u64, failures: &V) {
+        let mut v = json!({"$upstream":lost,"$failures":failures});
         for (id, _) in b["items"].as_object().into_iter().flatten() {
             v[id] = crate::project::enabled(b, id, app).into();
         }

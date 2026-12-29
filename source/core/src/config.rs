@@ -262,7 +262,6 @@ pub struct Runtime {
     personal: Option<PathBuf>,
     settings: RefCell<Option<(FileStamp, Options)>>,
     events: Option<crate::events::Events>,
-    app: RefCell<String>,
     prepared: RefCell<Option<(Options, crate::rime::Context)>>,
     plain: crate::rime::Pool,
     learned: crate::rime::Pool,
@@ -282,7 +281,6 @@ impl Runtime {
             work,
             personal,
             settings: Default::default(),
-            app:Default::default(),
             prepared: Default::default(),
             plain: Default::default(),
             learned: Default::default(),
@@ -310,20 +308,16 @@ impl Runtime {
         *cache = Some((stamp, options));
         Ok(next)
     }
-    pub(crate) fn publish(&self,app:&str,event:crate::events::Event){
-        if let Some(bus)=&self.events{bus.publish(app,event);}
+    pub fn focus_events(&self, source: u64, app: &str) {
+        if let Some(bus) = &self.events { bus.focus(source, app); }
     }
-    pub(crate) fn focus_events(&self,app:&str){
-        *self.app.borrow_mut()=app.to_owned();
-        self.publish(app,crate::events::Event::Focus);
+    pub fn blur_events(&self, source: u64) {
+        if let Some(bus) = &self.events { bus.blur(source); }
     }
-    pub(crate) fn notify(&self,event:crate::events::Event){
-        self.publish(&self.app.borrow(),event)
+    pub fn publish(&self, source: u64, event: crate::events::Event) {
+        if let Some(bus) = &self.events { bus.publish(source, event); }
     }
-    pub fn language_changed(&self,chinese:bool){
-        use crate::events::Event;
-        self.notify(if chinese{Event::Chinese}else{Event::English})
-    }
+
     pub(crate) fn input_options(&self, personal_allowed: bool, app: &str) -> Result<Options> {
         let mut opt = self.options()?;
         if personal_allowed {
@@ -388,11 +382,11 @@ impl Runtime {
                         .replace(Some((opt.learning_id.clone(), std::time::Instant::now())));
                     opt.learning = false;
                 }
-                Err(_) => return Err(2),
+                Err(e) => return Err(if e.kind() == std::io::ErrorKind::TimedOut { 10 } else { 2 }),
             }
         }
         self.plain
             .open(&self.resources, &self.work, None, opt)
-            .map_err(|_| 2)
+            .map_err(|e| if e.kind() == std::io::ErrorKind::TimedOut { 10 } else { 2 })
     }
 }

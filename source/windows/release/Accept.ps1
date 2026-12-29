@@ -20,6 +20,8 @@ $reg = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninsta
 if ($reg.DisplayVersion -ne $m.version -or $reg.InstallLocation -ne $dest) { throw 'Wrong installed version.' }
 $clsid = 'HKLM:\SOFTWARE\Classes\CLSID\{C7A8AEF9-02D6-48DC-B361-3E5467784F14}\InprocServer32'
 if ((Get-Item -LiteralPath $clsid).GetValue('') -ne "$dest\InkFlow-TIP.dll") { throw 'Wrong COM server path.' }
+$wow = $clsid.Replace('\Classes\CLSID\', '\Classes\WOW6432Node\CLSID\')
+if ((Get-Item -LiteralPath $wow).GetValue('') -ne "$dest\x86\InkFlow-TIP.dll") { throw 'Wrong x86 COM server path.' }
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
 foreach ($name in @('InkFlow', 'InkFlow-Host', 'InkFlow-Panel')) {
     $running = @(Get-Process -Name $name -ErrorAction SilentlyContinue |
@@ -27,6 +29,8 @@ foreach ($name in @('InkFlow', 'InkFlow-Host', 'InkFlow-Panel')) {
     if ($running.Count -ne 1) { throw "Expected one $name process in this desktop session." }
 }
 $manual = [ordered]@{
+    Wow64 = '在 32 位和 64 位编辑器之间切换，确认只有一个输入法，选词、语言栏与插件均正常'
+    Integration = '检查应用自绘候选、高亮确认、取消、窗口规则、长按松开及失焦取消'
     Edge = '在 Edge 检查普通输入框和富文本编辑器，确认密码和只读框无候选'
     Chrome = '在 Chrome 重复网页测试，检查滚动时的候选位置'
     Word = '在 Word x64 中测试选区替换、粘贴和切换文档，确认无误删或误提交'

@@ -86,6 +86,7 @@ def main():
         stage = Path(tmp) / name
         stage.mkdir()
         for filename in sorted(BINARIES):
+            (stage / filename).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(args.binaries / filename, stage / filename)
         for filename in (*ZIP_ONLY, "Start.ps1", "Settings.ps1"):
             shutil.copyfile(HERE / "installer" / filename, stage / filename)
@@ -102,7 +103,7 @@ def main():
         for name in ("sherpa-onnx-c-api.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll"):
             shutil.copyfile(ROOT / "source/build/voice/windows" / name, voice / name)
         (stage / "examples").mkdir()
-        shutil.copyfile(ROOT / "docs/moonrise.json", stage / "examples/moonrise.json")
+        shutil.copyfile(ROOT / "docs/themes/eclipse.json", stage / "examples/eclipse.json")
         for rel in ("README.md", "native.json", "shader.json", "example.tsx.txt", "graphics.ts", "sdk.tsx", "types.d.ts",
                     "tsconfig.json", "celadon/index.tsx", "celadon/manifest.json"):
             dst = stage / "sdk" / rel
@@ -110,15 +111,11 @@ def main():
             shutil.copyfile(ROOT / "sdk" / rel, dst)
         (stage / "source").mkdir()
         shutil.copyfile(ROOT / "source/pins.json", stage / "source/pins.json")
-        themes = stage / "themes"
         copy_themes(stage)
-        moon = json.loads((ROOT / "docs/moonrise.json").read_text(encoding="utf-8"))
-        sample = themes / "moonrise"
-        sample.mkdir()
-        (sample / "manifest.json").write_text(json.dumps(moon["manifest"], ensure_ascii=False), encoding="utf-8")
-        for name, text in moon["files"].items():
-            (sample / name).write_text(text, encoding="utf-8")
         shutil.copytree(ROOT / "licenses/renderer", stage / "licenses/renderer")
+        (stage / "licenses/windinput").mkdir()
+        for notice in ("LICENSE", "README.md"):
+            shutil.copy(HERE / "third_party/windinput" / notice, stage / "licenses/windinput")
         notices(stage / "licenses/rust", target=args.target, windows=True)
         shutil.copy(ROOT / "source/sound/samples/KEYBOARDS.md", stage / "licenses")
         # Both manual installation scripts use the same staged file list.

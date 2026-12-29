@@ -50,9 +50,9 @@ if [[ $mode != ui ]]; then
     make --no-print-directory -f plugin/Makefile
 fi
 if [[ $mode != plugin ]]; then
-    "${cargo_build[@]}" --profile prototype -p inkflow-panel -p inkflow-desktop
+    "${cargo_build[@]}" --profile desktop -p inkflow-panel -p inkflow-desktop
     for name in "${desktop_tools[@]}"; do
-        inkflow_stage "$CARGO_TARGET_DIR/prototype/$name" "$name"
+        inkflow_stage "$CARGO_TARGET_DIR/desktop/$name" "$name"
     done
 fi
 if [[ ${INKFLOW_SWEEP:-auto} != off && $CARGO_TARGET_DIR == "$cache/target" ]]; then

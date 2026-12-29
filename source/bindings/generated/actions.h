@@ -14,6 +14,7 @@ enum {
     INK_ESC = 266,
     INK_ENTER = 267,
     INK_PICK = 270,
+    INK_HIGHLIGHT = 271,
     INK_REMOVE = 272,
     INK_FIRST = 279,
     INK_LAST = 280,

@@ -62,6 +62,7 @@ declare namespace JSX {
       clock?:boolean,pending?:"unshaded"|"hidden"}
     imeRegion:Container & {onSecondary?:Handler}
     imeSticker:BoxBase & {assetName:string,imageWidth:number,imageHeight:number}
+    imeText:BoxBase & {part:"candidate"|"number"|"preedit"|"comment",value:string,color:string,fontFamily?:string,fontSize?:number,weight?:number,tracking?:number,truncate?:boolean}
     imeChip:BoxBase & {candidateId:string,tileWidth:number,tileHeight:number,outlinePath:readonly import("./graphics").PathOp[],paint:import("./graphics").Ink,ink:import("./graphics").Ink,numberInk?:import("./graphics").Ink,labelX?:number,labelY?:number}
     imeCanvas: BoxBase & { ops: readonly import("./graphics").DrawOp[] }
     imePathText: BoxBase & { value: string, size: number, ink: import("./graphics").Ink, curve: readonly import("./graphics").PathOp[] }

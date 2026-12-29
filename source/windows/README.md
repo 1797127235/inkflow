@@ -1,6 +1,14 @@
 # InkFlow · Windows 11 x64 开发预览
 
-第五阶段修复部分 TSF 实现中配置未启用的问题，改进编辑器滚动、不可见光标和粘贴后的处理，提供签名及发布核验流程。支持全拼、五种双拼、鼠标选词、Rune 候选窗、Rune 设置中心、功能插件、CLI 和本地 MCP 服务。**默认预览包未签名，尚未通过 Windows 11 实机验收。** 建议在可还原的测试环境中使用。
+本文描述当前版本。编辑会话、候选定位、应用接管与双架构支持的实施记录见 [Windows 端架构优化与重构计划](../../tasks/WINDOWS_REFACTOR.md)。
+
+Windows 11 x64 上，64 位与 32 位桌面应用使用各自位数的 TIP，共用一套 x64 输入服务。支持全拼、五种双拼、鼠标选词、Rune 候选窗、Rune 设置中心、功能插件、CLI 和本地 MCP 服务。**默认预览包未签名，尚未通过 Windows 11 实机验收。** 建议在可还原的测试环境中使用。
+
+## 跨平台运行时与管道 v11
+
+TSF 使用[共用策略](../core/actions.h)判断按键，试探时记录目标与动作，正式执行时核对上下文、焦点来源和修订。只在原编辑会话写入。任务草稿使用 [EditTask](../plugins/client.h) 和当前 Rime 会话。应用仅允许 TSF 原生 UI 时不会启动需要独立视图的交互任务。
+
+[输入管道](ipc/wire.rs)区分编辑与反馈。托盘验证前台线程，按应用进程识别规则发送焦点，直通键和模式通知不能创建编辑会话。管道、托盘消息、TIP 和 Host 需配套构建。任务事件字段见 [插件 SDK](../../plugins/README.md#判断当前输入框的能力)。成功写入后仅异步发送已提交字数。编辑连接不等待统计。普通按键保留同步编辑锁，长按、预览和应用选词允许延迟回调，实际执行前重新检查原输入目标。
 
 ## Language · 语言 · 語言
 
@@ -14,7 +22,7 @@
 
 1. 双击 `InkFlow-Windows11-x64-Setup.exe`，完成安装后从开始菜单打开 **InkFlow**。托盘和输入服务由普通用户运行。
 2. 按 Win + 空格选择 InkFlow。若未列出，可在“时间和语言 → 语言和区域 → 中文（简体，中国）→ 语言选项 → 添加键盘”中查找，必要时注销后重新登录。
-3. 在 64 位桌面编辑器内输入 `nihao`，按空格确认“你好”。左击托盘打开设置中心，右击可设置登录时自动启动、重启输入服务或退出。
+3. 分别在 64 位和 32 位桌面编辑器内输入 `nihao`，按空格确认“你好”。左击托盘打开设置中心，右击可设置登录时自动启动、重启输入服务或退出。
 4. 如需开机后自动运行，在托盘菜单勾选“登录时自动启动”。默认关闭，只为当前用户写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 下的 `InkFlow Preview`，再次点击可取消。退出托盘会结束本会话由它启动的输入和渲染进程，保留登录启动选择。
 
 也可解压 `InkFlow-Windows11-x64-Preview.zip`，在管理员 PowerShell 中执行 `./Install.ps1`，再从普通用户会话执行 `./Start.ps1` 或使用开始菜单。
@@ -29,7 +37,7 @@
 
 ## 设置中心与输入偏好
 
-按住右 Ctrl 约 0.35 秒，看到「正在聆听」后说话，松开上屏。也可按 Ctrl + Alt + V 开始免提输入，再按一次上屏，Esc 或切换输入框取消。「功能插件 → 听写」可以改键、选择麦克风、设置标点和录音行为。按住说话和免提输入都能单独绑定左、右 Ctrl、Alt 或 Shift。密码框、无痕模式和选中文字时不启动。首次使用请允许桌面应用访问默认麦克风。随包的 `InkFlow-Plugins.exe` 运行功能插件，`workers/InkFlow-Voice.exe` 负责采集，`workers/InkFlow-Worker-asr.exe` 负责离线解码。默认听写项目在本机用 X-ASR 识别中英文，也可由项目选择 HTTP 服务。设置页可分别启停各插件。开启松开后编辑确认时，用回车提交草稿，Esc 取消。
+按住右 Ctrl 约 0.35 秒，看到麦克风和声波或听到提示音后说话，松开上屏。也可按 Ctrl + Alt + V 开始免提输入，再按一次上屏，Esc 或切换输入框取消。「功能插件 → 听写」可以改键、选择麦克风、设置标点和录音行为。按住说话和免提输入都能单独绑定左、右 Ctrl、Alt 或 Shift。密码框、无痕模式和选中文字时不启动。首次使用请允许桌面应用访问默认麦克风。随包的 `InkFlow-Plugins.exe` 运行功能插件，`workers/InkFlow-Voice.exe` 负责采集，`workers/InkFlow-Worker-asr.exe` 负责离线解码。默认听写项目在本机用 X-ASR 识别中英文，也可由项目选择 HTTP 服务。设置页可分别启停各插件。开启松开后编辑确认时，用回车提交草稿，Esc 取消。
 
 普通用户运行 `./Settings.ps1`，或双击已安装的 `InkFlow-Settings.exe`。脚本优先打开安装目录中的版本。解压目录中的设置中心也能独立运行，两个副本共享当前 Windows 用户的配置。无需管理员权限。修改输入偏好后，完成或取消当前拼音，再开始下一次输入。
 
@@ -57,18 +65,26 @@
 - **候选窗内**保留 TSF 组合范围作为定位锚点，选词前不把拼音写入正文。Rune 主题旁显示预编辑条，原生候选条将拼音与候选放在一起。使用此模式时，应用需要提供可定位的光标。
 - **应用接管**由 [TSF UIElement 协议](https://learn.microsoft.com/en-us/windows/win32/tsf/uiless-mode-overview)自动协商。如果应用要求自己绘制候选，InkFlow 隐藏本地候选窗，组合文字在输入框内显示。应用允许 InkFlow 绘制时，才使用上面的预编辑位置与渲染偏好。「系统候选」控制 InkFlow 自己的原生候选条，不能强制应用接管。
 
-安装程序注册 TIP 的 UIElement 能力，更新时须重新注册新版 DLL。候选接口按 Rime 当前可见页提供文字和高亮位置，索引从 0 开始。翻页后更新同一个元素的快照，继续由 Rime 处理翻页和选词。提交、取消、焦点切换或候选消失时结束元素。仅允许 TSF 元素的线程不启动依赖独立任务视图的交互操作。应用是否支持第三方输入法以及是否使用自己的界面，取决于应用本身。
+安装程序注册 TIP 的 UIElement 和行内显示属性能力，更新时须重新注册新版 DLL。应用可通过 `ITfCandidateListUIElementBehavior` 高亮、确认或取消，通过 `ITfIntegratableCandidateListUIElement` 路由候选按键。候选接口按 Rime 当前可见页提供文字和高亮位置，索引从 0 开始。翻页后更新同一个元素的快照，继续由 Rime 处理翻页和选词。提交、取消、焦点切换或候选消失时结束元素。仅允许 TSF 元素的线程不启动依赖独立任务视图的交互操作。应用是否支持第三方输入法以及是否使用自己的界面，取决于应用本身。
+
+应用在组词中途接管或交还候选窗时，InkFlow 在原输入框内核对组合范围，沿用当前候选页调整拼音的显示位置。等待 TSF 授予写入权限期间，连续的高亮、方向键和确认操作按顺序生效。数字键仍选取屏幕上当前可见的候选。系统连续切换中英文时，以最后请求的模式为准，切回原模式会撤销尚未执行的切换。
+
+### 窗口规则
+
+「管理应用」可填 `编辑器`、`编辑器|Edit` 或 `编辑器|Edit|查找`。按应用、焦点窗口类、窗口类加根窗口完整标题的顺序覆盖。窗口类和标题区分大小写，最多各 512 个 UTF-8 字节，不含竖线和控制字符。仅命中带标题条件的类时读取标题，诊断只报告本次配置的规则序号。标题会随文档名变化，优先使用窗口类。
+
+应用标识去掉末尾 `.exe` 后为 1 至 128 个 UTF-8 字节，ASCII 字母转小写，允许数字、点、短横线、下划线及中文等非 ASCII 字符。不可识别时不使用限定规则。词库、主题、插件和语言记忆仍按应用标识匹配。
 
 ### 通过 MCP 或 CLI 设置
 
-MCP 调用 `config_describe`，CLI 使用 `InkFlow-CLI.exe config describe`。查看 `runtime.tsf`、`settings.preedit`、`policies` 和 `applications`。全局设置需要「输入设置」授权，按程序设置需要「应用偏好」授权。
+MCP 调用 `config_describe`，CLI 使用 `InkFlow-CLI.exe config describe`。查看 `runtime.tsf`、`window_rule`、`settings.preedit`、`policies` 和 `applications`。全局设置需要「输入设置」授权，按程序设置需要「应用偏好」授权。
 
 例如，给一个原有规则为 `remember` 的编辑器指定候选窗预编辑，其他应用默认行内显示。以下内容可以直接作为 MCP 的 `config_apply` 参数，也可以保存为 UTF-8 文件 `request.json`。
 
 ```json
 {
   "settings": { "preedit": "inline" },
-  "applications": { "editor": "remember:panel" },
+  "applications": { "editor": "remember:panel", "editor|Edit|Find": "inherit:inline" },
   "preview": true
 }
 ```
@@ -78,6 +94,14 @@ MCP 调用 `config_describe`，CLI 使用 `InkFlow-CLI.exe config describe`。�
 ```
 
 确认预览后将 `preview` 改为 `false` 再提交。程序标识使用不带 `.exe` 的小写进程名。单条规则按完整值写入，保留原有的语言与渲染前缀。例如 `zh-native:inline` 表示中文、系统候选、行内预编辑。去掉位置后缀即可恢复跟随全局，`null` 会删除整条应用规则。MCP 的 `undo_last` 和 CLI 的 `undo last` 共用撤销记录。
+
+上述编辑器的 Find 窗口使用行内预编辑。窗口规则的 `inherit` 沿用上一级语言，未指定位置沿用上一级位置，`-native` 可要求原生候选。每个条件对应一个键。相同条件通过原键修改，删除该键恢复继承。重新聚焦或发布配置后，下一轮输入使用新规则。
+
+### 诊断与恢复
+
+「帮助 → 诊断」、CLI 和 MCP 使用同一份 Windows 采样。管道可用、忙、拒绝和离线分别报告。当前目标失焦后位数、显示方、定位来源、规则编号和编辑错误可能为空。渲染偏好与最近绘制成功的后端分别报告，后台生成帧不代表已经显示到屏幕。没有有效帧时后端未知。
+
+Panel 启动失败或异常退出后按 1、2、4、8 秒退避，连续第五次失败停止重启。运行满 60 秒后再次退出按新一轮计数。GPU 初始化失败沿用 CPU，GPU 绘制发生可捕获的异常时下一次拉起临时使用 CPU。其他退出不改后端偏好。托盘可重启输入服务。候选位置无效时隐藏窗口并等待布局恢复，键盘选词仍使用原会话。
 
 ## 插件与自动化
 
@@ -96,34 +120,34 @@ MCP 通过本地标准输入输出通信，无需启动网络监听。每次调�
 | 相对 `%LOCALAPPDATA%\InkFlow` 的路径 | 用途 |
 | --- | --- |
 | `studio` | 设置、应用规则、独立词库、短语、按键映射、权限与撤销历史 |
-| `studio/extensions.json`、`studio/objects` | 功能插件目录、启用范围与资源对象 |
+| `studio/runtime.conf`、`studio/objects` | 功能插件目录、启用范围与资源对象 |
 | `work/input.conf` | 共用核心读取的运行配置 |
 | `user/rime`、`user/rime-learning/<learning_id>` | Rime 管理的内置方案与个人方案学习数据 |
 | `themes`、`active` | 自定义主题与当前全局主题 |
 
 ## 切换和编辑主题
 
-打开「个性化 → 视觉主题 → 自定义主题 → 管理」可选择、导入和导出主题。也可在解压目录或安装目录中用普通用户 PowerShell 执行以下命令。预览包附带 16 套内置主题和「月岭」示例，默认使用 `nocturne`。
+打开「个性化 → 视觉主题 → 自定义主题 → 管理」可选择、导入和导出主题。也可在解压目录或安装目录中用普通用户 PowerShell 执行以下命令。预览包附带 11 套内置主题和「日冕」示例，默认使用 `workshop`。
 
 ```powershell
 ./InkFlow-CLI.exe project list
-./InkFlow-CLI.exe project select --kind ui --id moonrise
-./InkFlow-Config.exe import my_moon ./examples/moonrise.json
+./InkFlow-CLI.exe project select --kind ui --id train
+./InkFlow-Config.exe import my_eclipse ./examples/eclipse.json
 ```
 
 最后一条命令导入并启用一份可编辑的副本。也可以使用 Windows 或 Linux 设置中心导出的主题 JSON，包含 `manifest`、`files` 和可选的 `assets`。使用未占用的 ID，长度 1 至 48 个字符，限英文字母、数字、下划线和连字符。仅加载可信的主题。预览版没有为脚本进程配置操作系统级沙箱。
 
-- 在 `%LOCALAPPDATA%\InkFlow\themes\my_moon` 编辑 UTF-8 编码的 `index.tsx`、`manifest.json` 或附加模块。也可以直接把完整的主题目录放到 `themes` 下，再按目录名选择。用户目录优先于同名的内置主题。
-- 主题使用共用的 Rune API 4。解压目录内的 `sdk` 提供类型和示例，运行库已编入渲染程序。候选窗显示期间自动检查更新。当前主题的代码有语法错误时保留上次成功的版本。运行 `./InkFlow-Panel.exe --check my_moon` 查看校验结果。选择记录保存在 `%LOCALAPPDATA%\InkFlow\active`。
-- 默认使用 CPU 绘制静态主题，对动画或声明需要 GPU 的主题尝试 GPU。用 `./InkFlow-Panel.exe --check-gpu cyber` 单独检查 GPU 绘制。如遇驱动问题，先退出托盘和当前会话的 InkFlow-Host，再设置 `$env:INKFLOW_RENDERER = 'cpu'` 并执行 `./Start.ps1`。渲染进程异常时临时显示原生候选条，仍可用键盘选词。服务自动尝试以 CPU 模式恢复。
+- 在 `%LOCALAPPDATA%\InkFlow\themes\my_eclipse` 编辑 UTF-8 编码的 `sun.tsx`、`manifest.json` 或附加模块。也可以直接把完整的主题目录放到 `themes` 下，再按目录名选择。用户目录优先于同名的内置主题。
+- 主题使用共用的 Rune API 4。解压目录内的 `sdk` 提供类型和示例，运行库已编入渲染程序。候选窗显示期间自动检查更新。当前主题的代码有语法错误时保留上次成功的版本。运行 `./InkFlow-Panel.exe --check my_eclipse` 查看校验结果。选择记录保存在 `%LOCALAPPDATA%\InkFlow\active`。
+- 默认使用 CPU 绘制静态主题，对动画或声明需要 GPU 的主题尝试 GPU。用 `./InkFlow-Panel.exe --check-gpu my_eclipse` 单独检查 GPU 绘制。如遇驱动问题，先退出托盘和当前会话的 InkFlow-Host，再设置 `$env:INKFLOW_RENDERER = 'cpu'` 并执行 `./Start.ps1`。渲染进程异常时临时显示原生候选条，仍可用键盘选词。服务自动尝试以 CPU 模式恢复。
 
 ## 键盘、鼠标与实机验收
 
 | 操作 | 应有结果 |
 | --- | --- |
 | 输入 nihao，按空格或 1 | 提交“你好”，候选窗关闭 |
-| 点击「月岭」的候选词，再试斜边外的空白 | 点中候选才提交，候选窗不抢走编辑焦点 |
-| 在不同缩放比例的屏幕边缘输入，切换「星轨」 | 候选窗限制在当前工作区，底部空间不足时向上显示，点击位置与标签对应 |
+| 点击「工坊」的候选词，再试键帽间的空隙 | 点中候选才提交，候选窗不抢走编辑焦点 |
+| 在不同缩放比例的屏幕边缘输入，切换「末班车」 | 候选窗限制在当前工作区，底部空间不足时向上显示，点击位置与标签对应 |
 | 输入 `jinx`，第二项显示「进行」时按 2 | 上屏「进行」。即使首项是英文，数字也优先选择当前页对应的候选 |
 | 输入 ni，按住 ↑ 或 ↓ | 逐项跨页移动高亮，到首尾停止。数字键仍按本页序号选词 |
 | Page Up / Page Down，或减号 / 等号 | 上一页或下一页，可在「快捷键 → 候选与翻页」修改 |
@@ -166,6 +190,6 @@ Windows 构建使用 Release 优化，另生成 SHA-256 和逐文件清单。在
 - `tray/` 通过 Windows 作业对象管理本会话的输入服务，恢复资源管理器重启后的图标。`installer/` 提供 NSIS 和 PowerShell 两套入口。
 - `tsf/` 实现 COM 工厂、系统注册、按键映射、编辑会话与组合文本。只有拿到同步写权限后才向引擎请求按键处理，选词结果通过 TSF 写回。遇到只读、禁用输入或已识别的敏感字段时放行。
 - `host/` 是普通用户进程，每个连接持有单独的 Rust 会话。`resources/rime/bin/inkflow-rime.exe` 以匿名管道处理输入，使用随包的 `rime.dll`。构建时通过 CMake 和 MSVC 编译工作进程，在 Windows 本地生成词库与拼写索引。不能复制 Linux 编译出的 Rime 数据。
-- `ipc/` 使用按 Windows 会话命名的本机管道，限当前用户访问。客户端核对服务程序路径。输入管道使用 v7。TSF 用 IFC7 前导消息绑定应用标识（去掉 .exe 的小写进程名，长度 0 至 128 字节），连接关闭即释放会话。未知应用不使用限定词库。候选窗管道独立。IF07 输入请求包含按键、候选页令牌、选词索引、无痕、Shift 和配对标记。回复携带当前候选操作、工具和网址状态，TSF 从实际显示的候选页读取选中行和令牌。服务、客户端和诊断使用[同一份协议定义](../bindings/spec/protocol.json)。鼠标提交前再次核对输入上下文和候选页，丢弃过期点击。
+- `ipc/` 使用按 Windows 会话命名的本机管道，限当前用户访问。客户端核对服务程序路径。输入管道使用 v11。TSF 用 IC11 前导消息绑定应用标识（去掉 .exe 的小写进程名，长度 0 至 128 字节），连接关闭即释放会话。未知应用不使用限定词库。候选窗管道独立。IF11 输入请求包含按键、候选页令牌、选词索引、无痕、Shift 和配对标记。回复携带当前候选操作、工具和网址状态，TSF 从实际显示的候选页读取选中行和令牌。服务、客户端和诊断使用[同一份协议定义](../bindings/spec/protocol.json)。鼠标提交前再次核对输入上下文和候选页，丢弃过期点击。
 - `panel/` 的 InkFlow-Panel 独立进程复用 `source/ui`。TSF DLL 通过异步管道发送当前拼音和候选页，接收预乘 BGRA 像素和点击区域，用 Win32 分层窗口显示。脚本编译和绘制在应用进程外完成。
-- Windows 版暂未支持 x86、ARM64、受限应用容器、安全桌面及沉浸式激活模式。仍需在 Windows 11 的记事本、浏览器、Office 和多屏缩放场景逐项验证。
+- x86 仅指 Windows 11 x64 上的 32 位应用。安全模式禁用，ARM64 和受限应用容器未验收。沉浸式激活只走应用接管路径，尚未向系统登记沉浸式支持类别。仍需在 Windows 11 的记事本、浏览器、Office 和多屏缩放场景逐项验证。

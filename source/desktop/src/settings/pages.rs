@@ -225,7 +225,7 @@ impl State {
                 ] {
                     body = body.child(section(title));
                     for k in entries.split_whitespace() {
-                        if !Store::supported(self.ibus, "shortcuts", k) {
+                        if !self.frontend.supports("shortcuts", k) {
                             continue;
                         }
                         if keys.get(k).is_none() {
@@ -235,7 +235,7 @@ impl State {
                             body.child(compact(REG["shortcuts"][k].as_str().unwrap(), self.hot(k)));
                     }
                 }
-                if self.ibus {
+                if !self.frontend.rune_panel() {
                     return body;
                 }
                 #[cfg(windows)]
@@ -260,7 +260,7 @@ impl State {
                 .child(personalization_entry(3, "landscape")),
             15 => self.plugin_page(body),
             3 => {
-                let custom = Store::supported(self.ibus, "settings", "renderer");
+                let custom = self.frontend.supports("settings", "renderer");
                 body = body.child(if custom {
                     line("候选样式", dropdown("style", &self.active, self.styles.clone()))
                 } else {
@@ -314,7 +314,7 @@ impl State {
             4 => {
                 body = body.child(line("临时无痕快捷键", self.hot("private")));
                 for k in ["learning", "reselect"] {
-                    if !Store::supported(self.ibus, "settings", k) {
+                    if !self.frontend.supports("settings", k) {
                         continue;
                     }
                     if a.get(k).is_some() {
@@ -397,8 +397,8 @@ impl State {
                     body = body.child(compact(
                         name,
                         bar()
-                            .child(dropdown(&format!("rule:{name}"), lang, pairs(&LANG)))
-                            .child(if Store::supported(self.ibus, "settings", "renderer") {
+                            .child(dropdown(&format!("rule:{name}"), lang, languages(name)))
+                            .child(if self.frontend.supports("settings", "renderer") {
                                 dropdown(&format!("panel:{name}"),
                                     if native { "native" } else { "auto" }, pairs(&PANEL))
                             } else { el() })
@@ -444,7 +444,7 @@ impl State {
                         body = body.child(section(title));
                     }
                     for k in options.split_whitespace() {
-                        if !Store::supported(self.ibus, "settings", k) {
+                        if !self.frontend.supports("settings", k) {
                             continue;
                         }
                         if a.get(k).is_some() {
@@ -475,15 +475,28 @@ impl State {
         if self.health.is_null() {
             return body;
         }
-        for (key, name) in [("host", "输入服务"), ("ready", "Rune 候选窗")] {
-            body = body.child(line(
-                name,
-                hint(tr(if self.health[key] == true {
-                    "已连接"
-                } else {
-                    "未连接"
-                })),
-            ));
+        let sample = &self.health["runtime"];
+        for (name, field) in [
+            ("输入服务", &self.health["inputPipe"]), ("候选窗服务", &self.health["panelPipe"]),
+            ("插件事件订阅", &self.health["feedbackSubscriptions"]),
+            ("渲染后端", &sample["backend"]), ("最近恢复原因", &sample["recovery"]),
+            ("候选显示方", &sample["target"]["owner"]), ("光标位置来源", &sample["target"]["anchor"]),
+            ("最近编辑错误", &sample["target"]["lastError"]),
+        ] {
+            body = body.child(line(name, hint(field.as_str().unwrap_or("—"))));
+        }
+        if sample.is_object() {
+            for (name, field) in [("输入进程位数", &sample["target"]["bits"]),
+                                  ("窗口规则编号", &sample["target"]["windowRule"]),
+                                  ("候选窗进程", &sample["panelPid"]), ("连续退出次数", &sample["failures"]),
+                                  ("输入超时", &sample["timeouts"]), ("队列拒绝", &sample["queueRejected"]),
+                                  ("反馈丢弃", &sample["feedback"]["dropped"]),
+                                  ("合并计数", &sample["feedback"]["merged"]),
+                                  ("反馈断开", &sample["feedback"]["disconnected"])] {
+                if let Some(n) = field.as_u64() {
+                    body = body.child(line(name, hint(&n.to_string())));
+                }
+            }
         }
         body.child(line(
             "渲染偏好",
@@ -497,7 +510,7 @@ impl State {
     }
     #[cfg(not(windows))]
     fn diagnostics(&self, mut body: El) -> El {
-        if self.ibus {
+        if !self.frontend.rune_panel() {
             return body.child(hint(tr("IBus 使用系统候选窗，仅支持键盘选词。")).wrap());
         }
         let v = &self.health;

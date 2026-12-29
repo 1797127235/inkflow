@@ -29,7 +29,7 @@ pub fn valid_app(name: &str) -> bool {
         && (1..=128).contains(&name.len())
         && name
             .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
+            .all(|c| (cfg!(windows) && !c.is_ascii()) || c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
 }
 
 pub fn applications(scope: &serde_json::Value) -> Option<Vec<&str>> {

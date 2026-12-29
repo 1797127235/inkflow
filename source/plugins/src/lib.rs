@@ -1,8 +1,7 @@
 //! Publication and activation compile the same in-memory module graph.
 pub mod catalog;
 pub mod diagnostics;
-#[path = "../project.rs"]
-pub mod project;
+pub use inkflow_services::project;
 pub use inkflow_services::{connections, native, resources, socket};
 use psychoscript::{Limits, LiveSession, Root, Runtime};
 use psychoscript_std::modules::{MemoryLoader, Modules};
@@ -17,12 +16,7 @@ pub fn prepare(p: &Value) -> Result<(LiveSession, Root), String> {
     }
     let loader = MemoryLoader::new();
     for (path, text) in files {
-        if path
-            .split('/')
-            .any(|s| s.is_empty() || s == "." || s == "..")
-            || !path
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"._-/".contains(&c))
+        if !project::valid_path(path)
             || !(path.ends_with(".js") || path.ends_with(".ts"))
         {
             return Err(format!("无效模块路径 {path}"));

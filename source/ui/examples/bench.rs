@@ -13,14 +13,14 @@ fn main() {
     let cpu = args[2] == "cpu";
     let frames: usize = args[3].parse().unwrap();
     let ids: Vec<String> = if args.len() > 4 { args[4..].to_vec() } else {
-        ["snownight", "nocturne", "liquid"].iter().map(|s| s.to_string()).collect()
+        ["workshop", "mountains", "moth"].iter().map(|s| s.to_string()).collect()
     };
     let words = ["输入法", "输入法软件", "输入法论坛", "输入法匠", "输入"];
     for id in &ids {
         let bundle = match Bundle::load(root, id) { Ok(b) => b, Err(e) => { println!("{id} LOAD_ERR {e}"); continue } };
         let mut panel = match bundle.compile_for(None, cpu) { Ok(p) => p, Err(e) => { println!("{id} COMPILE_ERR {e}"); continue } };
-        let mut painter = if cpu { Painter::new(true, panel.cfg.height) } else {
-            match Painter::try_gpu(panel.cfg.height) { Ok(p) => p, Err(e) => { println!("{id} GPU_ERR {e}"); continue } }
+        let mut painter = if cpu { Painter::cpu() } else {
+            match Painter::try_gpu() { Ok(p) => p, Err(e) => { println!("{id} GPU_ERR {e}"); continue } }
         };
         let mut dst = vec![0u8; panel.cfg.width * panel.cfg.height * 4];
         let mut script = Vec::new();

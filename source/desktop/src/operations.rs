@@ -13,7 +13,8 @@ pub struct Edit {
     plugin: Option<BTreeMap<String, V>>,
     settings: Option<BTreeMap<String, V>>,
     shortcuts: Option<BTreeMap<String, String>>,
-    /// Windows policies can add :inline or :panel for the preedit location. See config_describe.
+    /// On Windows use app, app|class or app|class|exact title and :inline or :panel.
+    /// See config_describe.window_rule for inheritance. Window keys apply to this map only.
     /// Lowercase application IDs. Use the executable stem without .exe on
     /// Windows. Keep dots in Linux IDs. Valid values come from config_describe.
     applications: Option<BTreeMap<String, Option<String>>>,
@@ -54,15 +55,26 @@ enum Kind {
 #[serde(deny_unknown_fields)]
 pub struct Section {
     kind: Kind,
+    /// Default overview lists available parts. Request guide, types or a single example by its listed key.
+    part: Option<String>,
 }
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Read {
     kind: Kind,
+    /// UI and plugin projects return reusable asset references by default. Set true for inline Base64.
+    #[serde(default)]
+    include_assets: bool,
     /// Omit to read the active UI.
     id: Option<String>,
     /// Optional work hash from versions. revision always names the current work.
     version: Option<String>,
+}
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum UiAsset {
+    Inline(String),
+    Object { sha256: String, size: u64 },
 }
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -73,8 +85,8 @@ pub struct Design {
     manifest: BTreeMap<String, V>,
     /// All UI sources, including manifest.entry (.js, .jsx, .ts or .tsx) and any Rune .wgsl fragment shaders as plain text.
     files: BTreeMap<String, String>,
-    /// PNG filenames declared in manifest.assets, mapped to standard Base64.
-    assets: Option<BTreeMap<String, String>>,
+    /// PNG and font filenames declared in manifest.assets. Base64 or a verified project_package upload.
+    assets: Option<BTreeMap<String, UiAsset>>,
     #[serde(default)]
     validate_only: bool,
 }
@@ -172,14 +184,14 @@ pub struct Package {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Project {
-    /// Complete plugin {id,name,entry,files,events?,actions?,channels?,options?,settings?,jobs?,services?,sockets?,views?,resources?,workers?,imports?,exports?,requires?,optional?}.
-    plugin: Option<BTreeMap<String, V>>,
+    /// One or more complete plugin projects. With activate=true enable all. To pin a provider in this batch, put it first and set imports.<name>.version to "batch".
+    plugins: Option<Vec<BTreeMap<String,V>>>,
     rime: Option<ProgramSource>,
     /// Optional Rune source to publish and select in the same transaction.
     ui: Option<Design>,
     /// Optional sparse shortcut patch, using config_describe names.
     shortcuts: Option<BTreeMap<String, String>>,
-    /// Required with rime or plugin. Current revision of the corresponding catalog.
+    /// Required with rime or plugins. Current revision of the corresponding catalog.
     revision: Option<String>,
     /// Select immediately after deployment. An update to the active ID always takes effect.
     #[serde(default)]
@@ -231,15 +243,21 @@ impl Operations {
         })
     }
     pub fn project_sdk(&self, section: Section) -> Reply {
+        let part = section.part.as_deref().unwrap_or("overview");
         if matches!(section.kind, Kind::Plugin) {
-            return self.run("enabled", |s| Ok(s.plugin_sdk()));
+            return self.run("enabled", |s| s.plugin_sdk(part));
         }
         if matches!(section.kind, Kind::Ui) {
-            return self.ui_sdk();
+            return self.ui_sdk(part);
         }
+        if part == "guide" {
+            return self.run("enabled", |_| {
+                Ok(json!({"authoring":include_str!("../../rime/SDK.md")}))
+            });
+        }
+        anyhow::ensure!(part == "overview", "unknown_part");
         self.run("enabled",|s| Ok(json!({
-            "installed":s.rime_inventory()?,
-            "authoring":include_str!("../../rime/SDK.md"),
+            "installed":s.rime_inventory()?,"parts":["guide"],
             "workflow":"Get revision from project_list or project_read. Call project_apply once with revision and the complete rime source to deploy. Set activate=true to select it. Updating the active ID takes effect automatically. On conflict, read the latest version before editing. undo_last reverses the last edit.",
             "yaml":"Overlay a bundled template with nested YAML. Maps merge, arrays replace, use key/+ to append. standalone takes a full expanded schema. Use __include: part_name:/section with rime.fragments. No external paths, anchors, tags or native modules. The host sets schema_id, name, prism and read-only variants. Use packaged dictionaries or supply dict_yaml with a YAML header, ... line and tab-separated entries. No external imports.",
             "capabilities":"Bundled templates declare inkflow/capabilities: [mixed, learning]. Standalone schemas default to neither. Declare only switches the scheme honors. inkflow/mixed_components must reference registered component tags removed when mixed is off. Replace inherited tags when replacing engine stages. capabilities.output_script indicates whether InkFlow controls simplified/traditional output. Persistent learning needs both the declaration and the user preference. Lua components can read inkflow/mixed and inkflow/learning via env.engine.schema.config:get_bool. project_list reports capabilities for the effective scheme and for each personal item.",
@@ -271,7 +289,7 @@ impl Operations {
         if matches!(arg.kind, Kind::Plugin) {
             return self.run("enabled", move |s| {
                 anyhow::ensure!(arg.version.is_none(), "插件只提供当前源码");
-                s.plugin_read(arg.id.as_deref())
+                s.plugin_read(arg.id.as_deref(), arg.include_assets)
             });
         }
         if matches!(arg.kind, Kind::Ui) {
@@ -333,14 +351,15 @@ impl Operations {
     }
     pub fn project_apply(&self, arg: Project) -> Reply {
         self.run("enabled", move |s| {
-            if let Some(plugin) = arg.plugin {
+            if let Some(plugins) = arg.plugins {
                 anyhow::ensure!(arg.ui.is_none() && arg.rime.is_none(), "插件独立发布");
-                let source = json!(plugin);
-                let id = source["id"].as_str().unwrap_or_default().to_owned();
-                return s.change_plugin(
-                    Some(source),
-                    arg.activate.then_some(id.as_str()),
-                    false,
+                return s.change_plugins(
+                    plugins
+                        .into_iter()
+                        .map(|p| V::Object(p.into_iter().collect()))
+                        .collect(),
+                    arg.activate,
+                    None,
                     arg.revision.as_deref().unwrap_or_default(),
                     arg.shortcuts.map(|v| json!(v)),
                 );
@@ -349,8 +368,11 @@ impl Operations {
             if let Some(d) = arg.ui {
                 s.require("themes")?;
                 let files = themes::unpack(
-                    &json!({"manifest":d.manifest,"files":d.files,"assets":d.assets}),
+                    &V::Object(d.manifest.into_iter().collect()),
+                    serde_json::to_value(d.files)?,
+                    serde_json::to_value(d.assets)?,
                 )?;
+                let files = s.expand_ui(files)?;
                 if arg.rime.is_none() {
                     anyhow::ensure!(
                         arg.shortcuts.is_none()
@@ -373,7 +395,8 @@ impl Operations {
                     "联合发布需要完整界面和匹配的版本参数"
                 );
                 s.check_theme(&files)?;
-                linked["theme"] = json!({"id":d.theme_id,"revision":d.revision,"files":files});
+                linked["theme"] = json!({"id":d.theme_id,"revision":d.revision});
+                linked["theme"]["files"] = files;
             }
             if let Some(keys) = arg.shortcuts {
                 linked["patch"] = json!({"shortcuts":keys});
@@ -437,7 +460,7 @@ impl Operations {
     }
     pub fn project_remove(&self, arg: Removal) -> Reply {
         self.run("enabled", move |s| match arg.kind {
-            Kind::Plugin => s.change_plugin(None, Some(&arg.id), true, &arg.revision, None),
+            Kind::Plugin => s.change_plugins(vec![], false, Some(&arg.id), &arg.revision, None),
             Kind::Rime => s.select_program(&arg.id, &arg.revision, true, true),
             Kind::Ui => anyhow::bail!("此操作只支持方案和插件"),
         })
@@ -459,6 +482,7 @@ impl Operations {
         self.run("diagnostics", |s| {
             let mut report =
                 health::summary().unwrap_or_else(|_| json!({"hostError":"host_unavailable"}));
+            report["panelMemorySample"] = inkflow_services::memory_sample(&s.home, "panel");
             report["plugin"] = s
                 .plugin_diagnostics()
                 .unwrap_or_else(|_| json!({"error":"catalog_invalid"}));
@@ -467,17 +491,33 @@ impl Operations {
     }
 }
 impl Operations {
-    fn ui_sdk(&self) -> Reply {
+    fn ui_sdk(&self, part: &str) -> Reply {
         self.run("themes", |s| {
-            let mut v = json!({});
-            for file in ["README.md", "sdk.tsx", "graphics.ts", "types.d.ts", "example.tsx.txt"] {
-                v[file] = json!(read(&s.root.join("sdk").join(file), 256000)?);
+            let file = match part {
+                "overview" => None,
+                "fonts" => return Ok(json!({"families":rune::text::installed_families().iter()
+                    .map(|f|json!({"name":f.name(),"weights":f.weights(),"mono":f.monospace()})).collect::<Vec<_>>()})),
+                "guide" => Some("README.md"),
+                "types" => Some("types.d.ts"),
+                "sdk" => Some("sdk.tsx"),
+                "graphics" => Some("graphics.ts"),
+                "example" => Some("example.tsx.txt"),
+                "native" => return Ok(themes::native_example()),
+                "shader" => return Ok(json!({
+                    "shader_example":serde_json::from_str::<V>(include_str!("../../../sdk/shader.json"))?,
+                    "shader_prelude":rune::ELEMENT_SHADER_PRELUDE_WGSL})),
+                _ => anyhow::bail!("unknown_part"),
+            };
+            if let Some(name) = file {
+                return Ok(json!({(name):read(&s.root.join("sdk").join(name),256000)?}));
             }
-            v["native_example"]=themes::native_example();
-            v["shader_example"]=serde_json::from_str(include_str!("../../../sdk/shader.json"))?;
-            v["shader_prelude"]=json!(rune::ELEMENT_SHADER_PRELUDE_WGSL);
+            let mut v = json!({"parts":["guide","types","sdk","graphics","example","native","shader","fonts"]});
             v["api"]=json!(themes::panel::THEME_API);
             v["capabilities"]=json!({"runtime":"Rune + PsychoScript","components":"types.d.ts",
+                "typography":{"node":"imeText","parts":["preedit","candidate","number","comment"],
+                    "styles":["preeditStyle","manifest","numberStyle","commentStyle"],
+                    "system":"project_sdk(kind=ui,part=fonts)","formats":["ttf","otf","ttc","woff2"],
+                    "upload":"project_package upload then ui.assets[filename]={sha256,size}, manifest.assets and fontFamily=asset:filename"},
                 "element_shader":{"node":"imeShader","language":"WGSL","stage":"fragment",
                     "source":"ui.files[filename.wgsl]","entry_point":"fs_main","textures":"ui.assets",
                     "prelude":"shader_prelude is injected by Rune. Do not copy into source.",
@@ -492,7 +532,7 @@ impl Operations {
                 "shader_textures":rune::MAX_SHADER_TEXTURES,
                 "width":themes::panel::W,"height":themes::panel::H,
                 "hit_bands":themes::panel::BANDS,"keyboard_shortcuts":themes::panel::MAX_SHORTCUTS,
-                "asset_bytes":crate::assets::MAX_BYTES,"max_fps":themes::panel::MAX_FPS,
+                "asset_bytes":crate::assets::MAX_BYTES,"font_bytes":crate::assets::FONT_BYTES,"max_fps":themes::panel::MAX_FPS,
                 "max_font_size":themes::panel::FONT_MAX,"service_bytes":themes::panel::SERVICE_BYTES,
                 "package_bytes":crate::assets::PACKAGE_LIMIT,
                 "page_size":themes::panel::MAX_CANDIDATES,"command_bytes":themes::panel::COMMAND_BYTES});
@@ -527,7 +567,7 @@ impl Operations {
                 if !previous.is_object() {
                     continue;
                 }
-                let stamp = themes::revision(&id, previous)["revision"].clone();
+                let stamp = themes::snapshot_revision(previous);
                 if arg.version.as_ref().is_some_and(|v| stamp == *v) {
                     selected = previous.clone();
                 }
@@ -536,6 +576,12 @@ impl Operations {
                 }
             }
             anyhow::ensure!(selected.is_object(), "找不到主题版本");
+            if arg.include_assets {
+                selected = s.expand_ui(selected)?;
+            } else {
+                selected.as_object_mut().unwrap().remove("$revision");
+                s.compact_ui(&mut selected)?;
+            }
             let mut result = themes::bundle(selected);
             result["theme_id"] = json!(id);
             result["version"] = arg

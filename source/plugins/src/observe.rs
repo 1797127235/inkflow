@@ -13,10 +13,13 @@ use std::{
 struct Window {
     child: Child,
     send: mpsc::SyncSender<String>,
-    reply: mpsc::Receiver<V>,
 }
 impl Window {
-    fn open(key: &str) -> Option<Self> {
+    fn open(
+        key: &str,
+        inbox: &mpsc::SyncSender<V>,
+        dropped: Arc<std::sync::atomic::AtomicU64>,
+    ) -> Option<Self> {
         let mut child = command(if cfg!(windows) {
             "InkFlow-Panel.exe"
         } else {
@@ -28,7 +31,8 @@ impl Window {
         let mut input = child.stdin.take()?;
         let output = child.stdout.take()?;
         let (send, rx) = mpsc::sync_channel::<String>(32);
-        let (tx, reply) = mpsc::sync_channel(32);
+        let tx = inbox.clone();
+        let pid = child.id();
         thread::spawn(move || {
             while let Ok(line) = rx.recv() {
                 if writeln!(input, "{line}").is_err() {
@@ -41,17 +45,22 @@ impl Window {
                 .lines()
                 .map_while(Result::ok)
             {
-                if let Ok(msg) = serde_json::from_str::<V>(&line)
+                if let Ok(mut msg) = serde_json::from_str::<V>(&line)
                     && matches!(
                         msg["type"].as_str(),
                         Some("window.message" | "window.loaded" | "window.failed")
                     )
                 {
-                    let _ = tx.try_send(msg);
+                    // Match the non-blocking event path, and discard replies
+                    // from a replaced window before they reach the new view.
+                    msg["$window"] = pid.into();
+                    if tx.try_send(msg).is_err() {
+                        dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
             }
         });
-        Some(Self { child, send, reply })
+        Some(Self { child, send })
     }
 }
 impl Drop for Window {
@@ -81,15 +90,14 @@ fn play(player: &mut Player, cue: &V) -> Option<()> {
 }
 fn serve(
     paths: Arc<Paths>,
-    book: Arc<V>,
-    id: String,
+    vm: &mut Instance,
     app: String,
     rx: mpsc::Receiver<V>,
+    inbox: mpsc::SyncSender<V>,
     mut port: Option<channels::Port>,
     dropped: Arc<std::sync::atomic::AtomicU64>,
     live: Arc<std::sync::atomic::AtomicBool>,
 ) -> Option<()> {
-    let mut vm = Instance::new(&paths, &book, &id, "events", &app)?;
     let mut window = None::<Window>;
     let mut snapshot = V::Null;
     let mut closed = false;
@@ -97,6 +105,7 @@ fn serve(
     let mut player = Player::default();
     let mut next = Some(json!({"type":"activate","application":app}));
     let mut saved = Instant::now();
+    let mut idle_since = None::<Instant>;
     while live.load(std::sync::atomic::Ordering::Acquire) {
         if saved.elapsed() >= Duration::from_millis(500) {
             vm.report
@@ -104,6 +113,15 @@ fn serve(
             vm.report.surfaces(vm.native.frame_status());
             vm.save()?;
             saved = Instant::now();
+            if next.is_none()
+                && let Some(w) = &mut window
+                && let Ok(Some(status)) = w.child.try_wait()
+            {
+                next =
+                    Some(json!({"type":if status.success(){"window.closed"}else{"window.failed"}}));
+                window = None;
+                closed = true;
+            }
         }
         if let Some((name, task)) = &pending
             && let Some(r) = task.take()
@@ -120,37 +138,39 @@ fn serve(
         if next.is_none() {
             next = vm.incoming()
         }
-        if next.is_none()
-            && let Some(w) = &mut window
-        {
-            next = w.reply.try_recv().ok();
-            if next.is_none()
-                && let Ok(Some(status)) = w.child.try_wait()
-            {
-                next =
-                    Some(json!({"type":if status.success(){"window.closed"}else{"window.failed"}}));
-                window = None;
-                closed = true;
-            }
-        }
-        let e = if let Some(e) = next.take() {
+        let mut e = if let Some(e) = next.take() {
             e
         } else {
             match rx.recv_timeout(Duration::from_millis(
                 if pending.is_some() || vm.socket.is_some() || vm.failure.is_some() {
                     10
-                } else if window.is_some() {
-                    32
                 } else {
                     100
                 },
             )) {
                 Ok(e) => e,
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if pending.is_none()
+                        && vm.socket.is_none()
+                        && idle_since.is_some_and(|t| t.elapsed() >= Duration::from_secs(30))
+                    {
+                        vm.vm.trim_idle();
+                        vm.report.memory(vm.vm.allocated_bytes().total());
+                        psychoscript::trim_thread_caches();
+                        idle_since = None;
+                    }
+                    continue;
+                }
                 Err(_) => break,
             }
         };
-        if e.is_null() {
+        if let Some(pid) = e.as_object_mut().and_then(|o| o.remove("$window"))
+            && window.as_ref().is_none_or(|w| pid != w.child.id())
+        {
+            continue;
+        }
+        idle_since = Some(Instant::now());
+        if e.is_null() || !live.load(std::sync::atomic::Ordering::Acquire) {
             break;
         }
         if e["type"] == "scope" {
@@ -175,23 +195,18 @@ fn serve(
                 let key = vm.native.view(project::view_id(new, "window"));
                 // Rune can swap a script VM. Native window specifications,
                 // decoded textures and shader bindings belong to the host.
-                let native = |v: &V| {
-                    let mut v = v.clone();
-                    if let Some(files) = v["files"].as_object_mut() {
-                        files.retain(|name, _| name.ends_with(".wgsl"));
-                    }
-                    v
-                };
                 if !view.is_object() {
                     window.take();
                 } else if let Some(w) = &window
-                    && native(old) == native(view)
+                    && ["manifest", "shaders", "assets"]
+                        .iter()
+                        .all(|k| old[*k] == view[*k])
                 {
                     if w.send.try_send(json!({"reload":key}).to_string()).is_err() {
                         vm.report.error("backpressure", "window");
                     }
                 } else {
-                    window = Window::open(&key);
+                    window = Window::open(&key, &inbox, dropped.clone());
                     closed = false;
                     if let Some(w) = &window {
                         let _ = w.send.try_send(json!({"frame":snapshot}).to_string());
@@ -244,7 +259,7 @@ fn serve(
             }
             if window.is_none() {
                 let key = vm.native.view(project::view_id(&vm.source, "window"));
-                window = Window::open(&key);
+                window = Window::open(&key, &inbox, dropped.clone());
             }
             if let Some(w) = &window {
                 if w.send.try_send(json!({"frame":msg}).to_string()).is_err() {
@@ -256,30 +271,49 @@ fn serve(
             }
         }
     }
-    let _ = vm.event(json!({"type":"deactivate"}));
+    vm.event(json!({"type":"deactivate"}))?;
     vm.save()
+}
+enum Exit {
+    Stopped,
+    Busy,
+    Failed,
 }
 struct Subscriber {
     dropped: Arc<std::sync::atomic::AtomicU64>,
-    worker: Option<thread::JoinHandle<()>>,
+    worker: thread::JoinHandle<Exit>,
     tx: mpsc::SyncSender<V>,
     live: Arc<std::sync::atomic::AtomicBool>,
+    peer: Option<u64>,
+    disconnected: bool,
 }
-impl Drop for Subscriber {
-    fn drop(&mut self) {
-        self.live.store(false, std::sync::atomic::Ordering::Release);
-        let _ = self.tx.try_send(V::Null);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+impl Subscriber {
+    fn detach(&mut self, bus: &channels::Bus) {
+        self.disconnected = true;
+        if let Some(key) = self.peer.take() {
+            bus.lock().unwrap().leave(key);
         }
     }
+    fn stop(&mut self, bus: &channels::Bus) {
+        self.detach(bus);
+        self.live.store(false, std::sync::atomic::Ordering::Release);
+        let _ = self.tx.try_send(V::Null);
+    }
+    fn running(&self) -> bool {
+        self.live.load(std::sync::atomic::Ordering::Acquire)
+    }
 }
+
 pub(super) fn run(paths: Paths) -> Option<()> {
     let mut coverage = inkflow_plugins::diagnostics::Coverage::open(&paths.home);
     let paths = Arc::new(paths);
     let mut stamp = paths.catalog_stamp();
     let mut b = Arc::new(project::read(&paths.home)?);
     let mut active = HashMap::<String, Subscriber>::new();
+    // A retiring handle keeps its slot until it has actually released its lease.
+    let mut retry = HashMap::<String, (u8, Instant)>::new();
+    let mut failures = json!({});
+    let mut upstream = 0;
     let (tx, rx) = mpsc::sync_channel(128);
     thread::spawn(move || {
         for s in io::stdin().lock().lines().map_while(Result::ok) {
@@ -303,35 +337,85 @@ pub(super) fn run(paths: Paths) -> Option<()> {
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(_) => break,
         };
+        if let Some(e) = &event
+            && e["type"] == "observer.dropped"
+        {
+            upstream = e["count"].as_u64().unwrap_or_default();
+            if let Some(c) = coverage.as_mut() {
+                c.publish(&b, &app, upstream, &failures);
+            }
+        }
         if checked.elapsed() >= Duration::from_millis(200) {
             checked = Instant::now();
             bus.lock().unwrap().expire();
             let next = paths.catalog_stamp();
-            if stamp != next {
-                let updated = project::read(&paths.home)?;
-                active.retain(|k, sub| {
-                    if catalog::changed(&b, &updated, k, &app) {
-                        return false;
+            if stamp != next
+                && let Some(updated) = project::read(&paths.home)
+            {
+                for (k, sub) in &mut active {
+                    if catalog::changed(&b, &updated, k, &app)
+                        || (updated["items"][k]["views"] != b["items"][k]["views"]
+                            && sub
+                                .tx
+                                .try_send(json!({"type":"update","source":updated["items"][k]}))
+                                .is_err())
+                    {
+                        sub.stop(&bus);
                     }
-                    if updated["items"][k]["views"] != b["items"][k]["views"] {
-                        return sub
-                            .tx
-                            .try_send(json!({"type":"update","source":updated["items"][k]}))
-                            .is_ok();
-                    }
-                    true
-                });
+                }
+                let unchanged = |id: &str| {
+                    b["items"][id] == updated["items"][id]
+                        && !catalog::changed(&b, &updated, id, &app)
+                };
+                failures.as_object_mut()?.retain(|k, _| unchanged(k));
+                retry.retain(|k, _| unchanged(k));
                 stamp = next;
                 b = Arc::new(updated);
                 dirty = true;
             }
+            let ended = active
+                .iter()
+                .filter(|(_, s)| s.worker.is_finished())
+                .map(|(k, _)| k.clone())
+                .collect::<Vec<_>>();
+            for id in ended {
+                let sub = active.remove(&id)?;
+                let expected = !sub.running();
+                if expected {
+                    retry.remove(&id);
+                }
+                let reason = sub.worker.join();
+                if !expected {
+                    let code = match reason {
+                        Ok(Exit::Busy) => {
+                            let attempt = retry.entry(id.clone()).or_insert((0, checked));
+                            attempt.0 += 1;
+                            if attempt.0 <= 3 {
+                                attempt.1 = checked + Duration::from_millis(250 << attempt.0);
+                                continue;
+                            }
+                            "instance_unavailable"
+                        }
+                        Err(_) => "worker_panic",
+                        _ => "worker_failed",
+                    };
+                    failures[&id] =
+                        json!({"reason":code,"version":catalog::version(&b["items"][&id])});
+                }
+                dirty = true;
+            }
+            dirty |= retry.iter().any(|(id, (_, due))| {
+                !active.contains_key(id) && failures.get(id).is_none() && checked >= *due
+            });
         }
-        if let Some(id) = event.as_ref().and_then(|e| e["application"].as_str())
+        if let Some(id) = event
+            .as_ref()
+            .filter(|e| e["type"] == "focus.changed")
+            .and_then(|e| e["application"].as_str())
             && id != app
         {
-            active.retain(|key, sub| {
-                let p = &b["items"][key];
-                let same = p["imports"]
+            for (key, sub) in &mut active {
+                let same = b["items"][key]["imports"]
                     .as_object()
                     .into_iter()
                     .flatten()
@@ -339,11 +423,21 @@ pub(super) fn run(paths: Paths) -> Option<()> {
                         let target = link["plugin"].as_str().unwrap_or_default();
                         project::enabled(&b, target, &app) == project::enabled(&b, target, id)
                     });
-                same && sub
+                if !same || !project::enabled(&b, key, id) {
+                    sub.stop(&bus);
+                    continue;
+                }
+                if sub.disconnected {
+                    continue;
+                }
+                if sub
                     .tx
                     .try_send(json!({"type":"scope","application":id}))
-                    .is_ok()
-            });
+                    .is_err()
+                {
+                    sub.stop(&bus);
+                }
+            }
             app = id.to_owned();
             dirty = true;
         }
@@ -360,13 +454,15 @@ pub(super) fn run(paths: Paths) -> Option<()> {
                 listening = local::listen(paths.clone(), bus.clone()).is_ok();
             }
             if let Some(c) = coverage.as_mut() {
-                c.publish(&b, &app)
+                c.publish(&b, &app, upstream, &failures)
             }
-            active.retain(|id, _| project::enabled(&b, id, &app));
+            retry.retain(|id, _| project::enabled(&b, id, &app));
             // Register all receivers before the first activate callback can publish.
             let mut launching = Vec::new();
             for (id, p) in b["items"].as_object()? {
                 if !project::enabled(&b, id, &app)
+                    || failures.get(id).is_some()
+                    || retry.get(id).is_some_and(|(_, due)| Instant::now() < *due)
                     || active.contains_key(id)
                     || !project::observes(p)
                 {
@@ -388,33 +484,80 @@ pub(super) fn run(paths: Paths) -> Option<()> {
                 let scope = app.clone();
                 let dropped = Arc::new(std::sync::atomic::AtomicU64::new(0));
                 let counter = dropped.clone();
-                let worker = thread::spawn(move || {
-                    let _ = serve(paths, book, id, scope, rx, port, counter, live);
-                });
+                let inbox = tx.clone();
+                let peer = port.as_ref().map(channels::Port::key);
+                let worker = thread::Builder::new()
+                    .name(format!("observer-{key}"))
+                    .spawn(move || {
+                        let Some(report) =
+                            Report::begin(&paths.home, &book["items"][&id], "events")
+                        else {
+                            return Exit::Busy;
+                        };
+                        let Some(mut vm) =
+                            Instance::load(&paths, &book, &id, "events", &scope, report)
+                        else {
+                            return Exit::Failed;
+                        };
+                        drop(book);
+                        if serve(paths, &mut vm, scope, rx, inbox, port, counter, live).is_none() {
+                            if !vm.report.failed() {
+                                vm.report.fail("event_failed", "entry");
+                            }
+                            return Exit::Failed;
+                        }
+                        Exit::Stopped
+                    });
+                let Ok(worker) = worker else {
+                    failures[&key] = json!({"reason":"instance_unavailable","version":catalog::version(&b["items"][&key])});
+                    if let Some(c) = coverage.as_mut() {
+                        c.publish(&b, &app, upstream, &failures);
+                    }
+                    continue;
+                };
                 active.insert(
                     key,
                     Subscriber {
                         dropped,
                         tx,
                         live: flag,
-                        worker: Some(worker),
+                        worker,
+                        peer,
+                        disconnected: false,
                     },
                 );
             }
         }
-        if let Some(e) = event {
-            for (name, sub) in &active {
-                if b["items"][name]["events"]
-                    .as_array()
-                    .is_some_and(|l| l.contains(&e["type"]))
+        if let Some(e) = event
+            && e["application"] == app
+        {
+            for (name, sub) in &mut active {
+                if !sub.disconnected
+                    && sub.running()
+                    && b["items"][name]["events"]
+                        .as_array()
+                        .is_some_and(|l| l.contains(&e["type"]))
                 {
-                    if let Err(mpsc::TrySendError::Full(_)) = sub.tx.try_send(e.clone()) {
-                        sub.dropped
-                            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    match sub.tx.try_send(e.clone()) {
+                        Err(mpsc::TrySendError::Full(_)) => {
+                            sub.dropped
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        }
+                        Err(mpsc::TrySendError::Disconnected(_)) => {
+                            sub.detach(&bus);
+                        }
+                        Ok(()) => {}
                     }
                 }
             }
         }
+    }
+    for sub in active.values_mut() {
+        sub.stop(&bus);
+    }
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while active.values().any(|s| !s.worker.is_finished()) && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
     }
     Some(())
 }

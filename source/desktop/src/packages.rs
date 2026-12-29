@@ -21,7 +21,7 @@ fn file(root: &Path, name: &str) -> Result<PathBuf> {
     }
     Ok(path)
 }
-fn stage(home: &Path, input: impl Read) -> Result<V> {
+pub(super) fn stage(home: &Path, input: impl Read) -> Result<V> {
     stage_checked(home, input, None)
 }
 fn stage_checked(home: &Path, mut input: impl Read, expected: Option<&str>) -> Result<V> {
@@ -174,7 +174,7 @@ impl Store {
         }
         ensure!(name.ends_with(".zip"), "expected_zip");
         if op == "export" {
-            let info = self.plugin_read(id)?;
+            let info = self.plugin_read(id, true)?;
             let p = &info["plugin"];
             validate(&self.home, p)?;
             let mut entries = vec![entry("project.json".into(), serde_json::to_vec(p)?)];
@@ -222,7 +222,8 @@ impl Store {
         }
         let manifest = files.remove("project.json").context("missing_manifest")?;
         ensure!(manifest.len() <= 4_800_000, "manifest_limit");
-        let p: V = serde_json::from_slice(&manifest)?;
+        let mut p: V = serde_json::from_slice(&manifest)?;
+        drop(manifest);
         for (name, data) in &files {
             let digest = resources::digest(data);
             ensure!(
@@ -246,6 +247,11 @@ impl Store {
                         json!({"reference":r,"missing":resources::verify(&self.home,r).is_err()});
                 }
             }
+            let entry = Self::split_project(&mut p, &V::Null, |object| {
+                let data = serde_json::to_vec(object)?;
+                Ok(json!({"size":data.len(),"sha256":resources::digest(&data)}))
+            })?;
+            let p = plugin_source::summarize(p, entry).map_err(anyhow::Error::msg)?;
             return Ok(
                 json!({"id":p["id"],"name":p["name"],"version":programs::hash(&p),
                 "external":external,"imports":p["imports"],"objects":files.len()}),
@@ -266,7 +272,6 @@ impl Store {
         for data in files.into_values() {
             stage(&self.home, &data[..])?;
         }
-        let select = activate.then(|| p["id"].as_str().unwrap().to_owned());
-        self.change_plugin(Some(p), select.as_deref(), false, rev, None)
+        self.change_plugins(vec![p], activate, None, rev, None)
     }
 }

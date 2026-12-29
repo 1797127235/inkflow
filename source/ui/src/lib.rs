@@ -219,6 +219,7 @@ fn measure_text(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>) -> Result<Val, Val>
     Ok(out)
 }
 
+mod memory;
 pub mod application;
 pub mod assets;
 mod interaction;
@@ -228,3 +229,4 @@ pub mod join;
 mod shader;
 pub mod surface;
 pub mod theme;
+mod typography;

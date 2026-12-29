@@ -120,6 +120,15 @@ impl Windows {
         (alpha < 1.).then_some(alpha)
     }
 
+    pub fn gpu_bytes(&self) -> Option<u64> {
+        self.0
+            .borrow()
+            .slots
+            .values()
+            .filter_map(|s| s.handle.gpu_resource_usage())
+            .map(|u| u.total().bytes)
+            .reduce(u64::saturating_add)
+    }
     pub fn launcher(&self, name: String, f: impl Fn() + 'static) {
         self.0.borrow_mut().launch = Some((name, Box::new(f)));
     }

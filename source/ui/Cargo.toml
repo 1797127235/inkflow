@@ -15,10 +15,11 @@ serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
 rune-window = { path = "../rune/crates/rune-window" }
 rune = { workspace = true, features = ["layer-effects", "wgsl-compiler", "native-surface"] }
+rune-host = { path = "../rune/crates/rune-host", default-features = false }
 rune-wgsl = { path = "../rune/crates/rune-wgsl", default-features = false }
 rune-psychoscript = {path="../rune/crates/rune-psychoscript"}
 # Noto Color Emoji stores its glyphs as embedded PNGs.
-rune-text = {path="../rune/crates/rune-text",default-features=false,features=["png"]}
+rune-text = {path="../rune/crates/rune-text",default-features=false,features=["png","woff2"]}
 rune-shape = { path="../rune/crates/rune-shape" }
 
 [target.'cfg(target_os = "linux")'.dependencies]

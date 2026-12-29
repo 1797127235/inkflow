@@ -20,10 +20,67 @@ use tokio::{
 };
 
 pub mod native;
+#[path = "../../plugins/project.rs"]
+pub mod project;
 pub mod resources;
 pub mod socket;
 #[cfg(windows)]
 mod worker_job;
+// Last observation only. No surface names, input text or plugin data.
+pub fn save_memory_sample(home: &std::path::Path, name: &str, mut value: Value) {
+    use std::io::Write;
+    let dir = home.join("status");
+    value["pid"] = std::process::id().into();
+    value["sampledAt"] = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .into();
+    if std::fs::create_dir_all(&dir).is_ok()
+        && let Ok(mut file) = tempfile::NamedTempFile::new_in(&dir)
+        && write!(file, "{value}").is_ok()
+    {
+        let _ = file.persist(dir.join(format!("memory-{name}.json")));
+    }
+}
+pub fn memory_sample(home: &std::path::Path, name: &str) -> Value {
+    let path = home.join("status").join(format!("memory-{name}.json"));
+    if !path
+        .symlink_metadata()
+        .is_ok_and(|m| m.is_file() && m.len() <= 1024)
+    {
+        return Value::Null;
+    }
+    let Ok(data) = std::fs::read(path) else {
+        return Value::Null;
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&data) else {
+        return Value::Null;
+    };
+    let mut result = serde_json::json!({});
+    for key in [
+        "pid",
+        "sampledAt",
+        "scriptLiveBytes",
+        "scriptAllocatedBytes",
+        "scriptHostBytes",
+        "rendererBytes",
+        "idleLayerBudgetBytes",
+        "rendererBytesBeforeTrim",
+        "scriptLiveBytesBeforeTrim",
+    ] {
+        if let Some(n) = value[key].as_u64() {
+            result[key] = n.into();
+        }
+    }
+    for key in ["vulkanDirect", "pressureTrim"] {
+        if let Some(flag) = value[key].as_bool() {
+            result[key] = flag.into();
+        }
+    }
+    result
+}
+
 pub fn connections(work: &std::path::Path) -> Value {
     std::fs::read(work.join("services.json"))
         .ok()
@@ -365,7 +422,7 @@ impl Pending {
         }
     }
     pub fn start(jobs: Arc<Value>, work: PathBuf, request: String) -> Self {
-        Self::spawn(Source::Session(jobs), work, request)
+        Self::spawn(Source::Session(jobs), work, request, None)
     }
     pub fn plugin(
         jobs: Arc<Value>,
@@ -374,17 +431,49 @@ impl Pending {
         audio: Option<Audio>,
         workers: Option<native::Workers>,
     ) -> Self {
-        Self::spawn(Source::Plugin(jobs, audio, workers), work, request)
+        Self::spawn(Source::Plugin(jobs, audio, workers), work, request, None)
     }
-    pub fn project(id: String, version: String, work: PathBuf, request: String) -> Self {
-        Self::spawn(Source::Project { id, version }, work, request)
+    pub fn view(
+        jobs: Option<Arc<Value>>,
+        id: &str,
+        version: &str,
+        work: PathBuf,
+        request: String,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
+        let source = match jobs {
+            Some(jobs) => Source::Plugin(jobs, None, None),
+            None => Source::Project {
+                id: id.into(),
+                version: version.into(),
+            },
+        };
+        Self::spawn(source, work, request, wake)
     }
-    fn spawn(source: Source, work: PathBuf, request: String) -> Self {
+    fn spawn(
+        source: Source,
+        work: PathBuf,
+        request: String,
+        wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
         let (tx, result) = mpsc::channel();
         let (progress_tx, progress) = mpsc::sync_channel(2);
+        // Wake the view after the result sender is closed, including early
+        // returns, runtime unavailability and cancellation.
+        struct Notify(Option<Arc<dyn Fn() + Send + Sync>>);
+        impl Drop for Notify {
+            fn drop(&mut self) {
+                if let Some(wake) = self.0.take() {
+                    wake();
+                }
+            }
+        }
+        let notify = Notify(wake);
         let task = POOL.as_ref().map(|pool| {
             let request = request.clone();
             pool.spawn(async move {
+                let _notify = notify;
+                let tx = tx;
                 let mut audio = None;
                 let mut workers = None;
                 let jobs = match source {

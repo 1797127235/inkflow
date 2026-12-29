@@ -3,7 +3,6 @@
 #include <sstream>
 
 namespace {
-using Fields = std::map<std::string, std::string>;
 
 std::string read(const std::wstring &path) {
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE |
@@ -12,7 +11,7 @@ std::string read(const std::wstring &path) {
         return {};
     DWORD length = GetFileSize(file, nullptr), got{};
     std::string data;
-    if (length <= 1200000) {
+    if (length <= 4800000) {
         data.resize(length);
         if (!ReadFile(file, data.data(), length, &got, nullptr) || got != length)
             data.clear();
@@ -21,16 +20,17 @@ std::string read(const std::wstring &path) {
     return data;
 }
 
-Fields load(const std::wstring &path) {
+std::string utf8(std::wstring_view name) {
+    if (name.empty()) return {};
+    auto n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name.data(), int(name.size()), nullptr, 0, nullptr, nullptr);
+    std::string value(n, 0);
+    if (n) WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name.data(), int(name.size()), value.data(), n, nullptr, nullptr);
+    return value;
+}
+
+bool load(const std::wstring &path, RuntimeBindings &snapshot) {
     std::istringstream lines(read(path));
-    Fields result;
-    std::string line;
-    while (std::getline(lines, line)) {
-        auto eq = line.find('=');
-        if (eq != std::string::npos)
-            result[line.substr(0, eq)] = line.substr(eq + 1);
-    }
-    return result;
+    return snapshot.read(lines);
 }
 
 bool put(const std::wstring &path, const std::string &data) {
@@ -69,65 +69,111 @@ Preferences::Preferences() {
     n = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
     if (n == 0 || n >= ARRAYSIZE(path))
         return;
-    std::wstring name(path);
+    app = applicationId(path);
+}
+
+std::string Preferences::applicationId(std::wstring name) {
     name.erase(0, name.find_last_of(L'\\') + 1);
-    for (auto ch : name) {
-        if (ch >= 128 || !(std::isalnum(ch) || ch == '_' || ch == '-' || ch == '.')) {
-            app.clear();
-            return;
-        }
-        app.push_back(char(std::tolower(ch)));
-    }
+    for (auto &c : name) if (c >= L'A' && c <= L'Z') c += L'a'-L'A';
+    auto app = utf8(name);
     if (app.ends_with(".exe"))
         app.resize(app.size() - 4);
-    if (!validAppId(app)) app.clear();
+    return validAppId(app) ? app : std::string{};
+}
+
+bool Preferences::update() {
+    if (root.empty()) return false;
+    auto path = root + L"studio\\runtime.conf";
+    WIN32_FILE_ATTRIBUTE_DATA attrs{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attrs)) return false;
+    if (!snapshot.revision.empty() && CompareFileTime(&stamp, &attrs.ftLastWriteTime) == 0) return true;
+    RuntimeBindings next;
+    if (!load(path, next)) return false;
+    WIN32_FILE_ATTRIBUTE_DATA after{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &after) ||
+        CompareFileTime(&attrs.ftLastWriteTime, &after.ftLastWriteTime) ||
+        attrs.nFileSizeLow != after.nFileSizeLow) return false;
+    stamp = attrs.ftLastWriteTime;
+    if (snapshot.revision != next.revision) {
+        snapshot = std::move(next);
+        uiCode = snapshot.rules["ui_language"];
+        dirty = true;
+    }
+    return true;
 }
 
 std::string Preferences::uiLanguage() {
-    if (!root.empty()) {
-        // The tray polls once per second. Only parse a new configuration.
-        auto path = root + L"studio\\applications.conf";
-        WIN32_FILE_ATTRIBUTE_DATA attrs{};
-        if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &attrs)) {
-            if (CompareFileTime(&attrs.ftLastWriteTime, &uiStamp) != 0) {
-                uiCode = load(path)["ui_language"];
-                uiStamp = attrs.ftLastWriteTime;
-            }
-            if (uiCode == "zh-CN" || uiCode == "zh-TW" || uiCode == "en") return uiCode;
-        }
-    }
+    if (update() && (uiCode == "zh-CN" || uiCode == "zh-TW" || uiCode == "en")) return uiCode;
     return "en";
 }
 
 void Preferences::refresh(bool &chinese) {
     auto now = GetTickCount64();
-    if (now < checkAt || root.empty())
-        return;
+    if (now < checkAt || root.empty()) return;
     checkAt = now + 350;
-    auto studio = root + L"studio\\";
-    shortcuts = load(studio + L"keys.conf");
-    Fields scoped;
-    const auto prefix = "@" + app + "/";
-    for(const auto &[k,v] : shortcuts)
-        if(k.rfind(prefix,0)==0) scoped[k.substr(prefix.size())]=v;
-    if (!scoped.empty()) shortcuts=std::move(scoped);
-    pending = shortcuts.count("pending") ? shortcuts.at("pending") : "raw";
-    auto conf = load(studio + L"applications.conf");
-    auto rule = conf.find("rule." + app);
-    auto policy = rule != conf.end() ? rule->second : std::string{};
-    const LanguageRule pref(policy, conf["remember"] != "0", conf["english"] == "1");
-    native = conf["renderer"] == "native" || pref.native;
-    auto preedit = conf.find("preedit." + app);
-    panelPreedit = (preedit == conf.end() ? conf["preedit"] : preedit->second) == "panel";
+    if (!update()) return;
+    bool changed = memory.reload(root + L"studio\\modes.conf");
+    if (!dirty && !changed) return;
+    if (revision != snapshot.revision) {
+        revision = snapshot.revision;
+        shortcuts = scopedBindings(snapshot.keys, app);
+        pending = shortcuts.count("pending") ? shortcuts.at("pending") : "raw";
+    }
+    auto &conf = snapshot.rules;
+    auto policy = conf["rule." + app];
+    auto mode = conf["preedit." + app];
+    ruleId = 0;
+    auto it = conf.lower_bound("window.");
+    HWND focus = GetFocus();
+    wchar_t cls[256]{};
+    if (it != conf.end() && it->first.starts_with("window.") && focus &&
+        GetClassNameW(focus, cls, ARRAYSIZE(cls))) {
+        auto prefix = app + "|" + utf8(cls) + "|";
+        std::string title, overrides[2];
+        unsigned ids[2]{};
+        bool queried = false;
+        for (; it != conf.end() && it->first.starts_with("window."); ++it) {
+            if (!it->second.starts_with(prefix)) continue;
+            auto rest = it->second.substr(prefix.size());
+            auto sep = rest.find('|');
+            bool specific = sep != std::string::npos;
+            if (specific && !queried) {
+                queried = true;
+                wchar_t buffer[514]{};
+                auto n = GetWindowTextW(GetAncestor(focus, GA_ROOT), buffer, ARRAYSIZE(buffer));
+                if (n && n <= 512) title = utf8(buffer);
+            }
+            if (specific && (title.empty() || title != rest.substr(0, sep))) continue;
+            overrides[specific] = specific ? rest.substr(sep+1) : rest;
+            ids[specific] = unsigned(std::stoul(it->first.substr(7)));
+        }
+        for (int i = 0; i < 2; ++i) {
+            if (!ids[i]) continue;
+            ruleId = ids[i];
+            const auto &value = overrides[i];
+            auto sep = value.find(':');
+            if (sep != std::string::npos) mode = value.substr(sep+1);
+            auto base = value.substr(0, sep);
+            auto lang = base.substr(0, base.find('-'));
+            bool nativeRule = base.ends_with("native") || policy.ends_with("native");
+            if (lang != "inherit" && lang != "native") policy = lang;
+            if (nativeRule && !policy.ends_with("native"))
+                policy = policy.empty() || policy == "default" ? "native" : policy + "-native";
+        }
+    }
+    dirty = false;
+    const auto pref = chooseLanguage(app, InputField::Text, policy, conf["smart"] != "0",
+                                     conf["remember"] != "0", conf["english"] == "1", memory);
+    native = conf["renderer"] == "native" || pref.nativePanel;
+    panelPreedit = (mode.empty() ? conf["preedit"] : mode) == "panel";
     smart = conf["smart"] != "0";
     paired = conf["paired"] != "0";
     remember = !app.empty() && pref.remember;
     auto next = policy + "/" + conf["english"] + "/" + conf["remember"];
-    bool changed = memory.reload(studio + L"modes.conf");
     if (!initialized || language != next || (remember && changed)) {
         initialized = true;
         language = next;
-        chinese = !(remember ? memory.preferred(pref, app) : pref.english);
+        chinese = !pref.english;
     }
 }
 
@@ -141,9 +187,8 @@ void Preferences::saveMode(bool chinese) {
 unsigned Preferences::pluginAction(unsigned key) const {
     auto it = shortcuts.find(std::to_string(key));
     if (it == shortcuts.end()) return 0;
-    if (it->second.rfind("hold.",0)==0) { route=it->second+"/"+app; return startTask; }
-    if (it->second.rfind("toggle.",0)==0) { route=it->second+"/"+app; return toggleTask; }
-    return 0;
+    const auto op = resolveBinding(it->second, app, revision, route);
+    return op == "hold" || op == "toggle" ? ShortcutState{}.action(op, false, false) : 0;
 }
 
 void Preferences::track(WPARAM vk, LPARAM flags) {
@@ -170,16 +215,8 @@ unsigned Preferences::key(WPARAM vk, const ShortcutState &state, bool chinese, u
         return 0;
     auto found = shortcuts.find(std::to_string(unsigned(vk) | (mods << 8)));
     if (found != shortcuts.end() && !(state.url && !mods)) {
-        const auto &action = found->second;
-        if (action == "switch") return toggleMode;
-        if (action == "private") return togglePrivate;
-        if (!active && (action.rfind("hold.",0)==0 || action.rfind("press.",0)==0)) { route=action+"/"+app; return startTask; }
-        if (!active && action.rfind("toggle.",0)==0) { route=action+"/"+app; return toggleTask; }
-        if (chinese && action == "punct") return INK_PUNCT;
-        if (chinese) {
-            if (auto code = state.action(action, vk == VK_OEM_MINUS && !mods))
-                return code;
-        }
+        const auto op = resolveBinding(found->second, app, revision, route);
+        if (auto code = state.action(op, vk == VK_OEM_MINUS && !mods, chinese)) return code;
     }
     if (!chinese || (mods & 7))
         return 0;
@@ -207,10 +244,9 @@ unsigned Preferences::key(WPARAM vk, const ShortcutState &state, bool chinese, u
         return 0;
     if (vk >= 'A' && vk <= 'Z')
         return unsigned(vk - 'A' + 'a');
-    if (!active)
-        return 0;
     if (vk >= '0' && vk <= '9')
         return unsigned(vk);
+    if (!active) return 0;
     switch (vk) {
     case VK_SPACE: return ' ';
     case VK_BACK: return INK_BACK;

@@ -73,10 +73,12 @@ fn run() -> Result<Value> {
         } else {
             Box::new(File::open(path)?)
         };
-        let request: Value = serde_json::from_reader(read)?;
-        for (k, v) in request.as_object().context("expected request object")? {
-            ensure!(params.get(k).is_none(), "duplicate field {k}");
-            params[k] = v.clone();
+        let Value::Object(request) = serde_json::from_reader(read)? else {
+            anyhow::bail!("expected request object");
+        };
+        for (k, v) in request {
+            ensure!(params.get(&k).is_none(), "duplicate field {k}");
+            params[k] = v;
         }
     }
     let ops = Operations::open()?;

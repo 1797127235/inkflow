@@ -61,7 +61,7 @@ struct Active {
 }
 impl Active {
     fn run(&mut self, action: Action) -> Result<KeyResult> {
-        let mut frame = self.engine.run(action).map_err(|_| 2)?;
+        let mut frame = self.engine.run(action).map_err(|e| if e.kind() == std::io::ErrorKind::TimedOut { 11 } else { 2 })?;
         let commit = frame.commit.take();
         if frame.raw.is_empty() {
             self.pending = None;
@@ -131,6 +131,9 @@ impl Active {
     }
     fn pick(&mut self, slot: u32, key: u32) -> Result<KeyResult> {
         let index = self.frame.offset + slot;
+        if key == HIGHLIGHT {
+            return self.run(Action::Highlight(index));
+        }
         if key == REMOVE {
             return self.run(Action::Delete(index));
         }
@@ -164,6 +167,7 @@ pub struct Session {
     private: bool,
     pub(crate) page_limit: u32,
     application: String,
+    source: u64,
     pub page: Page,
 }
 fn press_event(key: u32, composing: bool) -> Option<crate::events::Event> {
@@ -185,18 +189,33 @@ impl Session {
             private: false,
             page_limit: MAX_CANDIDATES as u32,
             application: String::new(),
+            source: 0,
             page: Page::default(),
         }
     }
     /// A new field invalidates pending clicks even within the same application.
     pub fn focus(&mut self, application: &str) {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.bind_source(application, NEXT.fetch_add(1, Ordering::Relaxed));
+        self.rt.focus_events(self.source, &self.application);
+    }
+    pub fn blur(&mut self) {
+        if self.source == 0 { return; }
+        self.rt.blur_events(self.source);
+        self.source = 0;
+        self.active = None;
+        self.clear();
+    }
+    // On Windows, only the foreground notification can activate a source.
+    pub fn bind_source(&mut self, application: &str, source: u64) {
+        self.source = source;
         self.active = None;
         self.clear();
         self.application.clear();
         if crate::pack::valid_app(application) {
             self.application.push_str(application);
         }
-        self.rt.focus_events(&self.application);
     }
     pub fn set_private(&mut self, value: bool) {
         if value != self.private {
@@ -265,6 +284,15 @@ impl Session {
             let _ = a.run(Action::Key(key.into(), 0));
         }
     }
+    fn invalidate_failed_engine(&mut self) -> bool {
+        if self.active.as_ref().is_some_and(|a| !a.engine.is_open()) {
+            let composing = !self.page.raw.is_empty();
+            self.active = None;
+            self.clear();
+            return composing;
+        }
+        false
+    }
     pub fn clear(&mut self) {
         if let Some(a) = &mut self.active
             && a.run(Action::Clear).is_err()
@@ -278,6 +306,12 @@ impl Session {
     }
     // The current composition owns all actions emitted by its panel.
     pub fn ui_command(&mut self, token: u64, command: &str) -> Result<KeyResult> {
+        if self.invalidate_failed_engine() { return Err(2); }
+        let result = self.ui_command_inner(token, command);
+        if result.is_err() { self.invalidate_failed_engine(); }
+        result
+    }
+    fn ui_command_inner(&mut self, token: u64, command: &str) -> Result<KeyResult> {
         if token == 0
             || token != self.page.token
             || self.page.raw.is_empty()
@@ -345,45 +379,53 @@ impl Session {
         let token_before=self.page.token;
         let result=self.key(key,shift,token,row)?;
         if token_before!=self.page.token{
-            self.rt.publish(&self.application,Event::Composition(self.page.token));
-            self.rt.publish(&self.application,Event::Candidates(self.page.token,self.page.selected,self.page.words.len() as u32));
+            self.rt.publish(self.source, Event::Composition(self.page.token));
+            self.rt.publish(self.source, Event::Candidates(self.page.token,self.page.selected,self.page.words.len() as u32));
         }
         if let Some(event)=pressed{self.text_press(event);return Ok(result)}
         let r=&result;
         match key {
             _ if r.handled && r.commit.as_ref().is_some_and(|s| !s.is_empty()) => {
-                self.rt.publish(&self.application,if key == ENTER {
+                self.rt.publish(self.source, if key == ENTER {
                     Event::EnterCommit
                 } else {
                     Event::Commit
                 })
             }
-            UP | DOWN | PREV | NEXT
+            UP | DOWN | PREV | NEXT | HIGHLIGHT
                 if r.handled && (self.page.offset, self.page.selected) != before =>
             {
-                self.rt.publish(&self.application,Event::Select)
+                self.rt.publish(self.source, Event::Select)
             }
             // Numbers can select a candidate or extend a literal identifier.
-            ENTER => self.rt.publish(&self.application,Event::Enter),
-            32 | 49..=57 => self.rt.publish(&self.application,Event::Typing),
+            ENTER => self.rt.publish(self.source, Event::Enter),
+            32 | 49..=57 => self.rt.publish(self.source, Event::Typing),
             _ => {}
         }
         Ok(result)
     }
-    pub fn committed(&self,count:u32){
-        if count>0&&!self.private{self.rt.publish(&self.application,Event::Committed(count));}
+    pub fn committed(&self, count: u32) {
+        if count > 0 && !self.private {
+            self.rt.publish(self.source, Event::Committed(count));
+        }
     }
     pub fn text_press(&self, event: Event) {
         if !self.private {
-            self.rt.publish(&self.application,event);
+            self.rt.publish(self.source, event);
         }
     }
     pub fn language_changed(&self, chinese: bool) {
         if !self.private {
-            self.rt.publish(&self.application,if chinese{Event::Chinese}else{Event::English});
+            self.rt.publish(self.source, if chinese { Event::Chinese } else { Event::English });
         }
     }
     pub fn key(&mut self, key: u32, shift: bool, token: u64, row: u32) -> Result<KeyResult> {
+        if self.invalidate_failed_engine() { return Err(2); }
+        let result = self.key_inner(key, shift, token, row);
+        if result.is_err() { self.invalidate_failed_engine(); }
+        result
+    }
+    fn key_inner(&mut self, key: u32, shift: bool, token: u64, row: u32) -> Result<KeyResult> {
         if key == POLL && (token != self.page.token || !self.page.pending) {
             return Err(STALE);
         }
@@ -401,7 +443,7 @@ impl Session {
             };
             return self.ui_command(self.page.token, &format!("dispatch:{name}\n"));
         }
-        let pointed = matches!(key, PICK | REMOVE | FIRST | LAST | REPLACE);
+        let pointed = matches!(key, PICK | HIGHLIGHT | REMOVE | FIRST | LAST | REPLACE);
         if pointed && (token != self.page.token || row as usize >= self.page.words.len()) {
             return Err(STALE);
         }
@@ -494,7 +536,7 @@ impl Session {
                 a.expanded = !a.expanded;
                 done
             }
-            PICK | REPLACE | REMOVE | FIRST | LAST => a.pick(row, key)?,
+            PICK | HIGHLIGHT | REPLACE | REMOVE | FIRST | LAST => a.pick(row, key)?,
             FINISH if len > 0 => a.pick(p.selected, key)?,
             PUNCT => {
                 a.chinese = !a.chinese;

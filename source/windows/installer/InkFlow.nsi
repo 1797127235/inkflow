@@ -92,7 +92,7 @@ Function un.onInit
     IfErrors invalid
     FileRead $0 $1
     FileClose $0
-    StrCmp $1 "InkFlow-NSIS-x64-v4" verified
+    StrCmp $1 "InkFlow-NSIS-dual-v5" verified
 invalid:
     MessageBox MB_ICONSTOP "$(un.Invalid)" /SD IDOK
     SetErrorLevel 11
@@ -100,11 +100,15 @@ invalid:
 verified:
 FunctionEnd
 
-!macro register flags failure
+!macro register arch flags failure
     StrCpy $0 -1
     ClearErrors
     ${DisableX64FSRedirection}
+    !if "${arch}" == "x64"
     ExecWait '"$SYSDIR\regsvr32.exe" ${flags} /s "$INSTDIR\InkFlow-TIP.dll"' $0
+    !else
+    ExecWait '"$WINDIR\SysWOW64\regsvr32.exe" ${flags} /s "$INSTDIR\x86\InkFlow-TIP.dll"' $0
+    !endif
     ${EnableX64FSRedirection}
     IfErrors ${failure}
     StrCmp $0 0 +2
@@ -138,7 +142,7 @@ Section
     IfErrors failed
     FileOpen $0 "$INSTDIR\.inkflow-preview" w
     IfErrors failed
-    FileWrite $0 "InkFlow-NSIS-x64-v4"
+    FileWrite $0 "InkFlow-NSIS-dual-v5"
     FileClose $0
     WriteUninstaller "$INSTDIR\Uninstall.exe"
     CreateDirectory "$SMPROGRAMS\${APP}"
@@ -152,8 +156,16 @@ Section
     WriteRegDWORD HKLM "${KEY}" "NoModify" 1
     WriteRegDWORD HKLM "${KEY}" "NoRepair" 1
     IfErrors failed
-    !insertmacro register "" failed
+    !insertmacro register x64 "" failed
+    !insertmacro register x86 "" rollback
     Goto done
+rollback:
+    !insertmacro register x64 "/u" retained
+    Goto failed
+retained:
+    MessageBox MB_ICONSTOP "$(Failed)" /SD IDOK
+    SetErrorLevel 15
+    Abort
 conflict:
     MessageBox MB_ICONSTOP "$(Conflict)" /SD IDOK
     SetErrorLevel 12
@@ -175,7 +187,14 @@ Section "Uninstall"
     IfErrors busy
     StrCmp $0 0 +2
     Goto busy
-    !insertmacro register "/u" busy
+    !insertmacro register x86 "/u" busy
+    !insertmacro register x64 "/u" restore
+    Goto removed
+restore:
+    !insertmacro register x64 "" busy
+    !insertmacro register x86 "" busy
+    Goto busy
+removed:
     !insertmacro clean
     IfRebootFlag 0 done
     MessageBox MB_ICONINFORMATION "$(un.Reboot)" /SD IDOK

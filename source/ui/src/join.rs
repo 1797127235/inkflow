@@ -1,5 +1,5 @@
 // Candidate surface adapter. Rime owns the menu and selection.
-use rune::{Cx, Env, Runtime, TextStyle};
+use rune::{Cx, Env, Runtime};
 use rune_psychoscript::{Data, HostNode, Script, Sources};
 use rune_shape::{Area, FillRule, Shape};
 use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -98,16 +98,13 @@ impl Page {
 pub struct Config {
     pub width: usize,
     pub height: usize,
-    pub size: f32,
-    pub weight: f32,
+    pub fonts: crate::typography::Typography,
     pub limit: usize,
     pub row: bool,
     pub max_text_width: f32,
     pub long_lead: Option<bool>,
     pub center: bool,
     pub fps: u32,
-    pub font: rune::Family,
-    pub tracking: f32,
 }
 #[derive(Clone)]
 struct Label {
@@ -116,15 +113,28 @@ struct Label {
     h: f32,
     baseline: f32,
     num_w: f32,
+    num_h: f32,
     note: String,
     note_size: (f32, f32),
 }
-impl Config {
-    fn style(&self) -> TextStyle {
-        TextStyle::new(self.size, self.weight)
-            .family(self.font)
-            .tracking(self.tracking)
+impl Label {
+    fn width(&self, show_comment: bool) -> f32 {
+        self.w
+            + self.num_w
+            + 7.
+            + if show_comment && !self.note.is_empty() {
+                self.note_size.0 + 7.
+            } else {
+                0.
+            }
     }
+    fn height(&self, show_comment: bool) -> f32 {
+        self.h
+            .max(self.num_h)
+            .max(if show_comment { self.note_size.1 } else { 0. })
+    }
+}
+impl Config {
     fn label(&self, word: &str, i: usize) -> Label {
         // Only shorten the measured label. The engine's candidate and its revision
         // remain untouched, even if a wide font takes the row over its budget.
@@ -141,7 +151,7 @@ impl Config {
             } else {
                 word.to_owned()
             };
-            let (w, h) = rune_text::measure(&text, &[], self.style(), None);
+            let (w, h) = rune_text::measure(&text, &[], self.fonts.candidate, None);
             (text, w, h)
         };
         let cap = count.min(self.limit);
@@ -161,14 +171,14 @@ impl Config {
             }
         }
         let (text, w, h) = best;
-        let num_w =
-            rune_text::measure(&(i + 1).to_string(), &[], TextStyle::new(12., 600.), None).0;
-        let lines = rune_text::measure_line_metrics(&text, self.style(), None);
+        let (num_w, num_h) = rune_text::measure(&(i + 1).to_string(), &[], self.fonts.number, None);
+        let lines = rune_text::measure_line_metrics(&text, self.fonts.candidate, None);
         Label {
             text,
             w: w.ceil(),
             h: h.ceil(),
             num_w: num_w.ceil(),
+            num_h: num_h.ceil(),
             note: String::new(),
             note_size: (0., 0.),
             baseline: lines.first().map_or(0., |x| x.baseline),
@@ -182,6 +192,12 @@ fn num(v: f32) -> Data {
     Data::Number(v as f64)
 }
 fn payload(p: &Page, labels: &[Label], cfg: &Config, seconds: f64) -> Data {
+    let preedit = p.details["preedit"].as_str().unwrap_or(&p.raw);
+    let (pw, ph) = if cfg.fonts.show_preedit && !preedit.is_empty() {
+        rune_text::measure(preedit, &[], cfg.fonts.preedit, None)
+    } else {
+        (0., 0.)
+    };
     let items = labels
         .iter()
         .enumerate()
@@ -216,7 +232,9 @@ fn payload(p: &Page, labels: &[Label], cfg: &Config, seconds: f64) -> Data {
                     ),
                 ),
                 ("ordinal", Data::Integer((i + 1) as i64)),
-                ("width", num(m.w + m.num_w + 7.)),
+                ("width", num(m.width(cfg.fonts.show_comment))),
+                ("numberHeight", num(m.num_h)),
+                ("tileHeight", num(m.height(cfg.fonts.show_comment))),
                 ("textWidth", num(m.w)),
                 ("height", num(m.h)),
                 ("baseline", num(m.baseline)),
@@ -226,11 +244,16 @@ fn payload(p: &Page, labels: &[Label], cfg: &Config, seconds: f64) -> Data {
         .collect();
     obj([
         ("items", Data::List(items)),
+        ("showComment", Data::Bool(cfg.fonts.show_comment)),
         (
             "level",
             Data::Integer(p.details["level"].as_i64().unwrap_or(0)),
         ),
         ("task", Data::Bool(p.details["task"] == true)),
+        (
+            "overlay",
+            Data::String(p.details["overlay"].as_str().unwrap_or_default().into()),
+        ),
         (
             "actions",
             Data::List(
@@ -262,10 +285,9 @@ fn payload(p: &Page, labels: &[Label], cfg: &Config, seconds: f64) -> Data {
             ),
         ),
         ("raw", Data::String(p.raw.clone())),
-        (
-            "preedit",
-            Data::String(p.details["preedit"].as_str().unwrap_or(&p.raw).into()),
-        ),
+        ("preedit", Data::String(preedit.into())),
+        ("preeditWidth", num(pw.ceil())),
+        ("preeditHeight", num(ph.ceil())),
         (
             "caret",
             Data::Integer(p.details["caret"].as_i64().unwrap_or(p.raw.len() as i64)),
@@ -417,6 +439,7 @@ impl Panel {
         files: Sources,
         images: crate::shader::Images,
         shader: HostNode,
+        text: rune_text::TextSystem,
     ) -> Result<Self, String> {
         let shared = Rc::new(RefCell::new(Stage::default()));
         let region = HostNode::new("imeRegion", |a| {
@@ -465,7 +488,7 @@ impl Panel {
             Ok(rune::el().size(0., 0.))
         })
         .props(|k| matches!(k, "frameWidth" | "frameHeight"));
-        let style = cfg.style();
+        let fonts = cfg.fonts.clone();
         let geometry = RefCell::new(Vec::<(rune_shape::Path, Area)>::new());
         let candidate = HostNode::new("imeChip", move |a| {
             super::leaf(a)?;
@@ -477,8 +500,8 @@ impl Panel {
             let h = a.number("tileHeight").ok_or("E_HEIGHT")? as f32;
             let cx = a.number("labelX").map(|x| x as f32).unwrap_or(w / 2.);
             let cy = a.number("labelY").map(|x| x as f32).unwrap_or(h / 2.);
-            let tw = m.w + m.num_w + 7.;
-            let th = m.h.max(17.);
+            let tw = m.width(fonts.show_comment);
+            let th = m.height(fonts.show_comment);
             if !(tw..=W as f32).contains(&w)
                 || !(th..=H as f32).contains(&h)
                 || !(tw / 2. - 0.01..=w - tw / 2. + 0.01).contains(&cx)
@@ -521,13 +544,18 @@ impl Panel {
                     None,
                     None,
                 );
-                label
+                let label = label
                     .child(
                         rune::text((i + 1).to_string())
-                            .font(TextStyle::new(12., 600.))
+                            .font(fonts.number)
                             .color(number),
                     )
-                    .child(rune::text(m.text.clone()).font(style).color(ink))
+                    .child(rune::text(m.text.clone()).font(fonts.candidate).color(ink));
+                if fonts.show_comment && !m.note.is_empty() {
+                    label.child(rune::text(m.note.clone()).font(fonts.comment).color(number))
+                } else {
+                    label
+                }
             };
             let surface = Shape::new().fill_area(&area, fill);
             let native = rune::canvas(surface)
@@ -555,7 +583,7 @@ impl Panel {
         let script = Script::with_options(
             "inkflow",
             files,
-            super::options(port.clone())
+            super::options(port.clone(), cfg.fonts.clone())
                 .node(shader)
                 .node(region)
                 .node(frame)
@@ -566,7 +594,7 @@ impl Panel {
         if let Some(e) = script.error() {
             return Err(format!("E_COMPILE {e:?}"));
         }
-        let mut rt = Runtime::new(
+        let mut rt = Runtime::with_text(
             View {
                 script,
                 port: port.clone(),
@@ -574,6 +602,7 @@ impl Panel {
             |s: &View, cx: &mut Cx<View>| s.script.surface(cx, &s.port.surface()),
             (cfg.width as f32, cfg.height as f32),
             Env::new(true, 1.0),
+            text,
         );
         rt.poll = Some(|s, now, tx| s.script.poll(now, tx));
         Ok(Self {
@@ -599,9 +628,10 @@ impl Panel {
             return Err("E_PAGE".into());
         }
         self.rt.set_transparent(true);
-        let input = {
+        let labels_changed = p.words != self.cached || p.annotations != self.notes;
+        let input = rune_text::lend(&mut self.rt.text, || {
             let mut stage = self.stage.borrow_mut();
-            if p.words != self.cached || p.annotations != self.notes {
+            if labels_changed {
                 // Keep the longest available prefix for the lead. Shorten only
                 // rendered labels when several long phrases share a single row.
                 let mut lead = self.cfg.clone();
@@ -622,7 +652,9 @@ impl Panel {
                     })
                     .collect();
                 if self.cfg.row {
-                    let mut remaining = self.cfg.width as f32 - 100. - 52. * labels.len() as f32;
+                    let mut remaining = self.cfg.width as f32
+                        - 100.
+                        - labels.iter().map(|l| 44. + l.num_w).sum::<f32>();
                     let mut reserved = labels.iter().map(|l| l.w.min(58.)).sum::<f32>();
                     for (i, label) in labels.iter_mut().enumerate() {
                         reserved -= label.w.min(58.);
@@ -644,7 +676,7 @@ impl Panel {
                         continue;
                     }
                     label.note = note.clone();
-                    let (w, h) = rune_text::measure(note, &[], TextStyle::new(12., 400.), None);
+                    let (w, h) = rune_text::measure(note, &[], self.cfg.fonts.comment, None);
                     label.note_size = (w.ceil(), h.ceil());
                 }
                 self.notes = p.annotations.clone();
@@ -655,9 +687,13 @@ impl Panel {
             stage.built.clear();
             stage.crop = None;
             payload(p, &stage.labels, &self.cfg, seconds)
-        };
+        });
         let changed = self.port.settle(Some(p.seq), &p.details);
         self.rt.update(|script, tx| {
+            // A static menu must drop old labels and resize with its hit regions.
+            if self.cfg.fps == 0 && (changed || labels_changed) && p.details["task"] != true {
+                tx.instant();
+            }
             tx.request_poll();
             if changed && script.port.live() {
                 script.script.fire("input", [input.clone()]);
@@ -746,6 +782,9 @@ impl Panel {
         }
         self.port.end()
     }
+    pub(crate) fn bind_task(&self, id: &str, jobs: std::sync::Arc<serde_json::Value>) {
+        self.port.bind_task(id, jobs);
+    }
     pub fn connect(&self, work: &std::path::Path) {
         self.port.connect(work);
     }
@@ -777,7 +816,18 @@ impl Panel {
         }
         self.last = None;
         self.cached.clear();
+        self.notes.clear();
         self.stage.borrow_mut().labels.clear();
+    }
+    pub(crate) fn rest_script(
+        &mut self,
+    ) -> (&mut rune_host::runtime::RuntimeCore, serde_json::Value) {
+        let script = &mut self.rt.state.script;
+        let before = script.memory();
+        script.trim_idle();
+        let mut snapshot = crate::memory::script(script);
+        snapshot["scriptLiveBytesBeforeTrim"] = before.into();
+        (self.rt.core_mut(), snapshot)
     }
     pub fn static_mode(&mut self) {
         self.cfg.fps = 0;

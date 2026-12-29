@@ -1,0 +1,5 @@
+[
+  {"id":"dictation","enabled":true},
+  {"id":"sounds","enabled":false},
+  {"id":"pet","enabled":false}
+]

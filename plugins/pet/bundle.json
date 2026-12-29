@@ -1,0 +1,9 @@
+{
+  "files": ["main.ts"],
+  "views": {"window":["whale.tsx","whale.wgsl"]},
+  "json": {
+    "/views/window/assets": "frames.json",
+    "/views/window/manifest/assets": "themes/whale/manifest.json#/assets",
+    "/views/window/manifest/artwork": "themes/whale/manifest.json#/artwork"
+  }
+}

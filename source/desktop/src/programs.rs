@@ -812,7 +812,8 @@ impl Store {
                     "当前主题已变化"
                 );
                 if theme["previous"].is_object() {
-                    self.replace_theme(tx, &active, &old, &theme["previous"])?;
+                    let files = self.expand_ui(theme["previous"].clone())?;
+                    self.replace_theme(tx, &active, &old, &files)?;
                 }
                 let id = theme["before"]["id"].as_str().context("主题记录无效")?;
                 if id != active {
@@ -836,7 +837,7 @@ impl Store {
                         "主题版本已变化"
                     );
                     self.replace_theme(tx, &key, &previous, files)?;
-                    previous
+                    self.ui_snapshot(previous)?
                 } else {
                     ensure!(
                         !self.theme_dir(&key).try_exists()?

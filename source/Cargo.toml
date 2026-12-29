@@ -19,10 +19,24 @@ rune = { path = "rune/crates/rune", default-features = false, features = [
 debug = 0
 incremental = false
 
-[profile.prototype]
-inherits = "dev"
-opt-level = 1
-strip = "symbols"
-
 [profile.release]
 panic = "unwind"
+
+# Keep Rune's production GPU instance flags, including on its dependencies.
+# Use its compact release strategy without slowing per-frame geometry and layout.
+[profile.desktop]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+strip = "symbols"
+
+[profile.desktop.package.rune-motion]
+opt-level = 3
+[profile.desktop.package.rune-paint]
+opt-level = 3
+[profile.desktop.package.rune-layout]
+opt-level = 3
+[profile.desktop.package.rune-shape]
+opt-level = 3
+[profile.desktop.package.rune-svg]
+opt-level = 3

@@ -7,12 +7,16 @@ export default theme(s => {
     <imeRegion w={w} h={s.height}>
       <col key="results" w={w} h={s.height} pad={6} gap={3} radius={12}
            fill="#172432" scrollY clip>
+        <imeText part="preedit" value={s.preedit} color="#D1E6F5" truncate/>
         {s.items.map(c =>
           <col key={c.id} px={12} py={6} radius={8}
                fill={c.selected ? "#255E6A" : "#172432"} hover="#286971"
                pressScale={0.98} onPress={() => ime.select(c)}>
-            <text size={17} color="#FFFFFF" wrap>{c.text}</text>
-            {c.comment && <text size={13} color="#9DDFD6">{c.comment}</text>}
+            <row gap={8} align="center">
+              <imeText part="number" value={String(c.ordinal)} color="#9DDFD6"/>
+              <imeText part="candidate" value={c.label} color="#FFFFFF" truncate/>
+            </row>
+            {c.comment && <imeText part="comment" value={c.comment} color="#9DDFD6" truncate/>}
           </col>
         )}
         {s.actions.map(a =>

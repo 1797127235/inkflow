@@ -46,7 +46,7 @@ Choose **Input → Interface language** to change the UI. **Chinese output → T
 
 `ui_language`（`auto`、`zh-CN`、`zh-TW`、`en`）和 `output_script`（`simplified`、`traditional`）由共用 Store 校验。设置中心的 [文案表](desktop/src/locale.json) 以简体原文为键，值依次为繁体与英文。用户创建的词库和主题名称保持原样。
 
-[界面语言解析](desktop/src/locale.rs)在发布时将跟随系统解析为具体语言，写入 `applications.conf`。Fcitx5、IBus、GNOME 和 TSF 读取这一结果。系统语言改变后重新打开设置中心即可刷新。Linux 安装器通过随包的 `inkflow-config --language` 查询系统语言，无需打开个人配置。
+[界面语言解析](desktop/src/locale.rs)在发布时将跟随系统解析为具体语言，写入 `runtime.conf`。Fcitx5、IBus、GNOME 和 TSF 读取这一结果。系统语言改变后重新打开设置中心即可刷新。Linux 安装器通过随包的 `inkflow-config --language` 查询系统语言，无需打开个人配置。
 
 [Rime 方案生成器](rime/schema.rs)配置 OpenCC 的 simplifier 过滤器。个人方案可[自行控制过滤链](../docs/GUIDE.md#谁负责繁简转换)。[Lua 译码器](rime/inkflow_entries.lua)负责词库范围匹配及短语模板，通过共享的 [Rime 查询](rime/inkflow_decode.lua)取得双拼读音。
 
@@ -62,7 +62,7 @@ Choose **Input → Interface language** to change the UI. **Chinese output → T
 
 [实时协作](plugins/src/channels.rs)在现有订阅进程中分发 JSON 通知、维护最新状态并匹配动作请求。常驻脚本复用插件队列，独立快捷动作进程通过[本地套接字](plugins/src/local.rs)接入持有应用范围锁的订阅进程。Linux 使用标准库，Windows 使用锁文件中已有的 uds_windows（MIT）提供相同的本地套接字接口，无需附带额外服务。
 
-[目录](plugins/project.rs)由设置中心、CLI 和 MCP 经 Store 发布。工作进程按当前应用解析依赖及事件。插件更新按业务逻辑和视图区分版本，具名调用固定逻辑版本。[项目包](desktop/src/packages.rs)复用 PsychoScript 标准库 compression 功能中的 ZIP，按内容摘要保存对象。项目、订阅状态、状态诊断、资源和交换文件分别存放在设置目录的 extensions.json、state、status、objects 和 exchange 下。
+[目录](plugins/project.rs)由设置中心、CLI 和 MCP 经 Store 发布。工作进程按当前应用解析依赖及事件。插件更新按业务逻辑和视图区分版本，具名调用固定逻辑版本。[项目包](desktop/src/packages.rs)复用 PsychoScript 标准库 compression 功能中的 ZIP，按内容摘要保存对象。设置目录中的 `runtime.conf` 引用项目索引。`state` 保存私有状态，`status` 保存实例诊断，`objects` 保存内容对象，`exchange` 用于文件交换。
 
 [原生程序](services/src/native.rs)只按项目声明的当前平台入口启动。宿主在临时目录还原文件并校验内容，程序以当前用户身份执行。新安装、更新与重新编译都没有独立的批准流程。项目目录 `revision` 防止并发覆盖，`logicVersion` 用于依赖匹配，资源 SHA-256 用于文件完整性与去重。它们都不代表用户授权。
 
@@ -78,17 +78,17 @@ Rune 设置中心、CLI 和 MCP 共用 `Store`。Linux 默认配置在 `${XDG_DA
 
 | 数据 | 保存位置（相对于 `inkflow-studio/`） | 使用方式 |
 | --- | --- | --- |
-| 输入偏好、快捷键 | `preferences.json`、`bindings.json` | 发布到安装目录的 `input.conf`、`keymap.conf` |
-| 应用规则与语言记忆 | `applications.json`、`modes.conf` | 规则和部分输入偏好写入 `inkflow-studio/applications.conf`，三个输入前端通过 [LanguageMemory](core/actions.h) 独立刷新和保存语言记忆 |
+| 输入偏好、快捷键 | `preferences.json`、`bindings.json` | 分别写入工作目录的 `input.conf` 和设置目录的 `runtime.conf` |
+| 应用规则与语言记忆 | `applications.json`、`modes.conf` | 规则和部分输入偏好写入 `inkflow-studio/runtime.conf`，三个输入前端通过 [LanguageMemory](core/actions.h) 独立刷新和保存语言记忆 |
 | 独立词库 | `packs.json` | 由 [collections.rs](desktop/src/collections.rs) 校验，发布到 `input.conf` |
 | 快捷短语与模板 | `vocabulary.txt` | 只保存用户自定义的短语和写法，默认空表 |
-| AI 管理范围、撤销记录 | `ai.json`、`ai-history.json` | 每次调用检查权限，最多保留最近 20 次 AI 修改，合计上限 8 MB |
+| AI 管理范围、撤销记录 | `ai.json`、`history.json` | 每次调用检查权限，最多保留最近 20 次 AI 修改，合计上限 8 MB |
 
-配置读取区分缺失和损坏。设置、快捷键、短语、词库、范围、权限和撤销记录通过 Store 读取，读取失败会中止相关操作。功能项目、开关、用户选项、动作和作用域存放在设置目录的 `extensions.json`，设置中心、CLI 和 MCP 共用[插件发布流程](desktop/src/plugins.rs)。
+配置读取区分缺失和损坏。设置、快捷键、短语、词库、范围、权限和撤销记录通过 Store 读取，读取失败会中止相关操作。功能项目的源码、视图素材和目录索引按内容摘要写入 `objects`。索引保存项目引用、开关、选项、动作键位和应用绑定。`runtime.conf` 同时发布索引引用、平台快捷键和应用规则，设置中心、CLI 和 MCP 共用[插件发布流程](desktop/src/plugins.rs)。
 
 设置中心只接受符合当前平台字段的完整 `inkflow-settings-9` 文件，导入时整组替换设置、快捷键、应用规则、独立词库、词库范围和短语。MCP 的 `config_apply` 和 CLI 的 `config apply` 按提供的字段合并，省略的规则保留。两条路径的差异见[备份与迁移](../docs/GUIDE.md#备份与迁移)。
 
-- [registry.json](desktop/src/registry.json) 记录字段名、类型、默认值、取值范围及权限。设置 `application: true` 可向 applications.conf 发布。新字段编译后自动参与发现、校验、导出、修改和撤销。学习和隐私选项使用 `privacy` 权限，仅限本地的选项使用 `local`。输入引擎负责实现行为，界面按需增加控件。
+- [registry.json](desktop/src/registry.json) 记录字段名、类型、默认值、取值范围及权限。设置 `application: true` 可向 runtime.conf 发布。新字段编译后自动参与发现、校验、导出、修改和撤销。学习和隐私选项使用 `privacy` 权限，仅限本地的选项使用 `local`。输入引擎负责实现行为，界面按需增加控件。
 - [Store](desktop/src/lib.rs) 为设置中心、CLI 和 MCP 提供稀疏修改、冲突检查、权限校验、变更记录与重新加载。通过 `config_describe` 获取可用字段，`config_apply` 的 `preview=true` 不写入偏好。修改词库范围时需携带预览返回的版本标识。`config_export` 结果可传回 `config_apply` 合并，应用规则值为 null 时移除。仅同步授权字段，不复制用户词典。使用 `undo_last` 回退上次 AI 修改。
 
 ### 发布与恢复
@@ -133,7 +133,7 @@ Fcitx5、IBus 和 Windows TSF 各自读取系统按键，再由[共享快捷键�
 
 ### 应用规则和全局配置
 
-[设置中心](desktop/src/lib.rs)将应用语言和系统候选偏好写入 `applications.conf`。[Linux 插件](linux/plugin/applications.h)和 [Windows 文本服务](windows/tsf/preferences.cpp)根据应用标识读取规则。打开「智能识别输入框」后，数值、网址等专用输入框优先使用英文。
+[设置中心](desktop/src/lib.rs)将应用语言和系统候选偏好写入 `runtime.conf`。[Linux 插件](linux/plugin/applications.h)和 [Windows 文本服务](windows/tsf/preferences.cpp)根据应用标识读取规则。打开「智能识别输入框」后，数值、网址等专用输入框优先使用英文。
 
 [输入核心](core/src/config.rs)在 `input.conf` 更新后重新读取设置。核心保留来源编号，按应用标识与总开关筛选独立词库，在选择首个匹配词和去重前排除不可用来源。Linux 的 `ink_focus` 和 Windows 的连接前导消息在会话上绑定应用，不改写全局偏好。`inline` 控制快捷短语混排。[Rune 候选窗](ui/src/main.rs)使用全局主题，IBus 使用系统候选窗。[主题排查说明](../sdk/README.md#故障处理和边界)
 
@@ -165,7 +165,7 @@ Fcitx5、IBus 和 Windows TSF 各自读取系统按键，再由[共享快捷键�
 
 确认后将同一 `config_apply` 补丁的 `preview` 设为 `false` 并传入上次预览返回的 `revision`。标识绑定补丁和涉及的词库、范围快照，其他设置独立变动不阻塞。发生冲突后重新预览。删除有限定范围的词库也要执行此流程。提交 `{"pack_scopes":{"项目":null},"preview":true}` 预览解除限制，试打恢复全局用 `"proposed":null`。未提及的范围维持原样。
 
-Store 在 `pack-scopes.json` 中按词库名保存范围，运行时和词条一起发布到 `input.conf`。多文件变更共用设置目录里的 `publication.json` 恢复记录，提交成功移除。中断后下次打开 Store 或持锁操作先恢复。解析异常时拒绝发布，保留原文件。范围与已安装词库由同一套规则检查。
+Store 在 `pack-scopes.json` 中按词库名保存范围，运行时和词条一起发布到 `input.conf`。多文件变更共用设置目录里的 `store-publication.json` 恢复记录，提交成功移除。中断后下次打开 Store 或持锁操作先恢复。若本次切换了 runtime.conf，最后写入该文件，恢复时按其摘要区分已生效与未生效。解析异常时拒绝发布，保留原文件。范围与已安装词库由同一套规则检查。
 
 ### 修改单项设置
 

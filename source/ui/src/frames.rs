@@ -52,7 +52,12 @@ impl Frames {
     pub fn refresh(&self) -> Option<bool> {
         (!self.items.is_empty()).then(|| self.dirty.swap(false, Ordering::AcqRel))
     }
-    pub fn source(&mut self, root: PathBuf, name: &str) -> Option<NativeSurface> {
+    pub fn source(
+        &mut self,
+        root: PathBuf,
+        name: &str,
+        wake: Option<rune::Waker>,
+    ) -> Option<NativeSurface> {
         let key = (root.clone(), name.to_owned());
         if let Some(s) = self.items.get(&key) {
             return Some(s.clone());
@@ -94,8 +99,12 @@ impl Frames {
                             src.report("drawn")
                         }
                     }
-                    if redraw && let Some(mark) = dirty.upgrade() {
-                        mark.store(true, Ordering::Release)
+                    if redraw
+                        && let Some(mark) = dirty.upgrade()
+                        && !mark.swap(true, Ordering::AcqRel)
+                        && let Some(wake) = &wake
+                    {
+                        wake();
                     }
                     std::thread::sleep(Duration::from_millis(if source.is_some() {
                         8

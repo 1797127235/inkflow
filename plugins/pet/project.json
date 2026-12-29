@@ -1,5 +1,47 @@
 {
-  "id":"pet","name":"打字猫","entry":"main.ts","events":["input.committed"],
-  "views":{"window":{"manifest":{"api":4,"name":"打字猫","entry":"cat.tsx","width":240,"height":144,"fontSize":16,
-    "windows":[{"surface":"cat","title":"打字猫","width":240,"height":144}]}}}
+  "id": "pet",
+  "name": "打字鲸鱼",
+  "entry": "main.ts",
+  "events": ["key.handled", "input.committed", "mode.changed"],
+  "channels": {
+    "listen": [
+      {"plugin":"dictation", "state":"listening"},
+      {"plugin":"dictation", "event":"level"}
+    ],
+    "commands": ["celebrate"]
+  },
+  "options": {
+    "accent": {
+      "title":"键光与耳机","type":"string","default":"blue",
+      "enum":["blue","pink","mint"],
+      "labels":{"blue":"晴海蓝","pink":"樱花粉","mint":"薄荷绿"}
+    },
+    "size": {
+      "title":"桌宠大小", "type":"string", "default":"regular",
+      "enum":["mini","regular","large"],
+      "labels":{"mini":"小巧 · 128 px","regular":"标准 · 192 px","large":"大号 · 256 px"}
+    },
+    "corner": {
+      "title":"初始位置", "type":"string", "default":"right",
+      "enum":["right","left","system"],
+      "labels":{"right":"右下角","left":"左下角","system":"跟随系统"}
+    },
+    "sleep": {"title":"空闲入睡（秒）","type":"integer","default":60,"minimum":10,"maximum":600},
+    "sparkles": {"title":"连打气泡与星光","type":"boolean","default":true},
+    "counter": {"title":"常显累计字数","type":"boolean","default":false},
+    "links": {"title":"听写声波与音效试听","type":"boolean","default":true}
+  },
+  "views": {
+    "window": {
+      "manifest": {
+        "api":4, "name":"打字鲸鱼", "entry":"whale.tsx", "width":240, "height":243, "fontSize":16,
+        "windows":[{
+          "surface":"whale", "title":"打字鲸鱼", "width":240, "height":243,
+          "transparent":true, "borderless":true, "undecoratedShadow":false,
+          "openInactive":true, "noActivate":true, "toolWindow":true,
+          "alwaysOnTop":true, "skipTaskbar":true, "minSize":[0,0], "resizable":false
+        }]
+      }
+    }
+  }
 }

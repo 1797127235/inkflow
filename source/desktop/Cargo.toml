@@ -7,6 +7,7 @@ publish.workspace = true
 [dependencies]
 psychoscript = {path="../psychoscript/rust/crates/psychoscript",default-features=false,features=["compiler"]}
 inkflow-plugins = {path="../plugins"}
+inkflow-services = {path="../services"}
 rune-codecs = {path="../rune/crates/rune-codecs"}
 base64 = "=0.22.1"
 anyhow = "1"

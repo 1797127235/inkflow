@@ -2,6 +2,12 @@
 
 > 本文记录当时的仓库状态。早期双拼专用编辑器、个人方案预览和旧管道协议的记录仅对应当时版本。当前使用方式见[使用指南](GUIDE.md#rime-个人方案)。根目录 `tests/`、`source/windows/tests/` 和源码单元测试已移除，文中相关路径和命令仅作历史记录。
 
+## Windows 管道 v11 局部检查
+
+2026-12-30，Linux x86_64 上的工作区源码。使用本地 MinGW 交叉链接 x64 TIP 与托盘程序，未包含安装资源。相同工具链以 `-m32 -fsyntax-only` 检查 TIP、IPC 与窗口代码，只检查了 32 位语法。Rust 1.99.1 的 `x86_64-pc-windows-gnu` 目标通过 Host、Panel、设置中心、CLI 与 MCP 的 `cargo check`。PowerShell 脚本通过语法解析，Python 打包、核验和协议生成脚本通过语法检查。清风两个头文件和许可证的 Git blob 与固定来源一致。
+
+MSVC 目标检查因缺少 `lib.exe` 未完成。未链接 x86 DLL，未运行 Windows CI、打包、签名、安装、实机应用或性能验收。以上产物不替换桌面版本。详见 [Windows 重构记录](../tasks/WINDOWS_REFACTOR.md#本轮实施记录)。
+
 ## Linux 0.18.0 桌面更新
 
 2026-12-29，Linux x86_64、Wayland、Fcitx5。本次在现有桌面替换局部编译产物，记录的是部署和连接状态。

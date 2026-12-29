@@ -60,18 +60,40 @@ struct Instance {
 impl Instance {
     fn new(paths: &Paths, b: &V, id: &str, scope: &str, app: &str) -> Option<Self> {
         let source = &b["items"][id];
-        let mut report = Report::begin(&paths.home, source, scope)?;
-        let (vm, root) = inkflow_plugins::prepare(source).ok()?;
+        let report = Report::begin(&paths.home, source, scope)?;
+        Self::load(paths, b, id, scope, app, report)
+    }
+    fn load(
+        paths: &Paths,
+        b: &V,
+        id: &str,
+        scope: &str,
+        app: &str,
+        mut report: Report,
+    ) -> Option<Self> {
+        let source = &b["items"][id];
+        let program = project::source(&paths.home, source).ok()?;
+        let (vm, root) = inkflow_plugins::prepare(&program).ok()?;
         let path = paths
             .home
             .join("state")
             .join(id)
             .join(format!("{scope}.json"));
-        let state = std::fs::read(&path)
-            .ok()
-            .and_then(|v| serde_json::from_slice::<V>(&v).ok())
-            .filter(V::is_object)
-            .unwrap_or(json!({}));
+        let state = match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<V>(&bytes) {
+                Ok(v) if v.is_object() => v,
+                _ => {
+                    report.fail("state_invalid", "state");
+                    return None;
+                }
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => json!({}),
+            Err(_) => {
+                report.fail("state_read", "state");
+                return None;
+            }
+        };
+        let jobs = Arc::new(project::jobs(&program)?);
         report.phase("running");
         let (native, notices) = inkflow_services::native::Workers::new(
             id,
@@ -89,16 +111,13 @@ impl Instance {
             root,
             source: source.clone(),
             settings: project::settings(b, id),
-            jobs: Arc::new(project::jobs(source)?),
+            jobs,
             state,
             path,
             dirty: false,
         })
     }
     fn event(&mut self, mut e: V) -> Option<V> {
-        if let Some(app) = e["application"].as_str() {
-            self.app = app.to_owned();
-        }
         self.report.event(&e);
         if let Some(id) = e["name"].as_str()
             && e["type"] == "job.failed"
@@ -125,12 +144,12 @@ impl Instance {
             .ok()
             .flatten()
             .or_else(|| {
-                self.report.error("script_failed", "entry");
-                self.report.phase("failed");
+                self.report.fail("script_failed", "entry");
                 None
             })?;
         if let Some(v) = r.get("state") {
             if !v.is_object() {
+                self.report.fail("script_failed", "state");
                 return None;
             }
             self.state = v.clone();
@@ -139,15 +158,21 @@ impl Instance {
         Some(r)
     }
     fn save(&mut self) -> Option<()> {
-        if self.dirty {
+        if !std::mem::take(&mut self.dirty) {
+            return Some(());
+        }
+        let result = (|| {
             let parent = self.path.parent()?;
             std::fs::create_dir_all(parent).ok()?;
             let mut file = tempfile::NamedTempFile::new_in(parent).ok()?;
             serde_json::to_writer(&mut file, &self.state).ok()?;
             file.persist(&self.path).ok()?;
-            self.dirty = false;
+            Some(())
+        })();
+        if result.is_none() {
+            self.report.fail("state_write", "state");
         }
-        Some(())
+        result
     }
     fn socket_command(
         &mut self,
@@ -204,7 +229,7 @@ impl Instance {
             };
             // Only the declared text argument crosses the boundary. The provider
             // owns the script, its resources and its connection namespace.
-            let jobs = Arc::new(project::jobs(source)?);
+            let jobs = Arc::new(project::jobs(&project::source(&self.home, source).ok()?)?);
             return Some(Pending::plugin(
                 jobs,
                 work.to_owned(),
@@ -227,8 +252,8 @@ impl Instance {
 }
 impl Drop for Instance {
     fn drop(&mut self) {
-        self.native.clear();
         let _ = self.save();
+        self.native.clear();
     }
 }
 fn run() -> Option<()> {

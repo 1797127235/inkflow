@@ -1,6 +1,9 @@
 use inkflow_core::session::{self, KeyResult, Page};
 
-include!("../../bindings/generated/pipe.rs");
+#[allow(dead_code)]
+#[path = "../../bindings/generated/pipe.rs"]
+mod protocol;
+pub use protocol::*;
 
 #[derive(Debug, PartialEq)]
 pub struct Key {
@@ -13,16 +16,18 @@ pub struct Key {
     pub paired: bool,
 }
 
-pub fn context(mut reader: impl std::io::Read) -> Option<String> {
-    let mut header = [0; 5];
+pub fn context(mut reader: impl std::io::Read) -> Option<(String, u64, bool)> {
+    let mut header = [0; 14];
     reader.read_exact(&mut header).ok()?;
     if &header[..4] != CONTEXT || header[4] > 128 {
         return None;
     }
+    let source = u64::from_le_bytes(header[6..].try_into().ok()?);
+    if source == 0 || header[5] > 1 { return None; }
     let mut app = vec![0; header[4] as usize];
     reader.read_exact(&mut app).ok()?;
     let app = String::from_utf8(app).ok()?;
-    (app.is_empty() || inkflow_core::valid_app(&app)).then_some(app)
+    (app.is_empty() || inkflow_core::valid_app(&app)).then_some((app, source, header[5] != 0))
 }
 
 pub fn request(bytes: &[u8; REQUEST]) -> Option<Key> {
@@ -41,12 +46,12 @@ pub fn request(bytes: &[u8; REQUEST]) -> Option<Key> {
     let valid = match key.code {
         session::PREV | session::NEXT => key.row == 0,
         COMMITTED => (1..=65536).contains(&key.row) && key.token==0 && bytes[20]==0,
-        MODE_ZH | MODE_EN | TEXT_PRESS | DELETE_PRESS | ENTER_PRESS => {
+        FOCUS | BLUR | MODE_ZH | MODE_EN | TEXT_PRESS | DELETE_PRESS | ENTER_PRESS => {
             key.row == 0 && key.token == 0 && bytes[20] == 0
         }
         session::UI => key.token != 0 && (1..=session::COMMAND_BYTES).contains(&(key.row as usize)),
         session::POLL => key.row == 0 && key.token != 0,
-        session::PICK => key.row < session::MAX_CANDIDATES as u32 && key.token != 0,
+        session::PICK | session::HIGHLIGHT => key.row < session::MAX_CANDIDATES as u32 && key.token != 0,
         session::REMOVE | session::FIRST | session::LAST => {
             key.row < session::MAX_CANDIDATES as u32 && key.token != 0
         }

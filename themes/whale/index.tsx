@@ -96,4 +96,4 @@ export default collection(s=>{
     {sticker(pose(s)+".png",width-74,0,64,64)}
     {tiles}
   </box>
-})
+},106)

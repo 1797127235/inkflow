@@ -28,6 +28,7 @@
 
 `imeCanvas: BoxBase & { ops: readonly import("./graphics").DrawOp[] }`
 `imePathText: BoxBase & { value: string, size: number, ink: import("./graphics").Ink, curve: readonly import("./graphics").PathOp[] }`
+`imeText:BoxBase & {part:"candidate"|"number"|"preedit"|"comment",value:string,color:string,fontFamily?:string,fontSize?:number,weight?:number,tracking?:number,truncate?:boolean}`
 
 ## 扫描到且未导出的公开方法
 

@@ -1,6 +1,6 @@
 # 个人 Rime 方案
 
-通过 `project_sdk({"kind":"rime"})` 读取安装清单。用 `project_list` 取得 revision。`project_read` 传入 kind 为 rime 及 id，个人方案返回可编辑的 source 和合并后的 effective_yaml。发布时将完整 source 放到 `project_apply` 的 rime 字段，并在顶层传 revision。省略的模块、服务和数据会被移除。activate 为 true 时选择该方案。部署不要求预览或试打。
+通过 `project_sdk({"kind":"rime"})` 读取安装清单，传入 `part:"guide"` 获取本文。用 `project_list` 取得 revision。`project_read` 传入 kind 为 rime 及 id，个人方案返回可编辑的 source 和合并后的 effective_yaml。发布时将完整 source 放到 `project_apply` 的 rime 字段，并在顶层传 revision。省略的模块、服务和数据会被移除。activate 为 true 时选择该方案。部署不要求预览或试打。
 
 ## 文件和版本
 

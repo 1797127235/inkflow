@@ -11,13 +11,14 @@
 ~~~sh
 inkflow project list
 inkflow project sdk --kind plugin
+inkflow project sdk --kind plugin --part example/dictation
 inkflow project read --kind plugin --id dictation
 inkflow project package stage --file ./dist/processor
 inkflow project apply --input ./apply.json
 inkflow diagnostics read
 ~~~
 
-apply.json 与 project_apply 参数相同，包含完整 plugin、最新 plugins.revision 对应的 revision 和可选 activate。CLI 的 --file 打开本地文件，stage 可传 - 读标准输入。无需复制到交换目录。构建仍交给 SDK 自带的工具链。没有可执行产物时，上传库文件本身不会让脚本直接获得库函数。
+apply.json 与 project_apply 参数相同，包含非空 `plugins` 数组、最新 `plugins.revision` 对应的 `revision` 和可选 `activate`。每项都是完整源码，单个项目也放在数组里。CLI 的 --file 打开本地文件，stage 可传 - 读标准输入。无需复制到交换目录。构建仍交给 SDK 自带的工具链。没有可执行产物时，上传库文件本身不会让脚本直接获得库函数。
 
 ## 原生程序
 
@@ -84,13 +85,17 @@ return result
 | `config_apply` 覆盖插件动作键位 | 输入设置、快捷键 |
 | `diagnostics_read` 读取完整诊断 | 运行诊断 |
 
-1. 从 `project_list` 读取 `plugins.items`、`plugins.bindings`、`plugins.revision`。用 `project_sdk({kind:"plugin"})` 取得 capabilities、examples 和 connection_file。示例按 dictation、sounds、pet 分组。修改已安装作品先调用 `project_read({kind:"plugin",id:"dictation"})`，保留其余文件。
-2. `project_apply({plugin,revision,activate:true})` 按 ID 发布一个完整项目。省略 activate 时新项目不启用，已有项目保持开关。复制项目要修改 ID，并避免与已启用动作抢占相同快捷键。无需先预览。插件与 Rime、UI 分开发布。
+1. 从 `project_list` 读取 `plugins.items`、`plugins.bindings`、`plugins.revision`。用 `project_sdk({kind:"plugin"})` 取得 capabilities、examples 和 connection_file。examples 列出可选的 part。用 `project_sdk({kind:"plugin",part:"example/dictation"})` 单独取回听写示例。修改已安装作品先调用 `project_read({kind:"plugin",id:"dictation"})`，保留其余文件。
+2. `project_apply({plugins:[plugin],revision,activate:true})` 发布并启用数组内所有项目。省略 activate 时新项目不启用，已有项目保持开关。复制项目要修改 ID，并避免与已启用动作抢占相同快捷键。无需先预览。插件与 Rime、UI 分开发布。
 3. `project_select({kind:"plugin",id:"sounds",enabled:true,revision})` 单独启停。用 `project_bind({plugin_id:"sounds",application:"code",enabled:false,revision})` 覆盖指定应用，省略 enabled 恢复继承。应用覆盖优先于全局开关。
 4. 修改选项和键位前先读 config_describe。用 `config_apply({plugin:{id:"dictation",options:{review:true},keys:{speak:"F8"}},revision,preview:true})` 预览，确认后改为 false。不要混入其他配置。按字段合并，单项 null 清除覆盖。更新源码时保留用户已配置的值，删除或改型前先重置相应覆盖。
 5. `project_remove({kind:"plugin",id,revision})` 移除项目及其绑定，私有状态文件保留。undo_last 可撤销最近一次符合条件的发布。所有插件写操作使用最新的插件目录 revision，冲突时重读再修改。关闭 AI 管理不会停用已发布的项目。
 
 ## 项目源码
+
+`project_read` 默认把每个插件视图的素材表表示为 `"assets":{"reuse":"摘要"}`。仅改代码时，保留这个对象，连同项目其他字段一起交给 `project_apply`。发布时会核对目录版本、插件 ID、视图名称和素材摘要。删除该字段代表该视图不再声明素材，不能用来表示沿用。
+
+复制到新 ID、修改图片或保存独立源码时，用 `project_read({kind:"plugin",id:"pet",include_assets:true})` 或 `inkflow project read --kind plugin --id pet --include-assets true` 取完整素材表。表中 `resource:` 项仍引用项目资源。跨设备分享用 `project_package` 导出，资源能否随包取决于各自的分发声明。
 
 下面的完整项目按 F8 生成一份可编辑草稿，无需录音、模型、服务或视图。
 
@@ -111,7 +116,7 @@ return result
 
 ## 事件订阅与独立窗口
 
-`project_sdk({kind:"plugin"})` 返回 `windowTypes`、`native_example` 和 `capabilities.nativeWindows`。把 Rune 项目放在 `views.window`，在其 manifest.windows 中声明主窗和附窗。插件的业务脚本通过快照驱动视图，视图用 `@inkflow` 的 `window` 和 `windowEvent` 操作本项目的原生窗口。无需为每种窗口单独安装插件。发布继续用 `project_apply`，只更新窗口时保留其余插件源码。
+`project_sdk({kind:"plugin"})` 返回 `capabilities.nativeWindows`。传 `part:"types"` 取 `windowTypes`，传 `part:"native"` 取完整原生窗口示例。把 Rune 项目放在 `views.window`，在其 manifest.windows 中声明主窗和附窗。插件的业务脚本通过快照驱动视图，视图用 `@inkflow` 的 `window` 和 `windowEvent` 操作本项目的原生窗口。无需为每种窗口单独安装插件。发布继续用 `project_apply`，只更新窗口时保留其余插件源码。
 
 例如 `{"surface":"tools","width":300,"height":160,"transparent":true,"borderless":true,"openInactive":true,"alwaysOnTop":true}`。根节点不要填满不透明背景。用 `<imeWindowRegion mode="drag">` 提供原生拖动区。Wayland 的 `inputRegions` 可指定接收指针的局部矩形。GNOME 扩展代办的操作通过 `window("tools","state").desktop` 返回结果，禁止激活仅在 Windows 上有硬保证。见 [原生窗口配置与操作](../sdk/README.md#原生窗口配置)。
 
@@ -128,13 +133,54 @@ events 填写事件名数组。启用时收到 activate，正常停止时收到 
 
 [音效](sounds/main.ts)返回 `{play:{pack:"paw",sample:"typing",volume:50}}` 请求播放随包样本。可用音色及各类开关见 sounds 项目。事件不携带按键原值或提交正文。
 
-[打字猫](pet/main.ts)用 views.window 携带普通 Rune 项目，manifest.windows 定义窗口。返回 `{window:{total:5}}` 打开窗口并发送快照，后续返回相同字段更新，null 关闭。视图从 @inkflow 导入 message 和 post，`message.Connect(body => JSON.parse(body))` 接收序列化数据，`post("pet")` 发回 window.message 事件，入口从 body 读取字符串。窗口不能直接向编辑器写字。
+[打字鲸鱼](pet/main.ts)用 views.window 携带普通 Rune 项目，manifest.windows 定义窗口。返回 `{window:{total:5}}` 打开窗口并发送快照，后续返回相同字段更新，null 关闭。视图从 @inkflow 导入 message 和 post，`message.Connect(body => JSON.parse(body))` 接收序列化数据，`post("audition")` 发回 window.message 事件，入口从 body 读取字符串。窗口不能直接向编辑器写字。
 
 ## 快捷动作与草稿
 
-actions 中的 trigger 支持 press（按一次）、hold（按住到松开）、toggle（再次触发结束）。单独修饰键只用于 hold 和 toggle。动作收到 `{type:"action",edge:"press",name,trigger,application}`。结束时若尚未决定结果会收到 edge 为 release 的事件。press 立即结束按键阶段，异步工作可以继续。
+actions 中的 trigger 支持 press（按一次）、hold（按住到松开）、toggle（再次触发结束）。单独修饰键只用于 hold 和 toggle。动作收到 `{type:"action",edge:"press",name,trigger,application,target}`。结束时若尚未决定结果会收到 edge 为 release 的事件。press 立即结束按键阶段，异步工作可以继续。
 
-- 返回 text、level 更新预编辑和电平。可返回 `view:"task"` 使用 views.task 的 Rune 项目。task 为 true、items 为空，preedit 显示文字，status 显示确认提示。Fcitx5 自绘面板和 Windows Panel 使用 Rune，IBus 使用系统预编辑。
+### 判断当前输入框的能力
+
+设置中心、MCP 和 CLI 使用同一份安装能力描述。通过 `project_sdk({kind:"plugin"})` 查看 `capabilities.frontend`、`features`、`views.task` 和 `target`。管理端的 `target.current` 是 `unknown`。只有动作真正触发时，原生入口才知道当前输入框提供的条件。
+
+| 动作事件字段 | 取值和用法 |
+| --- | --- |
+| `e.target` | 键盘触发的动作在按下和松开时收到启动快照。其他插件发起的具名调用收到 `null`，结果返回调用方 |
+| `e.target.view` | `rune` 表示启动时允许请求自定义任务视图，`auxiliary` 表示使用系统辅助文字。两者都能接收 `overlay` |
+| `e.target.preedit` | 布尔值，表示能否请求编辑器行内预编辑。未提供该能力时请选用浮层 |
+| `e.target.position` | `verified` 表示启动时取得并核对了位置，`unknown` 表示客户端没有给出可核对的位置。两者都不会把选区、坐标或编辑权限交给脚本 |
+
+快照不保证稍后能写入。焦点、编辑权限和已知位置由平台在交付前再次核对。未提供位置的客户端仍可在连续焦点下插入，无法检测同一输入框内所有光标变化。
+
+```ts
+export default e => {
+  if (e.type !== "action") return
+  if (e.edge === "release") return {edit:"commit", text:"完成"}
+  if (!e.target) return {edit:"commit", text:"调用结果"}
+  if (e.target.view === "rune") return {view:"task", overlay:"准备中"}
+  return {overlay:"准备中"}
+}
+```
+
+上例需要提供 `views.task`。仅能使用自定义视图的项目可声明 `requires:["task_view"]`，支持系统文字的项目可声明 `optional:["task_view"]`。启动时缺少必需的任务视图、预编辑能力，或脚本请求不可用的非空行内预编辑时，工作进程在项目诊断中记录 `target_unavailable` 并结束任务。独立窗口的能力单独查询 `nativeWindows`。
+
+### 选择文字显示位置
+
+编辑任务可以分别更新浮层和输入框。省略字段会保留该处上一条内容，传空字符串只清空该处。任务结束或取消后两处一起清除。
+
+| 入口返回值 | 显示效果 |
+| --- | --- |
+| `{overlay:"正在处理"}` | 只更新浮层，不创建编辑器预编辑 |
+| `{preedit:"临时文字"}` | 只更新输入框的预编辑，不提交 |
+| `{overlay:"译文",preedit:"原文"}` | 在两处显示不同内容。传入相同字符串即可同时显示同一份文字 |
+| `{preedit:"",overlay:"已就绪"}` | 清除预编辑，保留浮层提示 |
+| `{edit:"commit",text:result}` | 动作结束且焦点有效时提交一次最终结果 |
+
+返回 `view:"task"` 可选用 `views.task` 的 Rune 界面。此时 `s.task` 为真，`s.items` 为空，`s.overlay` 提供浮层文字，`s.level` 提供电平，`s.status` 提供确认提示。只更新 `level` 不会改动文字。自定义界面需要自己绘制 `s.overlay`。Fcitx5 和 Windows 支持 Rune 视图。未选用自绘视图时使用平台浮层，IBus 使用辅助文本。浮层内容不会自动写进输入框。
+
+例如[听写入口](dictation/main.ts)把中间结果放进 `overlay`，松开后用 `edit:"commit"` 提交最终结果。`text` 只用于终态提交和确认草稿。通过 MCP 或 CLI 查看 `capabilities.features` 中的 `overlay`、`preedit` 和 `task_view`。每个文本字段最多 8192 个 UTF-8 字节，不允许控制字符。
+
+### 草稿和录音
 - 返回 `{edit:"review",text,hint}` 打开草稿，或用 commit 直接上屏、cancel 放弃。上屏和确认等到动作结束才执行。左右键移动、退格或 Delete 删除。中文模式使用当前 Rime 方案补字，完成组词后按回车确认，Esc 放弃。失焦、取消、停用或替换项目时丢弃未提交结果。
 - 仅在需要设备时返回 `{capture:{device:"auto",cue:true,mute:false,audio:{format:"wav",sampleRate:16000}}}`。仅需电平时省略 audio。收到 audio.level（level）、audio.block（index、format、samples、sampleRate）、audio.end。以 [默认听写](dictation/main.ts) 为例，识别结果由任务返回。设备独占。
 
@@ -158,7 +204,7 @@ actions 中的 trigger 支持 press（按一次）、hold（按住到松开）�
 
 ## 接入本地或云端 HTTP 服务
 
-以 SDK 的 examples.dictation 为起点，修改项目 settings 中的 `backend` 为 `"service"`，`service` 为 `"asr"`。按服务要求填写 format、sampleRate。在项目 services 中声明端点，下面的 URL 需要换成真实地址。
+以 `project_sdk({kind:"plugin",part:"example/dictation"})` 的返回值为起点，修改项目 settings 中的 `backend` 为 `"service"`，`service` 为 `"asr"`。按服务要求填写 format、sampleRate。在项目 services 中声明端点，下面的 URL 需要换成真实地址。
 
 ```json
 {"asr":{"url":"https://example.invalid/transcribe","method":"POST","timeout_ms":15000}}
@@ -180,7 +226,7 @@ return (await response.json()).text
 
 若服务需要 WAV 数据 URL，选择 wav 并把上述 audio 值改为 `"data:audio/wav;base64," + audio.bytes.toBase64()`。如果服务返回纯文本，使用 `return await response.text()`。用 project_apply 发布修改后的完整项目。
 
-`http(serviceId, body, contentType?)` 支持字符串、Uint8Array、其他 TypedArray、ArrayBuffer、DataView。POST、PUT、PATCH 优先使用第三个参数，其次使用服务声明的 content_type，默认文本为 application/json，二进制为 application/octet-stream。GET 只接受不超过 64 KiB 的文本，放入查询参数 q。脚本可用 `preview("正在识别…")` 更新进度。
+`http(serviceId, body, contentType?)` 支持字符串、Uint8Array、其他 TypedArray、ArrayBuffer、DataView。POST、PUT、PATCH 优先使用第三个参数，其次使用服务声明的 content_type，默认文本为 application/json，二进制为 application/octet-stream。GET 只接受不超过 64 KiB 的文本，放入查询参数 q。编辑任务的异步脚本调用 `preview("正在处理")` 时，入口收到 `job.progress` 事件（含 name、index、body）。入口返回 `{overlay:e.body}` 或 `{preedit:e.body}` 决定进度显示位置，也可忽略。
 
 ## 分块处理
 
@@ -189,6 +235,8 @@ return (await response.json()).text
 录音最长 120 秒。整段或每块编码后最多 48 MiB。带音频的脚本每次 HTTP 请求体最多 64 MiB，其他脚本最多 64 KiB。Base64 约会增加三分之一体积，PsychoScript 单个 ASCII 字符串上限为 16 MiB，长录音应优先直传二进制、降低采样率或分块。每个异步任务最多 8 次请求、共 15 秒，单个响应最多 64 KiB，脚本结果最多 56000 字节。松键后整项处理最长 25 秒。显示正文与提示按单行 UTF-8 传递，每条最多 8192 字节。
 
 ## 插件实时协作
+
+[打字鲸鱼](pet/#插件联动)是随包的完整示例。听写插件分享录音状态和音量事件，鲸鱼据此改变表情和声波。点击鲸鱼桌上的显示器，鲸鱼会调用音效插件的试听动作。
 
 用 `project_list` 查看插件的 `channels` 和 `actions`，用 `project_read` 查看具体实现。用 `project_sdk({kind:"plugin"})` 检查 capabilities.channels。CLI 使用对应的 project 子命令。把下列字段放进各自的完整 plugin，回调放进对应入口文件。发布后插件直接协作，关闭 AI 连接不影响运行。
 
@@ -257,7 +305,24 @@ export default e => {
 
 入口返回 `{job:{name:"convert",input:"hello"}}`，结果由同一实例的 `job.done` 或 `job.failed` 接收。事件的 name 是 convert。结构化数据用 JSON 字符串传递。每次调用有独立的异步脚本环境，沿用提供方的资源和服务凭据，超时和取消沿用调用方的任务生命周期。调用不会传递音频、编辑权、状态对象或设备句柄。只有编辑动作能决定是否将结果上屏。
 
-全局和每个应用分别检查必需依赖。启用使用方前先启用提供方。移除提供方前解除必需导入。升级提供方逻辑时先停用依赖它的使用方，更新提供方，读取新摘要，再更新导入并启用。只改 views 不影响 logicVersion。可选导入缺失时可继续运行，调用返回 dependency_missing、dependency_disabled、dependency_version 或 export_missing。禁止循环依赖和导入名与本地任务名冲突。
+全局和每个应用分别检查必需依赖。启用使用方前先启用提供方。移除提供方前解除必需导入。升级时可将提供方和使用方一起提交。只改 views 不影响 logicVersion。可选导入缺失时可继续运行，调用返回 dependency_missing、dependency_disabled、dependency_version 或 export_missing。禁止循环依赖和导入名与本地任务名冲突。
+
+### 一起更新提供方和调用方
+
+用 `project_read` 分别取出两个项目返回的 `plugin` 对象。下例用 `provider` 和 `consumer` 表示这两份已编辑的完整源码。
+
+~~~js
+consumer.imports.convert.version = "batch"
+project_apply({plugins: [provider, consumer], revision})
+~~~
+
+`"batch"` 只在本次提交内引用排在前面的提供方。Store 会先替换为精确的逻辑摘要，再校验整批项目。读取和导出的项目始终包含实际摘要。没有同批更新的提供方继续用已有的 `logicVersion`。重复 ID、缺失必需依赖、版本不符或快捷键冲突会阻止整批发布。依赖问题的 `affected` 列出调用方、导入名、提供方和应用范围，空应用名表示全局。
+
+`undo_last` 一次撤销同一批项目和关联快捷键。仅改音量时只记录该选项的前后值。之后在设置中心修改其他插件不影响这次撤销。如果同一字段已被改动，撤销停止，历史保留。私有存档不参与源码撤销。
+
+## 随包项目
+
+[stock.json](stock.json) 只指定项目 ID 和初始开关。各项目的 `bundle.json` 声明 `files`、各视图 `views` 所需的文件名，以及要填入项目的 `json` 字段。路径相对本项目，`themes/` 引用随包主题目录，`#` 后为 JSON Pointer。参见[听写](dictation/bundle.json)和[打字鲸鱼](pet/bundle.json)。构建时解析声明并生成默认项目，安装后主题和插件可分别修改。通过 CLI 或 MCP 发布时直接提交完整源码，无需提供构建清单。
 
 ## 资源和 ZIP 包
 
@@ -301,9 +366,14 @@ export default e => {
 
 ## 运行诊断
 
-先用 `project_read` 获取实际安装的源码和 `native.items`。其中的 `entry` 是当前平台的程序入口，随包程序由 `bundled` 标识定位。`error` 为空只表示发现阶段没有报告缺项。判断实际调用或绘制是否成功，还需要看当前实例的事件和画面状态。SDK 的 `examples` 只提供随包源码，不能用来判断用户已安装的修改。
+- 状态文件只有在不存在时才初始化。`state_read`、`state_invalid`、`state_write` 分别表示读取、格式和保存错误。修复原件或权限后重新启用。脚本或状态错误不自动循环重启。临时无法取得实例锁时最多重试三次。
+- `observerFailures` 按项目记录常驻实例退出原因和版本。`upstreamDropped` 是输入端队列溢出的总次数，不能归到某个插件。订阅者过载单独计数。事件可丢弃，持续值优先使用 `share`。
+
+先用 `project_read` 获取实际安装的源码和 `native.items`。其中的 `entry` 是当前平台的程序入口，随包程序由 `bundled` 标识定位。`error` 为空只表示发现阶段没有报告缺项。判断实际调用或绘制是否成功，还需要看当前实例的事件和画面状态。SDK 的 `example/<id>` 只提供随包源码，不能用来判断用户已安装的修改。
 
 
 - `project_sdk` 返回 capabilities.features。项目可声明 `requires:["websocket"]` 或 `optional:["task_view"]`。缺少必需接口会拒绝发布。可选项在诊断中单列。接口存在不能证明某台设备、凭据或模型能实际使用。
 - `project_list` 给出已安装项目、全局开关、逻辑版本、用户配置和轻量状态。`diagnostics_read` 的 plugin 部分给出应用命中、运行实例、导入状态、资源引用者和完整性、连接配置、错误归属及 guidance。深度诊断会读取并计算资源摘要。matched 为 null 表示当前没有订阅进程报告作用域。
-- instances 分 events 和 action-动作名。running 由进程持有的锁判定，currentVersion 表示诊断是否属于当前源码，phase 记录阶段，lastError 包含 code、subject、time。dropped 表示项目订阅队列溢出的事件数，viewLoads 是已成功装载的独立窗口版本次数。异常进程退出或平台强制终止时可能显示 disconnected。连接 configured 只表示本机地址匹配。服务真实结果由任务或 socket 事件报告。
+- `diagnostics_read` 的 `panelMemorySample` 和 `plugin.items[].runtime.windowMemorySample` 分别记录候选窗和插件窗口最近一次采样。`sampledAt` 为 Unix 秒，`pid` 标识采样进程。窗口关闭后仍可能读到上次记录。事件实例在空闲回收时更新 `runtime.instances.events.scriptAllocatedBytes`。
+- `scriptLiveBytes` 记录脚本存活堆大小，`scriptAllocatedBytes` 是虚拟机分配估算，`scriptHostBytes` 是脚本宿主持有的内存，`rendererBytes` 是 Rune 统计的 GPU 资源。持续动画中只取轻量指标。没有采样或后端不支持时会返回空值或省略字段。这些数值有重叠，不能相加当作进程占用。
+- instances 分 events 和 action-动作名。running 由实例锁和当前阶段共同判定，currentVersion 表示诊断是否属于当前源码，phase 记录阶段，lastError 包含 code、subject、time。dropped 表示项目订阅队列溢出的事件数，viewLoads 是已成功装载的独立窗口版本次数。异常进程退出或平台强制终止时可能显示 disconnected。连接 configured 只表示本机地址匹配。服务真实结果由任务或 socket 事件报告。

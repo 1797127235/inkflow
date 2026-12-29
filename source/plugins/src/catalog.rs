@@ -1,19 +1,9 @@
 //! Pure publication rules shared by the Store and worker processes.
 use crate::project::{enabled, valid_id};
 use serde_json::Value as V;
-use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-
-pub fn version(source: &V) -> String {
-    format!("{:x}", Sha256::digest(serde_json::to_vec(source).unwrap()))
-}
-// A view revision cannot invalidate a service contract or interrupt a recording.
-pub fn logic(source: &V) -> V {
-    let mut v = source.clone();
-    if let Some(fields) = v.as_object_mut() {
-        fields.remove("views");
-    }
-    v
+pub fn version(value: &V) -> String {
+    crate::project::digest_json(value)
 }
 
 pub fn provider<'a>(book: &'a V, link: &V, app: &str) -> Result<(&'a V, String), &'static str> {
@@ -22,7 +12,7 @@ pub fn provider<'a>(book: &'a V, link: &V, app: &str) -> Result<(&'a V, String),
     if !enabled(book, id, app) {
         return Err("dependency_disabled");
     }
-    if link["version"] != version(&logic(item)) {
+    if link["version"] != item["$logic"] {
         return Err("dependency_version");
     }
     let export = link["export"].as_str().ok_or("invalid_import")?;
@@ -32,7 +22,7 @@ pub fn provider<'a>(book: &'a V, link: &V, app: &str) -> Result<(&'a V, String),
 pub fn changed(before: &V, after: &V, id: &str, app: &str) -> bool {
     let old = &before["items"][id];
     if !enabled(after, id, app)
-        || logic(old) != logic(&after["items"][id])
+        || old["$logic"] != after["items"][id]["$logic"]
         || before["options"][id] != after["options"][id]
         || before["keys"][id] != after["keys"][id]
     {
@@ -62,7 +52,7 @@ pub fn validate(book: &V) -> Result<(), String> {
                 || !link["export"].as_str().is_some_and(valid_id)
                 || !link["version"]
                     .as_str()
-                    .is_some_and(crate::resources::digest_id)
+                    .is_some_and(crate::project::digest_id)
                 || link.get("optional").is_some_and(|v| !v.is_boolean())
                 || p["jobs"].get(alias).is_some()
             {

@@ -1,29 +1,32 @@
-#[path = "../../plugins/project.rs"]
-mod plugin_source;
+use inkflow_services::project as plugin_source;
 #[allow(dead_code)]
 #[path = "../../desktop/src/preferences.rs"]
-mod preferences;
+pub(crate) mod preferences;
 use crate::assets;
 use crate::join::{COMMIT_FRAMES, COMMIT_SIDE, Config, H, MAX_CANDIDATES, Page, Panel, W};
 use rune_psychoscript::Sources;
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::Instant};
-pub(crate) fn plugin_source(key: &str, slot: &str) -> Option<Value> {
-    let home = preferences::data_dir()?.join(preferences::STUDIO);
-    let book = plugin_source::read(&home)?;
-    let p = book["items"].as_object()?.values().find(|p| {
-        p["views"][slot].is_object()
-            && plugin_source::view_id(p, slot)
-                == if p["workers"].is_object() {
-                    key.rsplit_once('-').map_or("", |v| v.0)
-                } else {
-                    key
+use std::{rc::Rc, sync::Arc};
+
+fn plugin_view(home: &Path, key: &str) -> Option<(Value, &'static str)> {
+    let index = plugin_source::index(home, None).ok()??;
+    for (id, entry) in index["items"].as_object()? {
+        for slot in ["task", "window"] {
+            let base = plugin_source::view_key(entry, slot);
+            if base == key
+                || key
+                    .rsplit_once('-')
+                    .is_some_and(|(prefix, _)| prefix == base)
+            {
+                let row = plugin_source::metadata(home, id, entry.clone()).ok()?;
+                if row["views"][slot].is_object() && (base != key) == row["workers"].is_object() {
+                    return Some((row, slot));
                 }
-    })?;
-    Some(p.clone())
-}
-pub(crate) fn view_jobs(key: &str, slot: &str) -> Option<std::sync::Arc<Value>> {
-    plugin_source::jobs(&plugin_source(key, slot)?).map(std::sync::Arc::new)
+            }
+        }
+    }
+    None
 }
 fn library(manifest: &Value) -> Sources {
     Sources::new()
@@ -34,7 +37,7 @@ fn library(manifest: &Value) -> Sources {
             manifest["entry"].as_str().expect("validated entry")
         ))
 }
-fn config(m: &Value) -> Result<Config, String> {
+fn config(m: &Value, fonts: crate::typography::Typography) -> Result<Config, String> {
     let integer = |k: &str, lo: u64, hi: u64| -> Result<u64, String> {
         m[k].as_u64()
             .filter(|v| (lo..=hi).contains(v))
@@ -52,28 +55,10 @@ fn config(m: &Value) -> Result<Config, String> {
     if m.get("requiresGpu").is_some_and(|v| !v.is_boolean()) {
         return Err("E_GPU".into());
     }
-    let name = match m.get("fontFamily") {
-        None => "",
-        Some(v) => v
-            .as_str()
-            .filter(|s| s.len() <= 160 && !s.contains(['\n', '\r', '\0']))
-            .ok_or("E_FAMILY")?,
-    };
-    let font = rune::Family::try_intern(name).ok_or("E_FONT_POOL")?;
-    let tracking = match m.get("tracking") {
-        None => 0.,
-        Some(v) => v
-            .as_f64()
-            .filter(|x| (-1.0..=4.0).contains(x))
-            .ok_or("E_TRACKING")? as f32,
-    };
     Ok(Config {
-        font,
-        tracking,
+        fonts,
         width: optional("width", 1, W as u64, 1152)? as usize,
         height: optional("height", 1, H as u64, 64)? as usize,
-        size: optional("fontSize", 1, crate::join::FONT_MAX as u64, 18)? as f32,
-        weight: optional("weight", 300, 800, 500)? as f32,
         row: match m.get("layout").and_then(Value::as_str) {
             None | Some("free") => false,
             Some("row") => true,
@@ -101,14 +86,15 @@ pub struct Bundle {
     pub(crate) manifest: Value,
     pub(crate) files: Sources,
     shaders: crate::shader::Sources,
-    images: assets::Images,
+    images: assets::Assets,
+    pub(crate) jobs: Option<Arc<Value>>,
 }
 impl Bundle {
     pub fn draft(files: &Value) -> Result<Self, String> {
         let (manifest, images) = assets::sources(files)?;
         Ok(Self::from_sources("draft", files, manifest, images))
     }
-    fn from_sources(id: &str, files: &Value, manifest: Value, images: assets::Images) -> Self {
+    fn from_sources(id: &str, files: &Value, manifest: Value, images: assets::Assets) -> Self {
         let mut sources = library(&manifest);
         let mut shaders = crate::shader::Sources::new();
         for (name, source) in files.as_object().unwrap() {
@@ -127,47 +113,59 @@ impl Bundle {
             files: sources,
             shaders,
             images,
+            jobs: None,
         }
     }
     fn rescue() -> Self {
         let manifest: Value =
-            serde_json::from_str(include_str!("../../../themes/minimal/manifest.json")).unwrap();
+            serde_json::from_str(include_str!("../../../sdk/rescue/manifest.json")).unwrap();
         let mut files = json!({});
         files[manifest["entry"].as_str().unwrap()] =
-            include_str!("../../../themes/minimal/index.tsx").into();
+            include_str!("../../../sdk/rescue/index.tsx").into();
         Self::from_sources("builtin", &files, manifest, Default::default())
     }
     pub fn load(root: &Path, id: &str) -> Result<Self, String> {
         Self::reload(root, id, None)
+    }
+    pub(crate) fn plugin(id: &str, scripts_only: bool) -> Result<Self, String> {
+        let home = preferences::data_dir()
+            .ok_or("E_PLUGIN_HOME")?
+            .join(preferences::STUDIO);
+        let (source, slot) = plugin_view(&home, id).ok_or("E_PLUGIN_CHANGED")?;
+        let p = plugin_source::source(&home, &source)?;
+        let view = &p["views"][slot];
+        let (files, manifest, images) = if scripts_only {
+            // The observer only requests a hot swap for an unchanged window
+            // manifest, shader set and asset table. Keep Rune's live textures.
+            if slot != "window" {
+                return Err("E_WINDOWS".into());
+            }
+            let (files, manifest) = assets::plugin_files(view)?;
+            (files, manifest, Default::default())
+        } else {
+            let assets = plugin_source::view_assets(&home, &source, slot)?;
+            assets::plugin_view(&home, &p, view, &assets)?
+        };
+        let mut bundle = Self::from_sources(id, &files, manifest, images);
+        bundle.jobs = Some(Arc::new(plugin_source::jobs(&p).ok_or("E_PLUGIN_JOBS")?));
+        Ok(bundle)
     }
     fn reload(root: &Path, id: &str, previous: Option<&Self>) -> Result<Self, String> {
         if !safe_name(id) {
             return Err("E_ID".into());
         }
         if id.starts_with("plugin-") {
-            let slot = if plugin_source(id, "task").is_some() {
-                "task"
-            } else {
-                "window"
-            };
-            let source = plugin_source(id, slot).ok_or("E_PLUGIN_CHANGED")?;
-            let home = preferences::data_dir()
-                .ok_or("E_PLUGIN_HOME")?
-                .join(preferences::STUDIO);
-            let view = inkflow_services::resources::view(&home, &source, slot)?;
-            let mut files = view["files"].clone();
-            assets::attach(&mut files, &view["assets"])?;
-            files["manifest.json"] = json!(view["manifest"].to_string());
-            let mut bundle = Self::draft(&files)?;
-            bundle.id = id.to_owned();
-            return Ok(bundle);
+            return Self::plugin(id, false);
         }
         let dir = root.join("themes").join(id);
         let cached = previous.filter(|b| b.id == id).map(|b| &b.images);
         let (files, manifest, images) = assets::directory(&dir, cached)?;
         Ok(Self::from_sources(id, &files, manifest, images))
     }
-    pub fn images(&self) -> &assets::Images {
+    pub(crate) fn into_files(self) -> Sources {
+        self.files
+    }
+    pub fn images(&self) -> &assets::Assets {
         &self.images
     }
     pub fn compile(&self, p: Option<&Page>) -> Result<Panel, String> {
@@ -178,6 +176,9 @@ impl Bundle {
         let mut limits =
             rune_codecs::DecodeLimits::new(4096, 4096, 16 * 1024 * 1024, 80 * 1024 * 1024);
         for (name, image) in &self.images {
+            if assets::is_font(name) {
+                continue;
+            }
             let png = rune_codecs::png::decode_rgba8(&image.bytes, limits).map_err(|_| "E_PNG")?;
             if png.info.actl.is_some() {
                 return Err("E_APNG_USE_FRAMES".into());
@@ -196,7 +197,16 @@ impl Bundle {
         crate::shader::node(&self.shaders, pixels, cpu)
     }
     pub fn compile_for(&self, p: Option<&Page>, cpu: bool) -> Result<Panel, String> {
-        let cfg = config(&self.manifest)?;
+        let mut text = if self.images.keys().any(|key| assets::is_font(key)) {
+            rune_text::TextSystem::with_config(rune_text::FontConfig::new())
+        } else {
+            rune_text::TextSystem::default()
+        };
+        text.set_respect_user_font_smoothing(false);
+        let fonts = crate::typography::Typography::load(&self.manifest, &self.images, |bytes| {
+            text.add_font_bytes(bytes)
+        })?;
+        let cfg = config(&self.manifest, fonts)?;
         let pixels = self.pixels()?;
         // Preload decoration only. The native host can dismiss all candidate
         // pixels immediately, without calling the script during a commit.
@@ -225,7 +235,10 @@ impl Bundle {
             }
         }
         let shader = self.shader_node(&pixels, cpu)?;
-        let mut panel = Panel::new(cfg, self.files.clone(), pixels, shader)?;
+        let mut panel = Panel::new(cfg, self.files.clone(), pixels, shader, text)?;
+        if let Some(jobs) = &self.jobs {
+            panel.bind_task(&self.id, jobs.clone());
+        }
         panel.commit_frames = commit_frames;
         if cpu {
             panel.static_mode();
@@ -253,14 +266,14 @@ pub struct Live {
     pub id: String,
     pub started: Instant,
     pub generation: u64,
-    last: Option<Result<Bundle, String>>,
-    active: Bundle,
-    previous: Option<Bundle>,
+    last: Option<Result<Rc<Bundle>, String>>,
+    active: Rc<Bundle>,
+    previous: Option<Rc<Bundle>>,
     pub requested: String,
 }
 impl Live {
     pub fn new(cpu: bool, staged: bool) -> Self {
-        let active = Bundle::rescue();
+        let active = Rc::new(Bundle::rescue());
         Self {
             cpu,
             staged,
@@ -303,8 +316,17 @@ impl Live {
         }
     }
     pub fn check(&mut self, root: &Path, page: Option<&Page>, id: &str) -> bool {
-        let previous = self.last.as_ref().and_then(|v| v.as_ref().ok());
-        let next = Bundle::reload(root, id, previous);
+        // Published plugin view keys include immutable source and asset identities.
+        // A page update cannot change that content. Editable themes still reload.
+        if id.starts_with("plugin-") && self.id == id && self.requested == id {
+            return false;
+        }
+        let previous = self
+            .last
+            .as_ref()
+            .and_then(|v| v.as_ref().ok())
+            .map(Rc::as_ref);
+        let next = Bundle::reload(root, id, previous).map(Rc::new);
         if self.requested == id && self.last.as_ref() == Some(&next) {
             return false;
         }
@@ -324,7 +346,7 @@ impl Live {
             Err(e) => {
                 // Never pass input to the previous script after a theme change.
                 if self.id != id {
-                    let safe = Bundle::rescue();
+                    let safe = Rc::new(Bundle::rescue());
                     self.panel = safe.compile_for(None, self.cpu).expect("built-in theme");
                     self.id = safe.id.clone();
                     self.active = safe;
@@ -344,7 +366,7 @@ impl Live {
             .take()
             .and_then(|b| b.compile_for(Some(page), self.cpu).ok().map(|p| (b, p)));
         let (b, p) = previous.unwrap_or_else(|| {
-            let safe = Bundle::rescue();
+            let safe = Rc::new(Bundle::rescue());
             let p = safe.compile_for(None, self.cpu).unwrap();
             (safe, p)
         });

@@ -3,7 +3,8 @@
   "capabilities": [
     "ime.graphics.paths.v1",
     "ime.metrics.basic.v1",
-    "ime.text.path.v1"
+    "ime.text.path.v1",
+    "ime.text.typography.v1"
   ],
   "enums": {
     "FillRule": [

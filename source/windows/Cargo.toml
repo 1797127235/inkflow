@@ -37,8 +37,3 @@ optional = true
 [profile.dev]
 debug = 0
 incremental = false
-
-[profile.prototype]
-inherits = "dev"
-opt-level = 1
-strip = "symbols"

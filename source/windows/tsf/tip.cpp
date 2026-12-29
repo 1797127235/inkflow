@@ -1,4 +1,7 @@
 #include "candidates.h"
+#include "caret.h"
+#include "language.h"
+#include "display.h"
 #include <commctrl.h>
 #include <climits>
 #include "../../plugins/client.h"
@@ -103,23 +106,28 @@ bool sensitive(ITfContext *ctx, TfEditCookie cookie, ITfRange *selection, bool s
     return block;
 }
 
-// A document can change between a focus notification and the async write
-// lock. Only remove our own preedit, never text the application replaced it with.
+// Delayed writes must never replace text the application put in our range.
+bool matchesReading(ITfRange *range, TfEditCookie cookie, const std::wstring &expected) {
+    std::wstring buffer(expected.size() + 1, 0);
+    ULONG got{};
+    return SUCCEEDED(range->GetText(cookie, 0, buffer.data(), ULONG(buffer.size()), &got)) &&
+           got == expected.size() && expected.compare(0, got, buffer.data(), got) == 0;
+}
+
 HRESULT discard(ITfComposition *comp, TfEditCookie cookie, const std::wstring &expected) {
     ComPtr<ITfRange> range;
-    if (!expected.empty() && SUCCEEDED(comp->GetRange(range.GetAddressOf())) && range) {
-        wchar_t buffer[1024];
-        ULONG got{};
-        if (expected.size() < ARRAYSIZE(buffer) &&
-            SUCCEEDED(range->GetText(cookie, 0, buffer, ARRAYSIZE(buffer), &got)) &&
-            got == expected.size() && expected.compare(0, got, buffer, got) == 0)
-            range->SetText(cookie, 0, L"", 0);
+    if (!expected.empty() && SUCCEEDED(comp->GetRange(range.GetAddressOf())) && range &&
+        matchesReading(range.Get(), cookie, expected)) {
+        markReading(cookie, range.Get());
+        range->SetText(cookie, 0, L"", 0);
     }
     return comp->EndComposition(cookie);
 }
 
 class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThreadMgrEventSink,
-                                ITfCompositionSink, ITfThreadFocusSink, ITfTextEditSink, ITfTextLayoutSink> {
+                                ITfCompositionSink, ITfThreadFocusSink, ITfTextEditSink, ITfTextLayoutSink, ITfDisplayAttributeProvider> {
+    ComPtr<Language> language;
+    TfGuidAtom readingAtom{};
     ComPtr<ITfThreadMgr> manager;
     ComPtr<ITfContext> context;
     ComPtr<ITfComposition> composition;
@@ -130,7 +138,34 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     bool editing = false;
     bool keysAdvised = false;
     bool supported = false;
-    uint64_t revision{}, pendingLayout{};
+    uint64_t revision{1}, pendingLayout{}, writes{}, taskEpoch{};
+    ComPtr<ITfContext> focused;
+    HWND focusedWindow{};
+    bool previewPending{}, taskVisible{};
+    std::wstring preview, taskLabel;
+    caret::Kind anchorKind{};
+    Panel::Display display = Panel::Display::Hidden;
+    enum Error { None, Request, Write, Finish, Stale, Transport };
+    Error fault{};
+    DWORD lastSample{};
+    void report(Error error = None, bool force = false) {
+        if (!engine.source) return;
+        if (error != None) fault = error;
+        DWORD sample = (sizeof(void*) == 8 ? 2u : 1u) | (unsigned(anchorKind)<<2) |
+            ((!localPanel() ? (candidates ? 2u : 3u) : display == Panel::Display::Native ? 1u : 0u) << 5) |
+            (unsigned(fault)<<7) | ((prefs.ruleId & 0x1fffff)<<10) | (display == Panel::Display::Hidden && localPanel() ? 0x80000000u : 0);
+        if (force || lastSample != sample) {
+            status::post(engine.source, status::sampleMessage, sample);
+            lastSample = sample;
+        }
+    }
+    struct Probe {
+        WPARAM key{};
+        uint64_t source{}, revision{};
+        unsigned code{};
+        ComPtr<ITfContext> context;
+        std::string route;
+    } probe;
     Preferences prefs;
     DeleteConfirmation removal;
     Client engine;
@@ -141,10 +176,11 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     bool uiOnly{};
 
     bool localPanel() const {
-        return candidates ? candidates->local() : !uiOnly;
+        return !uiOnly && (!candidates || candidates->local());
     }
 
     void endCandidates() {
+        queued = {};
         auto old = std::move(candidates);
         if (!old) return;
         auto id = std::exchange(elementId, 0);
@@ -168,7 +204,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
                 before != revision || context.Get() != ctx) return;
             current.Attach(new Candidates(doc.Get()));
             current->snapshot(page);
-            BOOL show = TRUE;
+            BOOL show = !uiOnly;
             DWORD id{};
             // Begin/Update may synchronously change focus or terminate composition.
             if (FAILED(mgr->BeginUIElement(current.Get(), &show, &id))) {
@@ -182,17 +218,21 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             }
             candidates = current;
             elementId = id;
-            current->bind(show, [this](bool visible) {
+            current->bind(show, uiOnly, [this, identity=current.Get()](uint64_t token, UINT op, UINT row) {
+                if (identity != candidates.Get() || localPanel()) return E_UNEXPECTED;
+                return pick(revision, token, row, {}, op);
+            }, [this](bool visible) {
                 ComPtr<Tip> keep(this);
+                queued = {};
+                report();
                 if (!visible) panel.hide();
-                else if (context && !editing)
-                    OnLayoutChange(context.Get(), TF_LC_CHANGE, nullptr);
+                if (!editing) syncPreedit();
             });
         } else {
             current->snapshot(page);
         }
-        if (!current->local()) panel.hide();
-        if (candidates.Get() == current.Get()) mgr->UpdateUIElement(elementId);
+        if (!localPanel()) panel.hide();
+        report();
     }
 
     DWORD editSink = TF_INVALID_COOKIE, layoutSink = TF_INVALID_COOKIE;
@@ -209,6 +249,11 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     RECT taskAnchor{};
 
     void stopTask() {
+        ++taskEpoch;
+        previewPending = taskVisible = false;
+        preview.clear();
+        taskLabel.clear();
+        ++taskFrame;
         waitingModifier.Reset();
         gesture.reset();
         if (pluginTask.active()) pluginTask.cancel();
@@ -236,12 +281,15 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         return 0;
     }
 
-    bool taskFocused(ITfContext *ctx) {
+    bool focusedDocument(ITfContext *ctx) {
         ComPtr<ITfDocumentMgr> doc;
         ComPtr<ITfContext> top;
-        return ctx && manager && !engine.privateMode && !restricted(ctx) &&
-            GetFocus() == taskOwner && manager->GetFocus(doc.GetAddressOf()) == S_OK && doc &&
+        return ctx && manager && !restricted(ctx) &&
+            manager->GetFocus(doc.GetAddressOf()) == S_OK && doc &&
             doc->GetTop(top.GetAddressOf()) == S_OK && top.Get() == ctx;
+    }
+    bool taskFocused(ITfContext *ctx) {
+        return !engine.privateMode && GetFocus() == taskOwner && focusedDocument(ctx);
     }
 
     static std::string utf8Text(const std::wstring &s) {
@@ -262,6 +310,12 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         return true;
     }
     void showTask(std::wstring text) {
+        taskLabel = text;
+        if (!taskVisible) { if (pluginTask.reviewing()) cancel(); return; }
+        if (text.empty() && !pluginTask.custom()) {
+            panel.hide();
+            return;
+        }
         if (!pluginTask.reviewing() && text.size() > 38) {
             size_t start = text.size() - 36;
             if (IS_LOW_SURROGATE(text[start])) ++start;
@@ -318,24 +372,19 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         ComPtr<ITfRange> caret;
         caret.Attach(sel.range);
         BOOL empty{};
-        if (!caret || caret->IsEmpty(ec, &empty) != S_OK || !empty ||
+        if (!caret || caret->IsEmpty(ec, &empty) != S_OK ||
+            !EditTask::canStart(uiOnly || engine.privateMode, composition.Get() != nullptr, !empty) ||
             sensitive(ctx, ec, caret.Get(), false)) return S_FALSE;
-        ComPtr<ITfContextView> view;
-        BOOL clipped{};
-        if (ctx->GetActiveView(view.GetAddressOf()) != S_OK || !view ||
-            view->GetTextExt(ec, caret.Get(), &taskAnchor, &clipped) != S_OK || clipped ||
-            taskAnchor.bottom <= taskAnchor.top) {
-            POINT p{};
-            if (!GetCaretPos(&p) || !ClientToScreen(taskOwner, &p)) GetCursorPos(&p);
-            taskAnchor = {p.x, p.y, p.x + 1, p.y + 18};
-        }
-        wchar_t path[4096]{};
-        DWORD n = GetModuleFileNameW(module, path, ARRAYSIZE(path));
-        if (!n || n >= ARRAYSIZE(path)) return E_FAIL;
-        std::wstring worker(path);
-        worker.resize(worker.find_last_of(L'\\') + 1);
-        worker += L"InkFlow-Plugins.exe";
-        if (!armTaskTimer(20) || !pluginTask.start(worker, vk, toggle,prefs.route)) {
+        auto sample = caret::read(ctx, ec, caret.Get(), nullptr);
+        anchorKind = sample.kind;
+        report();
+        if (!sample || !taskFocused(ctx)) return S_FALSE;
+        taskVisible = true;
+        taskAnchor = sample.rect;
+        auto root = installationRoot(module);
+        if (root.empty()) return E_FAIL;
+        auto worker = root + L"InkFlow-Plugins.exe";
+        if (!armTaskTimer(20) || !pluginTask.start(worker, vk, toggle, prefs.route, {engine.source, localPanel(), true, true})) {
             stopTask();
             MessageBeep(MB_ICONWARNING);
             return E_FAIL;
@@ -346,106 +395,176 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         return S_OK;
     }
 
+    bool atTaskCaret(ITfContext *ctx, TfEditCookie ec) {
+        TF_SELECTION sel{};
+        ULONG found{};
+        if (!taskCaret || !taskFocused(ctx) ||
+            ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &found) != S_OK || !found)
+            return false;
+        ComPtr<ITfRange> range;
+        range.Attach(sel.range);
+        LONG a{}, b{};
+        return range && !sensitive(ctx, ec, range.Get(), false) &&
+            range->CompareStart(ec, taskCaret.Get(), TF_ANCHOR_START, &a) == S_OK &&
+            range->CompareEnd(ec, taskCaret.Get(), TF_ANCHOR_END, &b) == S_OK && !a && !b;
+    }
+
+    static bool taskText(const std::string &text, std::wstring &words) {
+        words.resize(text.size());
+        if (text.empty()) return true;
+        int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()),
+                                    words.data(), int(words.size()));
+        words.resize(n);
+        return n != 0;
+    }
+
     void pollTask() {
         if (auto holdKey = gesture.hold(); waitingModifier && holdKey) {
-            auto ctx = std::move(waitingModifier);
-            prefs.refresh(chinese);
-            if (editing || composition || !taskFocused(ctx.Get()) || prefs.pluginAction(holdKey) != startTask ||
-                !(GetKeyState(holdKey) & 0x8000) || otherModifierDown(holdKey)) {
-                stopTask();
-                return;
-            }
-            auto hr = edit(ctx.Get(), client, TF_ES_READ | TF_ES_SYNC, [this, ctx, holdKey](TfEditCookie ec) {
-                return startEditTask(ctx.Get(), ec, holdKey, false);
-            });
-            if (hr != S_OK) stopTask();
+            KillTimer(taskTimer, 1);
+            auto ctx = waitingModifier;
+            auto epoch = taskEpoch;
+            auto source = engine.source;
+            auto id = revision;
+            ComPtr<Tip> keep(this);
+            auto hr = edit(ctx.Get(), client, TF_ES_READ | TF_ES_ASYNCDONTCARE,
+                [this, keep, ctx, holdKey, epoch, source, id](TfEditCookie ec) -> HRESULT {
+                    if (epoch != taskEpoch || waitingModifier.Get() != ctx.Get()) return S_FALSE;
+                    waitingModifier.Reset();
+                    prefs.refresh(chinese);
+                    if (editing || composition || revision != id || source != engine.source ||
+                        !taskFocused(ctx.Get()) || gesture.hold() != holdKey ||
+                        prefs.pluginAction(holdKey) != startTask || !gesture.matches(prefs.route) ||
+                        !(GetAsyncKeyState(holdKey) & 0x8000) || otherModifierDown(holdKey)) {
+                        stopTask();
+                        return S_FALSE;
+                    }
+                    auto result = startEditTask(ctx.Get(), ec, holdKey, false);
+                    if (result != S_OK && epoch == taskEpoch) stopTask();
+                    return result;
+                });
+            if (FAILED(hr) && epoch == taskEpoch) { report(Request); stopTask(); }
             return;
         }
         if (editing || !pluginTask.active()) return;
         auto ctx = context;
-        if (!taskFocused(ctx.Get())) { cancel(); return; }
-        std::string text;
-        auto event = pluginTask.poll(text);
-        if (event == EditTask::None) return;
-        std::wstring buffer(text.size(), 0);
-        int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()),
-                                    buffer.data(), int(buffer.size()));
-        if (event == EditTask::Failed || (!text.empty() && !n)) {
+        auto result = pluginTask.poll(engine.source, taskFocused(ctx.Get()) && !restricted(ctx.Get()));
+        if (result.kind == EditTask::None) return;
+        if (result.kind == EditTask::Cancelled) { cancel(); return; }
+        std::wstring words;
+        if (result.kind == EditTask::Failed || !taskText(result.text, words)) {
             cancel();
             MessageBeep(MB_ICONWARNING);
             return;
         }
-        buffer.resize(n);
-        std::wstring words = std::move(buffer);
-        if (event == EditTask::Preview) {
-            showTask(words);
+        if (!result.terminal()) {
+            // Overlay-only events never acquire a document write lock.
+            if (pluginTask.editorUpdated()) {
+                if (!taskText(pluginTask.editorText(), preview)) { cancel(); return; }
+                if (!previewPending) {
+                    previewPending = true;
+                    auto epoch = taskEpoch, source = engine.source, id = revision;
+                    ComPtr<Tip> keep(this);
+                    auto hr = edit(ctx.Get(), client, TF_ES_ASYNCDONTCARE,
+                        [this, keep, ctx, epoch, source, id](TfEditCookie ec) -> HRESULT {
+                            if (epoch != taskEpoch || !previewPending) return S_FALSE;
+                            previewPending = false;
+                            if (source != engine.source || id != revision || ctx.Get() != context.Get() ||
+                                editing || !pluginTask.active() || !atTaskCaret(ctx.Get(), ec)) {
+                                cancel();
+                                return S_FALSE;
+                            }
+                            Frame page;
+                            page.display = std::move(preview);
+                            editing = true;
+                            auto result = replace(ctx.Get(), ec, page.display, unsigned(page.display.size()), false, page);
+                            editing = false;
+                            if (result != S_OK && epoch == taskEpoch) cancel();
+                            return result;
+                        });
+                    if (FAILED(hr)) { if (epoch == taskEpoch) { report(Request); cancel(); } return; }
+                }
+                if (!pluginTask.active()) return;
+            }
+            showTask(std::move(words));
             return;
         }
+        ++taskEpoch;
+        previewPending = false;
         KillTimer(taskTimer, 1);
         if (words.empty()) { cancel(); return; }
         // A delayed lock may run after a focus change, cancellation or a new key.
         auto id = revision;
+        const auto target = engine.source;
         ComPtr<Tip> keep(this);
         auto hr = edit(ctx.Get(), client, TF_ES_ASYNCDONTCARE,
-            [this, keep, ctx, id, words = std::move(words)](TfEditCookie ec) -> HRESULT {
-                if (revision != id || !taskCaret || ctx.Get() != context.Get()) return S_FALSE;
-                TF_SELECTION sel{};
-                ULONG found{};
-                if (!taskFocused(ctx.Get()) || ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1,
-                    &sel, &found) != S_OK || !found) { cancel(); return S_FALSE; }
-                ComPtr<ITfRange> range;
-                range.Attach(sel.range);
-                LONG a{}, b{};
-                if (!range || sensitive(ctx.Get(), ec, range.Get(), false) ||
-                    range->CompareStart(ec, taskCaret.Get(), TF_ANCHOR_START, &a) != S_OK ||
-                    range->CompareEnd(ec, taskCaret.Get(), TF_ANCHOR_END, &b) != S_OK || a || b) {
-                    cancel();
-                    return S_FALSE;
-                }
-                ComPtr<ITfInsertAtSelection> insert;
-                if (FAILED(ctx.As(&insert))) { cancel(); return E_FAIL; }
+            [this, keep, ctx, id, target, words = std::move(words)](TfEditCookie ec) -> HRESULT {
+                if (revision != id || target != engine.source || !taskCaret || ctx.Get() != context.Get()) return S_FALSE;
+                if (!atTaskCaret(ctx.Get(), ec)) { report(Stale); cancel(); return S_FALSE; }
                 editing = true;
-                auto result = insert->InsertTextAtSelection(ec, TF_IAS_NOQUERY, words.c_str(),
-                                                             LONG(words.size()), nullptr);
+                HRESULT result;
+                if (composition) {
+                    Frame page;
+                    result = replace(ctx.Get(), ec, words, unsigned(words.size()), true, page);
+                } else {
+                    ComPtr<ITfInsertAtSelection> insert;
+                    result = ctx.As(&insert);
+                    if (SUCCEEDED(result))
+                        result = insert->InsertTextAtSelection(ec, TF_IAS_NOQUERY, words.c_str(),
+                                                               LONG(words.size()), nullptr);
+                }
                 editing = false;
+                if (target != engine.source) return result;
+                if (FAILED(result)) { if (!fault) report(Write); cancel(); return result; }
                 if (result == S_OK) delivered(words);
                 reset();
                 return result;
             });
-        if (FAILED(hr)) cancel();
+        if (FAILED(hr) && id == revision) { report(Request); cancel(); }
     }
 
     void delivered(const std::wstring &value) {
         if (value.empty() || engine.privateMode) return;
         unsigned n=0;
         for (auto c:value) if (c < 0xdc00 || c > 0xdfff) ++n;
-        Frame reply;
-        engine.key(module,INK_PIPE_COMMITTED,reply,0,n,prefs.application());
+        status::post(engine.source, status::commitMessage, n);
     }
 
     void announce(bool flash = false, bool play = false) {
         if (!supported || !manager) return;
+        if (!engine.source) engine.source = status::newSource();
         auto mode = engine.privateMode ? (chinese ? status::PrivateChinese : status::PrivateEnglish)
                                        : (chinese ? status::Chinese : status::English);
         auto now = GetTickCount64();
+        if (language) language->sync(chinese, lastMode == status::Idle);
         if (flash || lastMode != mode || now - announced >= 1000) {
-            status::publish(mode, flash, play);
+            status::publish(engine.source, mode, flash, play);
+            report(None, true);
             lastMode = mode;
             announced = now;
         }
     }
 
     void focus(bool active) {
-        lastMode = status::Idle;
-        if (!active) {
-            status::publish(status::Idle);
+        ComPtr<ITfDocumentMgr> doc;
+        ComPtr<ITfContext> top;
+        HWND wnd = active ? GetFocus() : nullptr;
+        if (wnd && manager && supported && manager->GetFocus(doc.GetAddressOf()) == S_OK && doc)
+            doc->GetTop(top.GetAddressOf());
+        if (top.Get() == focused.Get() && wnd == focusedWindow && (top || !engine.source)) return;
+        if (engine.source || context || waitingModifier) {
+            status::publish(engine.source, status::Idle);
+            engine.source = 0;
             cancel();
-            // TSF is loaded separately in each application. Don't retain a
-            // second idle model when dictating in another application.
-            pluginTask.cancel();
-        } else if (supported && manager) {
+        }
+        focused = top;
+        focusedWindow = wnd;
+        lastMode = status::Idle;
+        fault = None;
+        anchorKind = caret::Hidden;
+        if (top && !restricted(top.Get())) {
             try {
-                if (!composition) prefs.refresh(chinese);
+                prefs.targetChanged();
+                prefs.refresh(chinese);
                 announce();
             } catch (...) {}
         }
@@ -463,11 +582,14 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         auto old = std::move(context);
         composition.Reset();
         lastPage = {};
+        pendingLayout = 0;
+        anchorKind = caret::Hidden;
         ++revision;
         if (!deferHide) panel.hide();
         DWORD a = std::exchange(editSink, TF_INVALID_COOKIE);
         DWORD b = std::exchange(layoutSink, TF_INVALID_COOKIE);
         endCandidates();
+        report();
         ComPtr<ITfSource> src;
         if (old && SUCCEEDED(old.As(&src))) {
             if (a != TF_INVALID_COOKIE) src->UnadviseSink(a);
@@ -476,6 +598,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     }
 
     void reset() {
+        probe = {};
         stopTask();
         removal = {};
         prefs.released(0, 0, true);
@@ -508,9 +631,10 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
 
     unsigned key(ITfContext *ctx, WPARAM vk, bool test = false) {
         auto down = [](int k) { return (GetKeyState(k) & 0x8000) != 0; };
-        if (editing || !manager || !supported || restricted(ctx))
-            return 0;
+        if (editing || !manager || !supported || restricted(ctx)) return 0;
         try {
+            if (ctx != focused.Get() || focusedWindow != GetFocus()) focus(true);
+            if (ctx != focused.Get()) return 0;
             bool active = context.Get() == ctx && composition;
             if (!active)
                 prefs.refresh(chinese);
@@ -520,12 +644,16 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             const ShortcutState state{active, !lastPage.words.empty(), lastPage.tool,
                                       active && lastPage.url, lastPage.calculator};
             auto code = prefs.key(vk, state, chinese, mods, GetKeyState(VK_CAPITAL) & 1);
+            // TSF has no Unix path or numeric passthrough option. Never advance
+            // state during a probe, including when the key goes to the app.
+            if (code && code < INK_UP && DirectInput{}.direct(code, active, false, false))
+                code = 0;
             if (!code && !mods && active && vk >= VK_F1 && vk < VK_F1 + lastPage.buttons)
                 code = INK_F1 + unsigned(vk - VK_F1);
             // A passed-through key has no subsequent OnKeyDown. Send only a
             // feedback category, after checking the focused field read-only.
             if (test && !code && !(mods & 7) && textKey(vk) && canPlay(ctx))
-                status::press(vk == VK_RETURN ? status::Press::Enter :
+                status::press(engine.source, vk == VK_RETURN ? status::Press::Enter :
                               vk == VK_BACK || vk == VK_DELETE ? status::Press::Erase : status::Press::Text);
             // Interactive jobs require their own view. Never start an invisible
             // review or recording in a thread that only accepts TSF elements.
@@ -535,19 +663,55 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         }
     }
 
-    void switchLanguage(ITfContext *ctx) {
-        if (composition && context.Get() == ctx && pendingAction(prefs.pending)) {
-            editing = true;
-            edit(ctx, client, TF_ES_SYNC, [this, ctx](TfEditCookie ec) {
-                return process(ctx, ec, pendingAction(prefs.pending));
-            });
-            editing = false;
+    uint64_t modeRequest{};
+    void switchLanguage(ITfContext *ctx, bool target, bool system = false) {
+        const auto request = ++modeRequest;
+        if (!ctx || ctx != focused.Get() || !engine.source || restricted(ctx)) return;
+        if (target == chinese || editing) {
+            if (language && system) language->sync(chinese, true);
+            return;
         }
-        cancel();
-        chinese = !chinese;
-        announce(true, canPlay(ctx));
-        if (!engine.privateMode)
-            prefs.saveMode(chinese);
+        auto source = engine.source, id = revision;
+        const bool play = canPlay(ctx);
+        if (request != modeRequest || source != engine.source || id != revision) return;
+        ComPtr<ITfContext> held(ctx);
+        ComPtr<Tip> keep(this);
+        auto apply = [this, held, keep, source, id, request, target, play](TfEditCookie ec) -> HRESULT {
+            if (request != modeRequest || engine.source != source || focused.Get() != held.Get() ||
+                GetFocus() != focusedWindow || restricted(held.Get())) return S_FALSE;
+            if (revision != id || editing || target == chinese) {
+                if (language) language->sync(chinese, true);
+                return S_FALSE;
+            }
+            if (composition && !taskCaret && pendingAction(prefs.pending)) {
+                editing = true;
+                auto hr = process(held.Get(), ec, pendingAction(prefs.pending));
+                editing = false;
+                if (hr != S_OK) {
+                    if (source == engine.source && request == modeRequest) {
+                        cancel();
+                        if (language) language->sync(chinese, true);
+                    }
+                    return hr;
+                }
+            }
+            if (engine.source != source || request != modeRequest) return S_FALSE;
+            cancel();
+            if (engine.source != source || request != modeRequest) return S_FALSE;
+            chinese = target;
+            announce(true, play);
+            if (!engine.privateMode) prefs.saveMode(chinese);
+            return S_OK;
+        };
+        if (composition && !taskCaret && pendingAction(prefs.pending)) {
+            auto hr = edit(ctx, client, system ? TF_ES_ASYNCDONTCARE : TF_ES_SYNC, apply);
+            if (FAILED(hr) && engine.source == source && request == modeRequest) {
+                report(Request);
+                if (language) language->sync(chinese, true);
+            }
+        } else {
+            apply(0);
+        }
     }
 
     HRESULT replace(ITfContext *ctx, TfEditCookie ec, const std::wstring &text,
@@ -563,15 +727,52 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
                 !composition)
                 return E_FAIL;
             context = ctx;
-            observe();
+            if (!taskCaret) observe();
         }
         auto current = composition;
-        if (!finish) {
+        if (!finish && !taskCaret) {
             publishCandidates(ctx, page);
             if (current.Get() != composition.Get() || ctx != context.Get()) return E_FAIL;
             // A host drawing the candidates needs the reading in its own control.
             page.panelPreedit = prefs.panelPreedit && localPanel();
         }
+        return writeRange(ctx, ec, text, caret, finish, page, false);
+    }
+
+    // Show can arrive inside UpdateUIElement or later, without another key.
+    // Relocate the existing reading without advancing Rime or issuing a new token.
+    void syncPreedit() {
+        if (!composition || !context || !candidates || taskCaret) return;
+        const bool overlay = prefs.panelPreedit && localPanel();
+        if (lastPage.panelPreedit == overlay) {
+            if (localPanel() && !editing) OnLayoutChange(context.Get(), TF_LC_CHANGE, nullptr);
+            return;
+        }
+        auto ctx = context;
+        auto id = revision, token = lastPage.token;
+        ComPtr<Tip> keep(this);
+        auto hr = edit(ctx.Get(), client, TF_ES_ASYNC,
+            [this, keep, ctx, id, token, overlay](TfEditCookie ec) -> HRESULT {
+                if (editing || id != revision || !focusedDocument(ctx.Get()) || !editable(ctx.Get(), ec) ||
+                    ctx.Get() != context.Get() || GetFocus() != focusedWindow || !composition || taskCaret ||
+                    !candidates || revision != id || token != lastPage.token || lastPage.panelPreedit == overlay ||
+                    overlay != (prefs.panelPreedit && localPanel())) return S_FALSE;
+                Frame page = lastPage;
+                page.panelPreedit = overlay;
+                editing = true;
+                HRESULT result = E_FAIL;
+                try {
+                    result = writeRange(ctx.Get(), ec, page.display, page.caret, false, page, true);
+                } catch (...) { report(Write); }
+                editing = false;
+                return result;
+            });
+        if (FAILED(hr)) report(Request);
+    }
+
+    HRESULT writeRange(ITfContext *ctx, TfEditCookie ec, const std::wstring &text,
+                       unsigned caret, bool finish, Frame &page, bool relocating) {
+        auto current = composition;
         ComPtr<ITfRange> range;
         if (FAILED(current->GetRange(range.GetAddressOf())) || !range) return E_FAIL;
 
@@ -579,14 +780,24 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         // existing selection on a keystroke or when cancelling the reading.
         const bool overlay = !finish && page.panelPreedit;
         const bool hadInline = !lastPage.panelPreedit && !lastPage.display.empty();
+        if (relocating && (!matchesReading(range.Get(), ec, hadInline ? text : std::wstring{}) ||
+                           current.Get() != composition.Get() || overlay != (prefs.panelPreedit && localPanel())))
+            return S_FALSE;
+        if (hadInline && (finish || overlay)) markReading(ec, range.Get());
         if (finish && text.empty() && !hadInline) {
             detach();
             return current->EndComposition(ec);
         }
         const auto length = overlay ? 0 : text.size();
-        if ((!overlay || hadInline) &&
-            (FAILED(range->SetText(ec, 0, overlay ? L"" : text.c_str(), LONG(length))) ||
-             current.Get() != composition.Get())) return E_FAIL;
+        if (!overlay || hadInline) {
+            if (range->SetText(ec, 0, overlay ? L"" : text.c_str(), LONG(length)) != S_OK) {
+                report(Write);
+                return E_FAIL;
+            }
+            ++writes;
+            if (current.Get() != composition.Get()) return E_ABORT;
+            if (finish) lastPage.display.clear();
+        }
         if (!finish) {
             // Keep cancellation matched to what SetText just wrote, even if
             // the application subsequently refuses to move the selection.
@@ -594,98 +805,138 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             lastPage.commit.clear();
         }
         if (!overlay) {
-            if (FAILED(range->Collapse(ec, TF_ANCHOR_END))) return E_FAIL;
+            if (!finish && readingAtom) markReading(ec, range.Get(), readingAtom);
+            auto failed = [&]() {
+                report(Finish);
+                if (finish && current.Get() == composition.Get()) {
+                    detach();
+                    current->EndComposition(ec);
+                }
+                return E_FAIL;
+            };
+            if (FAILED(range->Collapse(ec, TF_ANCHOR_END))) return failed();
             if (caret < length) {
                 LONG delta = LONG(caret) - LONG(length), moved{};
                 if (FAILED(range->ShiftStart(ec, delta, &moved, nullptr)) || moved != delta ||
                     FAILED(range->Collapse(ec, TF_ANCHOR_START)))
-                    return E_FAIL;
+                    return failed();
             }
             TF_SELECTION selection{range.Get(), {TF_AE_NONE, FALSE}};
             if (FAILED(ctx->SetSelection(ec, 1, &selection)) || current.Get() != composition.Get())
-                return E_FAIL;
+                return failed();
+            if (!finish && taskCaret) {
+                taskCaret = range;
+                return S_OK;
+            }
         }
         if (finish) {
             const bool committed = !text.empty() && page.display.empty() && !lastPage.words.empty();
             detach(committed);
             const auto id = revision;
             auto hr = current->EndComposition(ec);
+            if (hr != S_OK) report(Finish);
             if (committed && id == revision) {
                 if (hr == S_OK) panel.commit();
                 else panel.hide();
             }
             return hr;
         }
-        ++revision;
-        locate(ctx, ec, range.Get());
+        // Only expose behavior callbacks once the visible token and revision
+        // agree. An application may select and finalize inside UpdateUIElement.
+        auto id = revision;
+        if (!relocating) {
+            id = ++revision;
+            if (auto mgr = ui; mgr && candidates) mgr->UpdateUIElement(elementId);
+        }
+        if (id == revision && current.Get() == composition.Get()) locate(ctx, ec, range.Get());
         return S_OK;
     }
 
     void locate(ITfContext *ctx, TfEditCookie ec, ITfRange *caret) {
+        if (candidates && lastPage.panelPreedit != (prefs.panelPreedit && localPanel())) {
+            syncPreedit();
+            return;
+        }
         if (!localPanel() || (lastPage.words.empty() && !lastPage.panelPreedit)) {
             panel.hide();
             return;
         }
         auto viewId = revision;
-        HWND window{};
-        RECT pos{};
-        BOOL clipped{};
-        ComPtr<ITfContextView> view;
-        if (SUCCEEDED(ctx->GetActiveView(view.GetAddressOf())) && view) {
-            view->GetWnd(&window);
-            auto hr = view->GetTextExt(ec, caret, &pos, &clipped);
-            if (viewId != revision) return;
-            // An invisible document reports a successful all-zero rectangle.
-            // Do not move its popup to a stale system caret or viewport corner.
-            if (hr == S_OK && (clipped || pos.bottom <= pos.top)) {
-                panel.hide();
-                return;
-            }
-            if (hr != S_OK) pos = {};
-        }
-        if (!window)
-            window = GetFocus();
-        if (pos.bottom <= pos.top) {
-            GUITHREADINFO info{};
-            info.cbSize = sizeof(info);
-            if (window && GetGUIThreadInfo(GetCurrentThreadId(), &info) && info.hwndCaret &&
-                GetAncestor(info.hwndCaret, GA_ROOT) == GetAncestor(window, GA_ROOT)) {
-                pos = info.rcCaret;
-                MapWindowPoints(info.hwndCaret, nullptr, reinterpret_cast<POINT *>(&pos), 2);
-            }
-            // Without a reliable anchor, wait for the next TSF layout change.
-        }
+        auto sample = caret::read(ctx, ec, caret, composition.Get());
         if (viewId != revision || !localPanel()) return;
-        if (pos.bottom <= pos.top) {
-            panel.hide();
-            return;
-        }
-        panel.show(window ? GetAncestor(window, GA_ROOT) : nullptr, pos, lastPage, module,
+        anchorKind = sample.kind;
+        report();
+        if (!sample) { panel.hide(); return; }
+        panel.show(sample.owner, sample.rect, lastPage, module,
             [this, viewId](uint64_t token, unsigned row, std::string command) { pick(viewId, token, row, std::move(command)); });
     }
 
-    void pick(uint64_t viewId, uint64_t token, unsigned row, std::string command = {}) {
-        if (editing || !composition || !context || viewId != revision)
-            return;
+    struct Step { UINT op{}, row{}; };
+    struct Choice {
+        uint64_t id{}, token{};
+        Step last;
+        std::vector<Step> prior;
+
+        bool append(UINT op, UINT row) {
+            switch (last.op) {
+            case 0: case INK_HIGHLIGHT: case INK_UP: case INK_DOWN: case INK_PREV: case INK_NEXT:
+                break;
+            default:
+                return false; // Already finalized or cancelled.
+            }
+            // Absolute rows refer to this snapshot. Relative moves must instead
+            // start at the result of the previous move, including across pages.
+            if (op == INK_PICK || op == INK_HIGHLIGHT || op == INK_ESC || op == INK_COMMIT_RAW)
+                prior.clear();
+            else if (op == INK_FINISH && last.op == INK_HIGHLIGHT)
+                row = last.row;
+            else if (last.op)
+                prior.push_back(last);
+            last = {op, row};
+            return true;
+        }
+    } queued;
+    HRESULT pick(uint64_t viewId, uint64_t token, unsigned row, std::string command = {}, UINT op = 0) {
+        if ((!op && editing) || !composition || !context || viewId != revision || !token ||
+            (op && (localPanel() || token != lastPage.token || row >= lastPage.words.size())))
+            return S_FALSE;
+        if (op) {
+            bool pending = queued.id == viewId && queued.token == token;
+            if (!pending) queued = {viewId, token, {}, {}};
+            if (!queued.append(op, row)) return S_FALSE;
+            if (pending) return S_OK;
+        }
         // Clicks may run after a key, focus change or deactivation. Hold the COM
         // objects until TSF grants the write lock and recheck the focused document.
         ComPtr<Tip> keep(this);
         auto ctx = context;
-        edit(ctx.Get(), client, TF_ES_ASYNCDONTCARE,
-             [this, keep, ctx, viewId, token, row, command = std::move(command)](TfEditCookie ec) -> HRESULT {
+        auto hr = edit(ctx.Get(), client, editing ? TF_ES_ASYNC : TF_ES_ASYNCDONTCARE,
+             [this, keep, ctx, viewId, token, row, op, command = std::move(command)](TfEditCookie ec) mutable -> HRESULT {
+            Choice choice;
+            if (op) {
+                if (queued.id != viewId || queued.token != token) return S_FALSE;
+                choice = std::exchange(queued, Choice{});
+                op = choice.last.op;
+                row = choice.last.row;
+            }
             if (viewId != revision || !manager || editing || !composition ||
-                (row != UINT_MAX && !localPanel()) || token != lastPage.token ||
-                ctx.Get() != context.Get() || restricted(ctx.Get()))
-                return S_FALSE;
-            ComPtr<ITfDocumentMgr> doc;
-            ComPtr<ITfContext> top;
-            if (manager->GetFocus(doc.GetAddressOf()) != S_OK || !doc ||
-                doc->GetTop(top.GetAddressOf()) != S_OK || top.Get() != ctx.Get())
+                (row != UINT_MAX && (op ? localPanel() : !localPanel())) || token != lastPage.token ||
+                ctx.Get() != context.Get() || !focusedDocument(ctx.Get()) || viewId != revision)
                 return S_FALSE;
             editing = true;
             HRESULT result = E_FAIL;
             try {
-                if (!command.empty())
+                if (op == INK_ESC) {
+                    auto old = composition;
+                    auto expected = lastPage.panelPreedit ? std::wstring{} : lastPage.display;
+                    reset();
+                    result = discard(old.Get(), ec, expected);
+                } else if (op) {
+                    // TSF confirms a candidate, not the entire remaining composition.
+                    if (op == INK_FINISH) op = INK_PICK;
+                    const bool pointed = op == INK_PICK || op == INK_HIGHLIGHT;
+                    result = process(ctx.Get(), ec, op, pointed ? token : 0, pointed ? row : 0, {}, choice.prior);
+                } else if (!command.empty())
                     result = process(ctx.Get(), ec, INK_UI, token, 0, command);
                 else if (row == UINT_MAX)
                     result = process(ctx.Get(), ec, INK_POLL, token);
@@ -699,18 +950,19 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
                 cancel();
             return result;
         });
+        if (FAILED(hr) && queued.id == viewId) queued = {};
+        return hr == TF_S_ASYNC ? S_OK : hr;
     }
 
-    HRESULT process(ITfContext *ctx, TfEditCookie ec, unsigned code,
-                    uint64_t token = 0, unsigned row = 0, std::string_view command = {}) {
+    bool editable(ITfContext *ctx, TfEditCookie ec) {
         TF_SELECTION sel{};
         ULONG found{};
         if (ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &found) != S_OK || !found)
-            return E_FAIL;
+            return false;
         ComPtr<ITfRange> selected;
         selected.Attach(sel.range);
         if (!selected || blockedControl() || sensitive(ctx, ec, selected.Get(), prefs.smart))
-            return E_FAIL;
+            return false;
         if (composition) {
             ComPtr<ITfRange> range;
             LONG start{}, end{};
@@ -718,8 +970,15 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
                 FAILED(selected->CompareStart(ec, range.Get(), TF_ANCHOR_START, &start)) ||
                 FAILED(selected->CompareEnd(ec, range.Get(), TF_ANCHOR_END, &end)) ||
                 start < 0 || end > 0)
-                return E_FAIL;
+                return false;
         }
+        return true;
+    }
+
+    HRESULT process(ITfContext *ctx, TfEditCookie ec, unsigned code,
+                    uint64_t token = 0, unsigned row = 0, std::string_view command = {},
+                    const std::vector<Step> &prior = {}) {
+        if (!editable(ctx, ec)) return E_FAIL;
         if (code == pickSecond || code == pickThird) {
             token = lastPage.token;
             row = pickRow(code);
@@ -737,23 +996,46 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             }
         }
         removal = {};
+        // Under one TSF lock, publish only the final frame. Never apply an
+        // absolute row from an old page to the result of a relative move.
+        for (auto step : prior) {
+            Frame moved;
+            const bool highlight = step.op == INK_HIGHLIGHT;
+            engine.shift = engine.paired = false;
+            if (!engine.key(module, step.op, moved, highlight ? lastPage.token : 0,
+                            highlight ? step.row : 0, prefs.application())) {
+                report(Transport);
+                return E_FAIL;
+            }
+            // Rime can decline a move at a page boundary and still return the current selection.
+            if (!moved.commit.empty() || moved.words.empty() || !moved.token || (highlight && !moved.handled))
+                return E_FAIL;
+            if (code == INK_PICK) {
+                token = moved.token;
+                row = moved.selected;
+            }
+        }
         engine.shift = code != INK_PICK && (GetKeyState(VK_SHIFT) & 0x8000);
-        engine.paired = prefs.paired && !engine.privateMode;
+        engine.paired = pairMode(prefs.paired && !engine.privateMode, true, false) == PairMode::WithCursor;
         Frame page;
-        if (!engine.key(module, code, page, token, row, prefs.application(), command))
+        if (!engine.key(module, code, page, token, row, prefs.application(), command)) {
+            report(Transport);
             return E_FAIL;
+        }
         if (page.pending) armTaskTimer(40, 2);
         else if (taskTimer) KillTimer(taskTimer, 2);
-        if (!page.handled)
+        if (!page.handled && (prior.empty() || !page.token || page.words.empty()))
             return S_FALSE;
         page.native = prefs.native;
         if (page.display.empty() && page.commit.empty() && !composition)
             return S_OK;
         if (!page.commit.empty() || page.display.empty()) {
+            const auto target = engine.source;
             auto hr = replace(ctx, ec, page.commit, unsigned(page.commit.size()) - page.trailing, true, page);
             if (FAILED(hr))
                 return hr;
-            if (hr==S_OK) delivered(page.commit);
+            if (target != engine.source) return hr;
+            if (hr == S_OK) delivered(page.commit);
         }
         if (!page.display.empty())
             return replace(ctx, ec, page.display, page.caret, false, page);
@@ -761,7 +1043,22 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     }
 
   public:
-    ~Tip() { endCandidates(); stopTask(); }
+    Tip() {
+        panel.onDisplay = [this](Panel::Display value) { display = value; report(); };
+    }
+    ~Tip() { panel.onDisplay = {}; if (language) language->stop(); endCandidates(); stopTask(); }
+    HRESULT STDMETHODCALLTYPE EnumDisplayAttributeInfo(IEnumTfDisplayAttributeInfo **out) override {
+        if (!out) return E_POINTER;
+        *out = new (std::nothrow) Readings;
+        return *out ? S_OK : E_OUTOFMEMORY;
+    }
+    HRESULT STDMETHODCALLTYPE GetDisplayAttributeInfo(REFGUID id, ITfDisplayAttributeInfo **out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (id != readingId) return E_INVALIDARG;
+        *out = new (std::nothrow) Reading;
+        return *out ? S_OK : E_OUTOFMEMORY;
+    }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override {
         return Object::QueryInterface(id == __uuidof(ITfTextInputProcessor)
                                       ? __uuidof(ITfTextInputProcessorEx) : id, out);
@@ -777,8 +1074,8 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         if (FAILED(mgr->QueryInterface(IID_PPV_ARGS(keys.GetAddressOf()))) ||
             FAILED(mgr->QueryInterface(IID_PPV_ARGS(source.GetAddressOf()))))
             return E_NOINTERFACE;
-        uiOnly = (flags & TF_TMF_UIELEMENTENABLEDONLY) != 0;
-        supported = !(flags & (TF_TMF_SECUREMODE | TF_TMF_IMMERSIVEMODE));
+        uiOnly = (flags & (TF_TMF_UIELEMENTENABLEDONLY | TF_TMF_IMMERSIVEMODE)) != 0;
+        supported = !(flags & TF_TMF_SECUREMODE);
         if (supported && FAILED(mgr->QueryInterface(IID_PPV_ARGS(ui.GetAddressOf()))) && uiOnly)
             return E_NOINTERFACE;
         manager = mgr;
@@ -793,12 +1090,25 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         }
         if (FAILED(hr))
             Deactivate();
-        else if (GetFocus())
-            focus(true);
+        else if (supported) {
+            ComPtr<ITfCategoryMgr> categories;
+            if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
+                                           IID_PPV_ARGS(categories.GetAddressOf()))))
+                categories->RegisterGUID(readingId, &readingAtom);
+            language.Attach(new (std::nothrow) Language);
+            if (language) language->start(mgr, id, [this](bool value) {
+                ComPtr<Tip> keep(this);
+                if (focusedWindow && GetFocus() == focusedWindow &&
+                    GetWindowThreadProcessId(GetForegroundWindow(), nullptr) == GetCurrentThreadId())
+                    switchLanguage(focused.Get(), value, true);
+            });
+            if (GetFocus()) focus(true);
+        }
         return hr;
     }
     HRESULT STDMETHODCALLTYPE Deactivate() override {
         if (manager) {
+            if (auto old = std::move(language)) old->stop();
             focus(false);
             ComPtr<ITfKeystrokeMgr> keys;
             ComPtr<ITfSource> source;
@@ -820,6 +1130,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     }
 
     HRESULT STDMETHODCALLTYPE OnTestKeyDown(ITfContext *ctx, WPARAM vk, LPARAM flags, BOOL *eat) override {
+        probe = {};
         // TSF never calls OnKeyDown for a passed-through modifier. Arm only
         // the timer here and let the application receive both modifier edges.
         const auto mod = Preferences::modifier(vk, flags);
@@ -833,7 +1144,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         if (taskCaret) {
             if (pluginTask.reviewing() && !mod) { *eat = TRUE; return S_OK; }
             if (mod && pluginTask.toggled() && pluginTask.held(mod) && !otherModifierDown(mod)) {
-                gesture.arm(mod, true);
+                gesture.arm(mod, true, prefs.route);
                 *eat = FALSE;
                 return S_OK;
             }
@@ -845,7 +1156,16 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             }
             cancel();
         }
-        *eat = key(ctx, vk, true) != 0;
+        const auto decision = key(ctx, vk, true);
+        *eat = decision != 0;
+        if (*eat) {
+            probe.key = vk;
+            probe.source = engine.source;
+            probe.revision = revision;
+            probe.code = decision;
+            probe.context = ctx;
+            if (decision == startTask || decision == toggleTask) probe.route = prefs.route;
+        }
         if (supported && manager && !editing) {
             prefs.track(vk, flags);
             if (mod && !(flags & (1L << 30)) && !composition && !engine.privateMode && !uiOnly &&
@@ -855,7 +1175,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
                     *eat = FALSE;
                     waitingModifier = ctx;
                     taskOwner = GetFocus();
-                    gesture.arm(mod, action == toggleTask);
+                    gesture.arm(mod, action == toggleTask, prefs.route);
                     if (!taskOwner || (gesture.hold() && !armTaskTimer(ActionGesture::holdMs))) stopTask();
                 }
             }
@@ -864,41 +1184,39 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     }
     HRESULT STDMETHODCALLTYPE OnKeyDown(ITfContext *ctx, WPARAM vk, LPARAM flags, BOOL *eat) override {
         *eat = FALSE;
-        if (editing)
+        auto tested = std::exchange(probe, Probe{});
+        if (editing || !manager || !supported || restricted(ctx)) return S_OK;
+        if (tested.code && (tested.key != vk || tested.context.Get() != ctx ||
+                            tested.source != engine.source || tested.revision != revision))
             return S_OK;
         if (context && context.Get() != ctx)
             cancel();
         if (taskCaret) {
             if (pluginTask.reviewing()) {
                 *eat = TRUE;
-                if (pluginTask.converting()) {
-                    if (vk == VK_BACK && reviewConversion(INK_BACK)) return S_OK;
-                    if (vk == VK_RETURN && reviewConversion(INK_ENTER)) return S_OK;
-                    if (vk == VK_PRIOR && reviewConversion(INK_PREV)) return S_OK;
-                    if (vk == VK_NEXT && reviewConversion(INK_NEXT)) return S_OK;
-                }
+                unsigned op = 0;
+                std::string input;
                 switch (vk) {
-                case VK_ESCAPE: cancel(); break;
-                case VK_RETURN: pluginTask.edit(EditTask::Accept); break;
-                case VK_BACK: pluginTask.edit(EditTask::Back); break;
-                case VK_DELETE: pluginTask.edit(EditTask::Remove); break;
-                case VK_LEFT: pluginTask.edit(EditTask::Left); break;
-                case VK_RIGHT: pluginTask.edit(EditTask::Right); break;
-                case VK_HOME: pluginTask.edit(EditTask::Home); break;
-                case VK_END: pluginTask.edit(EditTask::End); break;
+                case VK_ESCAPE: op = INK_ESC; break;
+                case VK_RETURN: op = INK_ENTER; break;
+                case VK_BACK: op = INK_BACK; break;
+                case VK_DELETE: op = INK_DELETE; break;
+                case VK_LEFT: op = INK_LEFT; break;
+                case VK_RIGHT: op = INK_RIGHT; break;
+                case VK_HOME: op = INK_HOME; break;
+                case VK_END: op = INK_END; break;
+                case VK_PRIOR: op = INK_PREV; break;
+                case VK_NEXT: op = INK_NEXT; break;
                 default: {
                     BYTE state[256];
                     WCHAR chars[8];
-                    char bytes[32];
                     if (!GetKeyboardState(state)) break;
                     int n = ToUnicode(UINT(vk), (flags >> 16) & 255, state, chars, 8, 4);
-                    if (n <= 0 || chars[0] < 32) break;
-                    int len = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, chars, n, bytes, 32, nullptr, nullptr);
-                    if (len == 1 && (pluginTask.converting() || (chinese && bytes[0] >= 'a' && bytes[0] <= 'z'))
-                        && reviewConversion(unsigned(bytes[0]))) return S_OK;
-                    if (len > 0) pluginTask.edit(EditTask::Letter, std::string(bytes, len));
+                    if (n > 0 && chars[0] >= 32) input = utf8Text(std::wstring(chars, n));
                 }
                 }
+                if (!pluginTask.reviewKey(op, input, chinese,
+                        [this](unsigned code) { return reviewConversion(code); })) cancel();
                 return S_OK;
             }
             if (pluginTask.held(unsigned(vk))) {
@@ -916,7 +1234,8 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             cancel();
             if (vk == VK_ESCAPE) { *eat = TRUE; return S_OK; }
         }
-        auto code = key(ctx, vk);
+        const auto code = tested.code ? tested.code : key(ctx, vk);
+        if (!tested.route.empty()) prefs.route = std::move(tested.route);
         if (code == startTask || code == toggleTask) {
             if (flags & (1L << 30)) { *eat = TRUE; return S_OK; }
             auto result = edit(ctx, client, TF_ES_READ | TF_ES_SYNC, [this, ctx, vk, code](TfEditCookie ec) {
@@ -932,7 +1251,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             try {
                 if (!(flags & (1L << 30))) {
                     if (code == toggleMode)
-                        switchLanguage(ctx);
+                        switchLanguage(ctx, !chinese);
                     else {
                         cancel();
                         engine.privateMode = !engine.privateMode;
@@ -948,14 +1267,21 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             return S_OK;
         }
         editing = true;
+        const auto beforeWrite = writes;
         // No engine mutation during OnTestKeyDown or without a TSF write lock.
-        auto hr = edit(ctx, client, TF_ES_SYNC, [this, ctx, code](TfEditCookie ec) {
+        auto before = revision;
+        auto source = engine.source;
+        auto hr = edit(ctx, client, TF_ES_SYNC, [this, ctx, code, before, source](TfEditCookie ec) {
+            if (ctx != focused.Get() || GetFocus() != focusedWindow ||
+                source != engine.source || revision != before) return S_FALSE;
             return process(ctx, ec, code);
         });
         editing = false;
-        *eat = hr == S_OK;
-        if (FAILED(hr))
+        *eat = hr == S_OK || writes != beforeWrite;
+        if (FAILED(hr) && source == engine.source) {
+            if (!fault) report(Request);
             cancel();
+        }
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext *ctx, WPARAM vk, LPARAM flags, BOOL *eat) override {
@@ -970,7 +1296,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             } else if (pending.Get() == ctx && !composition && !pluginTask.active()) {
                 try {
                     prefs.refresh(chinese);
-                    if (prefs.pluginAction(mod) != toggleTask) return S_OK;
+                    if (prefs.pluginAction(mod) != toggleTask || !gesture.matches(prefs.route)) return S_OK;
                 } catch (...) { return S_OK; }
                 auto hr = edit(ctx, client, TF_ES_READ | TF_ES_SYNC, [this, ctx, mod](TfEditCookie ec) {
                     return startEditTask(ctx, ec, mod, true);
@@ -1001,7 +1327,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         }
         if (supported && manager && !editing && prefs.released(vk, flags, true) && !restricted(ctx)) {
             try {
-                switchLanguage(ctx);
+                switchLanguage(ctx, !chinese);
                 *eat = TRUE;
             } catch (...) {}
         }
@@ -1011,13 +1337,21 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         *eat = FALSE;
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie, ITfComposition *old) override {
-        if (old == composition.Get())
+    HRESULT STDMETHODCALLTYPE OnCompositionTerminated(TfEditCookie ec, ITfComposition *old) override {
+        if (old && old == composition.Get()) {
+            ComPtr<ITfRange> r;
+            if (!lastPage.panelPreedit && !lastPage.display.empty() && SUCCEEDED(old->GetRange(r.GetAddressOf())))
+                markReading(ec, r.Get());
             reset();
+        }
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnEndEdit(ITfContext *ctx, TfEditCookie ec, ITfEditRecord *) override {
-        if (!editing && taskCaret && ctx == context.Get()) { cancel(); return S_OK; }
+        if (!editing && taskCaret && ctx == context.Get()) {
+            // An asynchronous preview can generate its own end-edit notification.
+            if (!atTaskCaret(ctx, ec)) cancel(TF_ES_ASYNC);
+            return S_OK;
+        }
         if (editing || !composition || ctx != context.Get()) return S_OK;
         // This is a read-only lock. Never edit a new selection on behalf of
         // the old composition, even when the application moved the caret.
@@ -1035,9 +1369,13 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnLayoutChange(ITfContext *ctx, TfLayoutCode code, ITfContextView *) override {
-        if (editing || !composition || ctx != context.Get()) return S_OK;
+        if ((!taskCaret && !composition) || ctx != context.Get()) return S_OK;
+        if (taskCaret && code == TF_LC_DESTROY) { cancel(); return S_OK; }
+        if (editing && code != TF_LC_DESTROY) return S_OK;
         if (code == TF_LC_DESTROY) {
             ++revision;
+            anchorKind = caret::Hidden;
+            report();
             panel.hide();
             endCandidates();
             return S_OK;
@@ -1046,7 +1384,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         if (pendingLayout == id) return S_OK;
         pendingLayout = id;
         ComPtr<Tip> keep(this);
-        auto hr = edit(ctx, client, TF_ES_READ | TF_ES_ASYNCDONTCARE, [this, keep, ctx, id](TfEditCookie ec) {
+        auto hr = edit(ctx, client, TF_ES_READ | TF_ES_ASYNCDONTCARE, [this, keep, ctx, id, held=ComPtr<ITfContext>(ctx)](TfEditCookie ec) {
             if (pendingLayout != id) return S_FALSE;
             pendingLayout = 0;
             if (editing || revision != id || ctx != context.Get()) return S_FALSE;
@@ -1055,9 +1393,31 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             if (ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n) == S_OK && n && sel.range) {
                 ComPtr<ITfRange> caret;
                 caret.Attach(sel.range);
+                if (taskCaret && id == revision) {
+                    if (!atTaskCaret(ctx, ec)) { cancel(); return S_FALSE; }
+                    auto sample = caret::read(ctx, ec, caret.Get(), composition.Get());
+                    if (revision != id) return S_FALSE;
+                    taskVisible = bool(sample);
+                    anchorKind = sample.kind;
+                    report();
+                    if (!taskVisible) {
+                        panel.hide();
+                        if (pluginTask.reviewing()) cancel();
+                    } else {
+                        taskAnchor = sample.rect;
+                        showTask(taskLabel);
+                    }
+                    return S_OK;
+                }
                 if (id == revision && !candidates && !lastPage.words.empty())
                     publishCandidates(ctx, lastPage);
                 if (id == revision) locate(ctx, ec, caret.Get());
+            } else if (id == revision) {
+                taskVisible = false;
+                panel.hide();
+                anchorKind = caret::Hidden;
+                report();
+                if (pluginTask.reviewing()) cancel();
             }
             return S_OK;
         });
@@ -1070,21 +1430,12 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         focus(foreground != FALSE);
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr *next, ITfDocumentMgr *old) override {
-        if (next != old) {
-            focus(false);
-            if (next) focus(true);
-        }
+    HRESULT STDMETHODCALLTYPE OnSetFocus(ITfDocumentMgr *next, ITfDocumentMgr *) override {
+        focus(next != nullptr);
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext *ctx) override {
-        if (ctx != context.Get()) cancel();
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext *ctx) override {
-        if (ctx == context.Get()) cancel();
-        return S_OK;
-    }
+    HRESULT STDMETHODCALLTYPE OnPushContext(ITfContext *) override { focus(true); return S_OK; }
+    HRESULT STDMETHODCALLTYPE OnPopContext(ITfContext *) override { focus(true); return S_OK; }
     HRESULT STDMETHODCALLTYPE OnInitDocumentMgr(ITfDocumentMgr *) override { return S_OK; }
     HRESULT STDMETHODCALLTYPE OnUninitDocumentMgr(ITfDocumentMgr *) override { return S_OK; }
 };

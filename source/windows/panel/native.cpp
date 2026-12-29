@@ -46,7 +46,7 @@ void NativePanel::show(HWND owner, RECT anchor, const Frame &page) {
 }
 
 void NativePanel::showText(HWND owner, RECT anchor, std::wstring text) {
-    auto scale = GetDpiForWindow(owner);
+    auto scale = anchorDpi(owner, anchor);
     if (!IsWindow(window) || GetWindow(window, GW_OWNER) != owner || scale != dpi) {
         hide();
         dpi = scale ? scale : 96;

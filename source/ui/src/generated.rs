@@ -295,9 +295,13 @@ pub const BUILTIN_FIELDS: &[&str] = &[
     "strike",
     "href",
 ];
-pub(crate) fn options(port: crate::interaction::Port) -> ScriptOptions {
+pub(crate) fn options(
+    port: crate::interaction::Port,
+    fonts: crate::typography::Typography,
+) -> ScriptOptions {
     ScriptOptions::new()
         .strict_props(true)
+        .node(fonts.node())
         .node(crate::windows::region())
         .node(crate::frames::node(port.clone()))
         .node(

@@ -1,17 +1,25 @@
 // Generated from bindings/spec/protocol.json.
 #pragma once
-#define INK_PIPE_NAME L"InkFlow-v9-"
+#define INK_PIPE_NAME L"InkFlow-v11-"
 #define INK_PANEL_NAME L"InkFlow-Panel-v6-"
 #define INK_REQUEST_BYTES 21
-#define INK_REPLY "IF09"
-#define INK_CONTEXT "IFC9"
+#define INK_REPLY "IF11"
+#define INK_CONTEXT "IC11"
 #define INK_MAX_BYTES 131072
+#define INK_TRAY_CLASS L"InkFlow.Tray.6"
+#define INK_SAMPLE_PANEL_PID 32836
+#define INK_SAMPLE_RECOVERY 32837
+#define INK_SAMPLE_QUEUE_FULL 32838
+#define INK_SAMPLE_TIMEOUT 32839
+#define INK_SAMPLE_FRAME 32840
 #define INK_PIPE_MODE_ZH 65536
 #define INK_PIPE_MODE_EN 65537
 #define INK_PIPE_TEXT_PRESS 65538
 #define INK_PIPE_DELETE_PRESS 65539
 #define INK_PIPE_ENTER_PRESS 65540
 #define INK_PIPE_COMMITTED 65541
+#define INK_PIPE_FOCUS 65542
+#define INK_PIPE_BLUR 65543
 #define INK_PIPE_HANDLED 1
 #define INK_PIPE_TRAILING 2
 #define INK_PIPE_HAS_NEXT 4

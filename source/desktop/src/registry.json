@@ -1,4 +1,11 @@
 {
+  "window_rule": {
+    "key": "app|class or app|class|exact root title. Class and title are case sensitive. Do not include a live title unless explicitly configured.",
+    "app": "UTF-8 basename, ASCII lowercase, omit .exe, 1-128 bytes. ASCII accepts a-z 0-9 . _ -.",
+    "policy": "Use inherit to keep application language, -native to force native candidates, :inline or :panel to override preedit. Omitted fields inherit.",
+    "priority": "application < exact focused class < exact focused class and title",
+    "example": {"editor|Edit":"inherit:panel"}
+  },
   "settings": {
     "ui_language": {
       "title": "界面语言",

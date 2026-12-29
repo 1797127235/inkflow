@@ -121,13 +121,23 @@ fn open(
 pub(super) fn run(paths: Paths) -> Option<()> {
     let mut route = String::new();
     io::stdin().read_line(&mut route).ok()?;
-    let (key, app) = route.trim_end_matches('\n').split_once('/')?;
+    let (flags, binding) = route.trim_end().split_once(' ')?;
+    let (view, bits) = flags.split_at_checked(flags.len().checked_sub(2)?)?;
+    if !matches!(view, "rune" | "auxiliary") || !bits.bytes().all(|b| matches!(b, b'0' | b'1')) {
+        return None;
+    }
+    let target = json!({
+        "view":view, "preedit":bits.starts_with('1'),
+        "position":if bits.ends_with('1') {"verified"} else {"unknown"}
+    });
+    let (key, target_scope) = binding.split_once('/')?;
+    let (app, revision) = target_scope.split_once('/')?;
     let mut parts = key.split('.');
     let (trigger, id, name) = (parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() || !project::valid_id(name) {
         return None;
     }
-    let (kind, text) = execute(&paths, id, name, trigger, app, None)?;
+    let (kind, text) = execute(&paths, id, name, trigger, app, target, None, Some(revision))?;
     write_editor(kind, &text)
 }
 
@@ -177,7 +187,7 @@ pub(super) fn invoke(
     thread::Builder::new()
         .name("plugin-action".into())
         .spawn(move || {
-            let result = match execute(&paths, &id, &name, &trigger, &app, Some(call)) {
+            let result = match execute(&paths, &id, &name, &trigger, &app, V::Null, Some(call), None) {
                 Some(('D' | 'V', value)) => Ok(V::String(value)),
                 Some(('X', _)) => Err("cancelled"),
                 _ => Err("action_failed"),
@@ -193,10 +203,12 @@ fn execute(
     name: &str,
     trigger: &str,
     app: &str,
+    target: V,
     call: Option<Call>,
+    revision: Option<&str>,
 ) -> Option<(char, String)> {
     let mut seen = paths.catalog_stamp();
-    let book = project::read(&paths.home)?;
+    let book = project::load_revision(&paths.home,revision).ok()?;
     let source = &book["items"][id];
     if !project::enabled(&book, id, app)
         || source["actions"][name]["trigger"] != trigger
@@ -210,6 +222,20 @@ fn execute(
     }
     let scope = format!("action-{name}");
     let mut instance = Instance::new(paths, &book, id, &scope, app)?;
+    let rune = target["view"] == "rune";
+    if call.is_none() {
+        for required in source["requires"].as_array().into_iter().flatten() {
+            let missing = match required.as_str()? {
+                "task_view" => !rune,
+                "preedit" => target["preedit"] != true,
+                _ => false,
+            };
+            if missing {
+                instance.report.error("target_unavailable", required.as_str()?);
+                return finish(&mut instance, 'X', "");
+            }
+        }
+    }
     let (tx, rx) = mpsc::sync_channel(32);
     let (send, messages) = mpsc::sync_channel(128);
     let mut local_port = None;
@@ -250,7 +276,7 @@ fn execute(
     let mut audio = None;
     let mut job = None::<(Pending, String, Option<u32>)>;
     let mut event = Some(
-        json!({"type":"action","edge":"press","name":name,"trigger":trigger,"application":app}),
+        json!({"type":"action","edge":"press","name":name,"trigger":trigger,"application":app,"target":target}),
     );
     if let Some(c) = &call {
         let e = event.as_mut()?;
@@ -309,7 +335,7 @@ fn execute(
                 }
             }
             instance.dispatch_socket(&paths.work, &r, &mut audio);
-            if r["view"] == "task" && instance.source["views"]["task"].is_object() {
+            if rune && r["view"] == "task" && instance.source["views"]["task"].is_object() {
                 showing = true;
                 line(
                     'A',
@@ -318,8 +344,16 @@ fn execute(
                         .view(project::view_id(&instance.source, "task")),
                 )?;
             }
-            if let Some(text) = r["text"].as_str() {
-                line('P', text)?;
+            // Intermediate output has two independent destinations. In particular,
+            // the terminal edit's text must never briefly become a preedit.
+            for (field, tag) in [("overlay", 'O'), ("preedit", 'P')] {
+                if let Some(value) = r.get(field) {
+                    if tag == 'P' && call.is_none() && target["preedit"] != true && value != "" {
+                        instance.report.error("target_unavailable", field);
+                        return finish(&mut instance, 'X', "");
+                    }
+                    line(tag, value.as_str()?)?;
+                }
             }
             if let Some(level) = r["level"].as_u64() {
                 line('L', &level.min(100).to_string())?;
@@ -389,8 +423,9 @@ fn execute(
                 job = None;
                 continue;
             }
-            if let Ok(progress) = pending.progress.try_recv() {
-                line('P', &progress)?;
+            if let Ok(body) = pending.progress.try_recv() {
+                event = Some(json!({"type":"job.progress","name":name,"index":index,"body":body}));
+                continue;
             }
         }
         if !last_was_socket
@@ -428,7 +463,7 @@ fn execute(
                 }
                 if waiting.is_none() {
                     event = Some(
-                        json!({"type":"action","edge":"release","name":name,"trigger":trigger}),
+                        json!({"type":"action","edge":"release","name":name,"trigger":trigger,"target":target}),
                     );
                 }
             }

@@ -10,15 +10,19 @@ use crate::{
 use rune::{AppSpec, Cx, El, Key, KeyEvent, SharedWindowSpec, Tx};
 use rune_psychoscript::{Data, Script};
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+};
 
 struct State {
     script: Script,
     port: Port,
     primary: String,
-    root: std::path::PathBuf,
+    startup: Arc<OnceLock<rune::Waker>>,
     last: Option<String>,
     messages: Option<std::sync::mpsc::Receiver<String>>,
+    sender: Option<std::sync::mpsc::SyncSender<String>>,
 }
 fn view(state: &State, cx: &mut Cx<State>) -> El {
     let name = cx.window_key().unwrap_or(&state.primary);
@@ -72,6 +76,23 @@ fn visibility(state: &mut State, value: bool, tx: &mut Tx) {
     window_event(state, tx, "visibility", value)
 }
 
+fn rest(state: &mut State, _: &mut Tx) -> bool {
+    state.script.trim_idle();
+    sample(state, true);
+    false
+}
+fn sample(state: &State, idle: bool) {
+    if let Some(id) = state.port.plugin_id() {
+        let mut snapshot = if idle {
+            crate::memory::script(&state.script)
+        } else {
+            // Avoid walking the VM's allocation tables on an animation frame.
+            serde_json::json!({"scriptLiveBytes":state.script.memory()})
+        };
+        snapshot["rendererBytes"] = state.port.windows().gpu_bytes().into();
+        crate::memory::publish(&format!("window-{id}"), snapshot);
+    }
+}
 fn reply(ok: bool) {
     use std::io::Write;
     let event = if ok { "window.loaded" } else { "window.failed" };
@@ -82,18 +103,27 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
     state.port.settle(Some(0), &Value::Null);
     let mut changed = false;
     if let Some(messages) = &state.messages {
-        for msg in messages.try_iter().take(16) {
+        for (index, msg) in messages.try_iter().take(16).enumerate() {
+            // Several sends can collapse into one wake. Schedule the next
+            // batch even if every item in this batch was a reload or invalid.
+            if index == 15 {
+                tx.request_poll();
+            }
             let Ok(packet) = serde_json::from_str::<Value>(&msg) else {
                 continue;
             };
             if let Some(key) = packet["reload"].as_str() {
-                let ok = Bundle::load(&state.root, key)
-                    .is_ok_and(|b| state.script.reload(b.files).is_ok());
+                let ok = Bundle::plugin(key, true).is_ok_and(|b| {
+                    if state.script.reload(b.files).is_err() {
+                        return false;
+                    }
+                    state.port.project_window(key, b.jobs);
+                    true
+                });
                 reply(ok);
                 if !ok {
                     continue;
                 }
-                state.port.project_window(key);
                 changed = true;
             } else if let Some(value) = packet.get("frame") {
                 state.last = Some(value.to_string());
@@ -106,16 +136,9 @@ fn poll(state: &mut State, now: f64, tx: &mut Tx) -> bool {
                     .fire("message", [Data::String(snapshot.clone())]);
             }
         }
-        tx.wake_after(Duration::from_millis(32));
     }
-    if let Some(ready) = state.port.refresh_frames() {
-        changed |= ready;
-        tx.wake_after(Duration::from_millis(12));
-    }
+    changed |= state.port.refresh_frames().unwrap_or(false);
     changed |= state.script.poll(now, tx);
-    if state.port.busy() {
-        tx.wake_after(Duration::from_millis(20));
-    }
     changed
 }
 
@@ -163,48 +186,66 @@ pub fn launch(root: &Path, work: &Path, id: &str) -> Result<(), String> {
     };
     let port = Port::default();
     port.connect(work);
-    let messages = if id.starts_with("plugin-") {
-        use std::io::BufRead;
-        port.project_window(id);
+    // A module may start a service before Rune installs its event-loop waker.
+    // Keep those calls connected, then poll once for already completed ones.
+    let startup = Arc::new(OnceLock::<rune::Waker>::new());
+    let ready = startup.clone();
+    port.set_waker(Arc::new(move || {
+        if let Some(wake) = ready.get() {
+            wake();
+        }
+    }));
+    let (sender, messages) = if id.starts_with("plugin-") {
+        port.project_window(id, bundle.jobs.clone());
         let (tx, rx) = std::sync::mpsc::sync_channel(32);
-        std::thread::spawn(move || {
-            for line in std::io::stdin().lock().lines().map_while(Result::ok) {
-                if tx.send(line).is_err() {
-                    return;
-                }
-            }
-            std::process::exit(0);
-        });
-        Some(rx)
+        (Some(tx), Some(rx))
     } else {
         port.settle(Some(0), &inkflow_services::active_project(work));
-        None
+        (None, None)
     };
     let spec = AppSpec {
         setup: Some(|s: &mut State, waker| {
-            s.script.set_waker(waker);
-            if s.messages.is_some() {
-                reply(true)
+            let _ = s.startup.set(waker.clone());
+            s.port.set_waker(waker.clone());
+            s.script.set_waker(waker.clone());
+            waker();
+            if let Some(tx) = s.sender.take() {
+                std::thread::spawn(move || {
+                    use std::io::BufRead;
+                    for line in std::io::stdin().lock().lines().map_while(Result::ok) {
+                        if tx.send(line).is_err() {
+                            return;
+                        }
+                        waker();
+                    }
+                    std::process::exit(0);
+                });
+                reply(true);
             }
         }),
         poll: Some(poll),
         on_key: Some(key),
         ..AppSpec::without_init(title(first), points((first.width, first.height)), view)
     };
+    // Each native application runs in its own process, including its shared windows.
+    let fonts = crate::typography::Typography::load(&bundle.manifest, bundle.images(), rune_text::add_font)?;
     let shader = bundle.shader_node(&bundle.pixels()?, false)?;
+    // The shader node owns decoded images. Drop the compressed asset bundle
+    // before entering the long-lived event loop.
+    let files = bundle.into_files();
     let shared = port.clone();
-    let root = root.to_owned();
     let mut app = spec.with_init(move || State {
         script: Script::with_options(
             "inkflow-app",
-            bundle.files,
-            crate::options(shared.clone()).node(shader),
+            files,
+            crate::options(shared.clone(),fonts).node(shader),
         ),
         port: shared,
         primary,
-        root,
+        startup,
         last: None,
         messages,
+        sender,
     });
     let registry = port.windows();
     let control = app.handle();
@@ -215,6 +256,12 @@ pub fn launch(root: &Path, work: &Path, id: &str) -> Result<(), String> {
     let name = first.surface.clone();
     let mut opacity = first.opacity;
     app = app
+        .on_rest(rest)
+        .on_active_trim(|state, _| {
+            state.script.with_session(|vm| vm.gc_step());
+            sample(state, false);
+            false
+        })
         .window_key(first.surface.clone())
         .window_options(windows::options(first))
         .on_focus(focus)

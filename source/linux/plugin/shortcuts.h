@@ -8,8 +8,8 @@ class Shortcuts : public Keymap<fcitx::Key> {
     using Key = fcitx::Key;
 
   public:
-    void reload(const std::string &base) {
-        load(base, [](const std::string &value) -> std::optional<Key> {
+    void reload(const RuntimeBindings &snapshot) {
+        load(snapshot, [](const std::string &value) -> std::optional<Key> {
             auto key = Key(value);
             // Shift+letter is normalised to the *supplied* case by Fcitx.
             if (key.states().test(fcitx::KeyState::Shift) && key.sym() >= FcitxKey_a &&

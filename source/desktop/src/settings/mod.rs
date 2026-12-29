@@ -1,5 +1,6 @@
 //! Native Rune preferences. The window owns view state only; Store owns persisted data.
 use anyhow::{Context, Result, ensure};
+use inkflow_desktop::Frontend;
 use inkflow_desktop::collections::{PackMode, PackPreview};
 use inkflow_desktop::locale::{self, message, tr};
 use inkflow_desktop::{application_policy as rule, split_rule, DEFAULT, REG, SCOPES, Store, dump, health, put, read, themes, timestamp};
@@ -55,6 +56,13 @@ const LANG: [(&str, &str); 4] = [
     ("en", "英文"),
     ("remember", "记住上次"),
 ];
+fn languages(key: &str) -> Items {
+    let mut list = pairs(&LANG);
+    if cfg!(windows) && key.contains('|') {
+        list.insert(0, ("inherit".into(), "沿用应用语言".into()));
+    }
+    list
+}
 type Items = Vec<(String, String)>;
 struct Menu {
     key: String,
@@ -100,7 +108,7 @@ struct State {
     plugins: V,
     has_undo: bool,
     installed: bool,
-    ibus: bool,
+    frontend: Frontend,
     menu: Option<Menu>,
     dialog: Option<Dialog>,
     note: String,
@@ -124,6 +132,7 @@ impl State {
     fn new() -> Self {
         let db = Store::locate().expect("InkFlow directory");
         let mut s = Self {
+            frontend: db.frontend(),
             db,
             handle: None,
             page: 0,
@@ -134,7 +143,6 @@ impl State {
             programs: V::Null,
             has_undo: false,
             installed: false,
-            ibus: false,
             menu: None,
             dialog: None,
             note: String::new(),
@@ -168,7 +176,7 @@ impl State {
             self.db.initialize()?;
         }
         let snapshot = self.db.settings_snapshot(self.page == 3
-            && Store::supported(self.db.ibus(), "settings", "renderer"))?;
+            && self.db.frontend().rune_panel())?;
         self.p = snapshot.preferences;
         self.perm = snapshot.permissions;
         self.plugins = snapshot.plugins;
@@ -176,14 +184,11 @@ impl State {
         self.has_undo = snapshot.has_undo;
         locale::select(self.p["settings"]["ui_language"].as_str().unwrap_or("auto"));
         self.installed = self.db.installed();
-        #[cfg(not(windows))]
-        {
-            self.ibus = self.db.ibus();
-        }
+        self.frontend = self.db.frontend();
         if let Some((active, mut choices)) = snapshot.theme {
             self.active = active;
             for (id, label) in &mut choices {
-                if themes::STOCK.contains(&id.as_str()) || id == "moonrise" {
+                if themes::STOCK.contains(&id.as_str()) {
                     *label = tr(label).to_owned();
                 }
             }
@@ -301,7 +306,7 @@ impl State {
         );
     }
     fn diagnose(&mut self, restart: bool) {
-        if self.ibus {
+        if !self.frontend.rune_panel() {
             return;
         }
         self.job(
@@ -438,7 +443,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     #[cfg(not(windows))]
     if !s.installed {
         sidebar = sidebar.child(primary("安装输入法", |s, _| {
-            s.dialog = Some(Dialog::Install { ibus: s.ibus })
+            s.dialog = Some(Dialog::Install { ibus: s.frontend == Frontend::IBus })
         }));
     }
     sidebar = sidebar.child(nav("帮助", "help", 9, s.page == 9).h(nav_height));

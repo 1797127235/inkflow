@@ -20,6 +20,8 @@ use inkflow_schema::schemes;
 pub mod lexicon;
 pub mod locale;
 mod programs;
+mod frontend;
+pub use frontend::Frontend;
 mod plugins;
 mod packages;
 pub mod operations;
@@ -59,6 +61,19 @@ static POLICIES: LazyLock<Vec<String>> = LazyLock::new(|| {
 });
 fn valid_policy(value: &str) -> bool {
     POLICIES.iter().any(|p| p == value)
+}
+pub fn valid_rule_key(key: &str) -> bool {
+    if valid_app(key) { return true; }
+    if !cfg!(windows) { return false; }
+    let mut parts = key.split('|');
+    let field = |s: &str| !s.is_empty() && s.len() <= 512 && !s.chars().any(char::is_control);
+    valid_app(parts.next().unwrap_or_default()) && parts.next().is_some_and(field)
+        && parts.next().is_none_or(field) && parts.next().is_none()
+}
+fn valid_rule(key: &str, value: &str) -> bool {
+    valid_rule_key(key) && (valid_policy(value) || (key.contains('|')
+        && matches!(value, "inherit:panel" | "inherit:inline" | "inherit-native" |
+                           "inherit-native:panel" | "inherit-native:inline" | "inherit")))
 }
 pub fn split_rule(value: &str) -> (&str, bool, &str) {
     let (rule, preedit) = value.split_once(':').unwrap_or((value, "inherit"));
@@ -107,7 +122,11 @@ pub static REG: LazyLock<V> = LazyLock::new(|| {
     #[cfg(windows)]
     let reg = {
         let mut r = reg;
-        windows::omit_unsupported(&mut r);
+        for group in ["settings", "shortcuts"] {
+            if let Some(fields) = r[group].as_object_mut() {
+                fields.retain(|key, _| Frontend::Tsf.supports(group, key));
+            }
+        }
         r
     };
     reg
@@ -407,23 +426,16 @@ impl Store {
         validate_keys(&p["shortcuts"])?;
         let rules = self.read_saved("applications.json")?;
         if let Some(map) = rules.as_object() {
-            ensure!(map.iter().all(|(k,v)| valid_app(k)
-                && v.as_str().is_some_and(valid_policy)), "applications.json 格式无效");
+            ensure!(map.iter().all(|(k,v)| v.as_str().is_some_and(|policy| valid_rule(k, policy))), "applications.json 格式无效");
             p["applications"] = rules;
         }
         self.collections(&mut p)?;
         Ok(p)
     }
-    pub fn ibus(&self) -> bool {
-        cfg!(target_os = "linux") && self.base.join("ibus/inkflow.xml").is_file()
-    }
-    pub fn supported(ibus: bool, group: &str, name: &str) -> bool {
-        !ibus || !matches!((group, name), ("settings", "paired" | "reselect" | "renderer") | ("shortcuts", "remove" | "width" | "reselect"))
-    }
     pub fn describe(&self, export: bool) -> Result<V> {
         let _guard = self.lock()?;
         self.require("enabled")?;
-        let ibus = self.ibus();
+        let frontend = self.frontend();
         let perm = self.permissions()?;
         let data = self.prefs()?;
         let book = self.book()?;
@@ -435,14 +447,14 @@ impl Store {
             }
             out["runtime"] = json!({
                 "platform":std::env::consts::OS,"version":env!("CARGO_PKG_VERSION"),
-                "frontend":if cfg!(windows) {"tsf"} else if ibus {"ibus"} else {"fcitx5"},
-                "rune_supported":!ibus,"theme_api":themes::panel::THEME_API,
-                "page_limit":if ibus {themes::panel::IBUS_PAGE_LIMIT} else {themes::panel::MAX_CANDIDATES},
-                "rune":{"native_views":!ibus,"pointer":!ibus,"scheme_actions":!ibus,
-                    "service_promises":!ibus,"text_commit":!ibus,"sdk":"project_sdk","kind":"ui",
+                "frontend":frontend.name(),"task_view":frontend.task_view(),"current_target":"unknown",
+                "rune_supported":frontend.rune_panel(),"theme_api":themes::panel::THEME_API,
+                "page_limit":frontend.page_limit(),
+                "rune":{"native_views":frontend.rune_panel(),"pointer":frontend.rune_panel(),"scheme_actions":frontend.rune_panel(),
+                    "service_promises":frontend.rune_panel(),"text_commit":frontend.rune_panel(),"sdk":"project_sdk","kind":"ui",
                     "entry_extensions":["js","jsx","ts","tsx"],"native_windows":true,
                     "element_shader":{"language":"WGSL","node":"imeShader","requires_gpu":true,
-                        "candidate_panel":!ibus,"native_windows":true},
+                        "candidate_panel":frontend.rune_panel(),"native_windows":true},
                     "shared_windows":true,"window_keys":true,"launch":"project_launch"},
                 "rime":{"personal_schemes":true,"lua":true,"sdk":"project_sdk","kind":"rime"},
                 "renderer_report":if perm["diagnostics"]==true {health::summary().ok()} else {None},
@@ -452,7 +464,10 @@ impl Store {
             #[cfg(windows)]
             {
                 out["runtime"]["tsf"] = json!({
-                    "candidate_ui":"ITfCandidateListUIElement",
+                    "candidate_ui":"ITfCandidateListUIElementBehavior",
+                    "integration":"ITfIntegratableCandidateListUIElement",
+                    "operations":["highlight","finalize","abort","page","commit_raw"],
+                    "mode":"TSF compartments and language bar",
                     "scope":"current_rime_page",
                     "owner":"Application chooses via BeginUIElement. If it draws, InkFlow hides its panel and uses inline preedit."
                 });
@@ -481,7 +496,7 @@ impl Store {
         }
         for (name, desc) in REG["settings"].as_object().unwrap() {
             let scope = desc["scope"].as_str().unwrap_or("local");
-            if !Self::supported(ibus, "settings", name) || !SCOPES.contains(&scope) || perm[scope] != true {
+            if !frontend.supports("settings", name) || !SCOPES.contains(&scope) || perm[scope] != true {
                 continue;
             }
             let v = &data["settings"][name];
@@ -505,7 +520,7 @@ impl Store {
         }
         if perm["shortcuts"] == true {
             for (k, v) in data["shortcuts"].as_object().unwrap() {
-                if !Self::supported(ibus, "shortcuts", k) {
+                if !frontend.supports("shortcuts", k) {
                     continue;
                 }
                 out["shortcuts"][k] = if export {
@@ -518,7 +533,7 @@ impl Store {
         if perm["applications"] == true {
             if !export || !empty(&data["applications"]) {
                 out["applications"] = data["applications"].clone();
-                if ibus {
+                if !frontend.rune_panel() {
                     for rule in out["applications"].as_object_mut().unwrap().values_mut() {
                         *rule = json!(language_policy(rule.as_str().unwrap()));
                     }
@@ -527,6 +542,9 @@ impl Store {
             if !export {
                 #[cfg(windows)]
                 {
+                    if frontend.supports("applications", "window") {
+                        out["window_rule"] = REG["window_rule"].clone();
+                    }
                     out["application_preedit"] = json!({
                         "syntax":"<language-and-renderer>[:inline|:panel]",
                         "example":{"editor":"remember:panel"},
@@ -536,7 +554,7 @@ impl Store {
                     });
                 }
                 out["policies"] = POLICIES.iter()
-                    .filter(|p| !ibus || !p.ends_with("native")).map(|p| json!(p)).collect();
+                    .filter(|p| frontend.rune_panel() || !p.ends_with("native")).map(|p| json!(p)).collect();
             }
         }
         collections::validate_scopes(&data)?;
@@ -592,41 +610,55 @@ impl Store {
         }
         self.publish_runtime(tx, p, fields)
     }
-    fn publish_keys(&self, tx: &mut Publication, p: &V, catalog: &V) -> Result<()> {
+    fn publish_bindings(&self, tx: &mut Publication, p: &V, catalog: &V, index: &V) -> Result<()> {
         let mut keys = p["shortcuts"].clone();
-        let ibus = self.ibus();
-        keys.as_object_mut().unwrap().retain(|k, _| Self::supported(ibus, "shortcuts", k));
-        tx.text("keys", plugins::bindings(&keys, catalog)?);
+        let frontend = self.frontend();
+        keys.as_object_mut().unwrap().retain(|k, _| frontend.supports("shortcuts", k));
+        let map = plugins::bindings(&keys, catalog)?;
+        let entry = self.plugin_object(index)?;
+        let s = &p["settings"];
+        let language = locale::resolve(s["ui_language"].as_str().context("无效界面语言")?);
+        let mut conf = format!("ui_language={language}\n");
+        for (k, v) in s.as_object().unwrap() {
+            if REG["settings"][k]["application"] == true && frontend.supports("settings", k) {
+                conf += &format!("{k}={}\n", encode(v));
+            }
+        }
+        #[cfg(windows)]
+        let mut window_id = 0u32;
+        for (app, rule) in p["applications"].as_object().unwrap() {
+            let value = rule.as_str().context("应用规则无效")?;
+            #[cfg(windows)]
+            if app.contains('|') {
+                window_id += 1;
+                conf += &format!("window.{window_id}={app}|{value}\n");
+                continue;
+            }
+            #[cfg(windows)]
+            let value = if let Some((base, mode)) = value.split_once(':') {
+                conf += &format!("preedit.{app}={mode}\n");
+                base
+            } else { value };
+            let value = if !frontend.rune_panel() { language_policy(value) } else { value };
+            conf += &format!("rule.{app}={value}\n");
+        }
+        let mut body = format!("catalog={entry}\n{conf}");
+        for line in map.lines() {
+            body += &format!("key.{line}\n");
+        }
+        body += "complete=1\n";
+        let revision = inkflow_plugins::resources::digest(body.as_bytes());
+        let snapshot = format!("revision={revision}\n{body}");
+        ensure!(snapshot.len() <= plugin_source::PROJECT_LIMIT as usize, "运行配置过大");
+        tx.text(plugin_source::CATALOG, snapshot);
         Ok(())
     }
     fn publish_runtime(&self, tx: &mut Publication, p: &V, fields: &V) -> Result<()> {
         let installed = self.installed();
-        let s = &p["settings"];
         let extended = collections::GROUPS.iter().any(|g| fields.get(*g).is_some());
-        if installed && fields.get("shortcuts").is_some()
-        {
-            self.publish_keys(tx, p, &self.plugin_book()?)?;
-        }
-        if fields.get("applications").is_some() || fields.get("settings").is_some() {
-            let ibus = self.ibus();
-            let language = locale::resolve(s["ui_language"].as_str().context("无效界面语言")?);
-            let mut conf = format!("ui_language={language}\n");
-            for (k, v) in s.as_object().unwrap() {
-                if REG["settings"][k]["application"] == true && Self::supported(ibus, "settings", k) {
-                    conf += &format!("{k}={}\n", encode(v));
-                }
-            }
-            for (app, rule) in p["applications"].as_object().unwrap() {
-                let value = rule.as_str().context("应用规则无效")?;
-                #[cfg(windows)]
-                let value = if let Some((base, mode)) = value.split_once(':') {
-                    conf += &format!("preedit.{app}={mode}\n");
-                    base
-                } else { value };
-                let value = if ibus { language_policy(value) } else { value };
-                conf += &format!("rule.{app}={value}\n");
-            }
-            tx.text("applications.conf", conf);
+        if ["shortcuts", "applications", "settings"].iter().any(|k| fields.get(*k).is_some()) {
+            let catalog = self.plugin_book()?;
+            self.publish_bindings(tx,p,&catalog,&plugin_source::references(&catalog))?;
         }
         if installed && (fields.get("settings").is_some() || extended) {
             Self::publish_input(tx, p, &self.book()?);
@@ -646,7 +678,7 @@ impl Store {
         lines
     }
     pub fn history(&self) -> Result<Vec<V>> {
-        match self.read_saved("ai-history.json")? {
+        match self.read_saved("history.json")? {
             V::Null => Ok(Vec::new()),
             V::Array(rows) => Ok(rows),
             _ => bail!("撤销记录格式无效"),
@@ -663,7 +695,7 @@ impl Store {
             dump(&json!(history)).len() <= 8_000_000,
             "修改过大，请分批操作"
         );
-        tx.json("ai-history.json", &json!(history));
+        tx.json("history.json", &json!(history));
         Ok(())
     }
     pub fn change(
@@ -689,7 +721,7 @@ impl Store {
         // IBus only exposes language. Preserve the renderer preference in
         // storage, including in the before/after values of an undo record.
         let mut patch = patch;
-        let language_only = remote && self.ibus();
+        let language_only = remote && !self.frontend().rune_panel();
         if language_only && let Some(rules) = patch.get_mut("applications").and_then(V::as_object_mut) {
             for (app, value) in rules {
                 if let Some(lang) = value.as_str() {
@@ -726,11 +758,11 @@ impl Store {
 
     fn access(&self, patch: &V) -> Result<()> {
         self.require("enabled")?;
-        let ibus = self.ibus();
+        let frontend = self.frontend();
         for (group, row) in patch.as_object().context("无效修改")? {
             if matches!(group.as_str(), "settings" | "shortcuts") {
                 for k in row.as_object().context("设置格式错误")?.keys() {
-                    ensure!(Self::supported(ibus, group, k), "当前输入框架不支持此项");
+                    ensure!(frontend.supports(group, k), "当前输入框架不支持此项");
                 }
             }
             if group == "settings" {
@@ -788,12 +820,12 @@ impl Store {
                         continue;
                     }
                     _ => {
-                        ensure!(valid_app(k), "无效的应用标识");
+                        ensure!(valid_rule_key(k), "无效的应用或窗口条件");
                         if v.is_null() {
                             new[group].as_object_mut().unwrap().remove(k);
                             continue;
                         }
-                        ensure!(v.as_str().is_some_and(valid_policy), "应用规则无效");
+                        ensure!(v.as_str().is_some_and(|policy| valid_rule(k, policy)), "应用规则无效");
                     }
                 }
                 new[group][k] = v.clone();

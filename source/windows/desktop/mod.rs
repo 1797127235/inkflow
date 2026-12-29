@@ -4,20 +4,6 @@ use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-// Limit the Windows registry to the options supported by TSF.
-pub fn omit_unsupported(reg: &mut V) {
-    for key in ["reselect", "paths", "numbers"] {
-        if let Some(settings) = reg["settings"].as_object_mut() {
-            settings.remove(key);
-        }
-    }
-    for key in ["width", "reselect"] {
-        if let Some(keys) = reg["shortcuts"].as_object_mut() {
-            keys.remove(key);
-        }
-    }
-}
-
 // Return a virtual key for the chord recorder. Function keys use the same
 // range as the common validator. The frontend reads the published VK codes.
 pub fn vk(key: &str) -> u32 {

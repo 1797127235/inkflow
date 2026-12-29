@@ -8,13 +8,62 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    rc::Rc,
+    sync::Arc,
     time::SystemTime,
 };
 
 pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 pub const PREFIX: &str = "assets/";
-pub const PACKAGE_LIMIT: u64 = 16 * 1024 * 1024;
+pub const FONT_BYTES: usize = 64 * 1024 * 1024;
+pub const PACKAGE_LIMIT: u64 = 104 * 1024 * 1024;
+
+pub fn is_font(name: &str) -> bool {
+    matches!(
+        name.rsplit_once('.'),
+        Some((_, "ttf" | "otf" | "ttc" | "woff2"))
+    )
+}
+
+#[derive(Default)]
+struct Budget {
+    images: usize,
+    fonts: usize,
+}
+impl Budget {
+    fn remaining(&self, name: &str) -> usize {
+        if is_font(name) {
+            FONT_BYTES - self.fonts
+        } else {
+            MAX_BYTES - self.images
+        }
+    }
+
+    fn check(&mut self, name: &str, bytes: &[u8]) -> Result<(), &'static str> {
+        if bytes.len() > self.remaining(name) {
+            return Err("E_ASSET_SIZE");
+        }
+        if is_font(name) {
+            let header = bytes.get(..4).ok_or("E_FONT_HEADER")?;
+            let valid = match name.rsplit_once('.').unwrap().1 {
+                "ttf" => header == [0, 1, 0, 0] || header == b"true",
+                "otf" => header == b"OTTO" || header == [0, 1, 0, 0],
+                "ttc" => header == b"ttcf",
+                "woff2" => header == b"wOF2",
+                _ => false,
+            };
+            if !valid {
+                return Err("E_FONT_HEADER");
+            }
+            self.fonts += bytes.len();
+        } else {
+            if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                return Err("E_PNG");
+            }
+            self.images += bytes.len();
+        }
+        Ok(())
+    }
+}
 
 pub fn safe_name(s: &str) -> bool {
     (1..=48).contains(&s.len())
@@ -87,13 +136,13 @@ fn validate_sources(files: &Value) -> Result<Value, &'static str> {
     Ok(manifest)
 }
 
-pub fn sources(files: &Value) -> Result<(Value, Images), &'static str> {
+pub fn sources(files: &Value) -> Result<(Value, Assets), &'static str> {
     let manifest = validate_sources(files)?;
     let images = from_files(files, &manifest)?;
     Ok((manifest, images))
 }
 
-pub fn directory(dir: &Path, previous: Option<&Images>) -> Result<(Value, Value, Images), String> {
+pub fn directory(dir: &Path, previous: Option<&Assets>) -> Result<(Value, Value, Assets), String> {
     if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Err("E_THEME_DIR".into());
     }
@@ -128,7 +177,11 @@ fn names(manifest: &Value) -> Result<Vec<&str>, &'static str> {
     let mut out: Vec<&str> = Vec::new();
     for item in list {
         let name = item.as_str().ok_or("E_ASSET_NAME")?;
-        let stem = name.strip_suffix(".png").ok_or("E_ASSET_NAME")?;
+        let stem = if is_font(name) {
+            name.rsplit_once('.').unwrap().0
+        } else {
+            name.strip_suffix(".png").ok_or("E_ASSET_NAME")?
+        };
         let lower = stem.to_ascii_lowercase();
         if !(1..=48).contains(&stem.len())
             || !stem
@@ -138,7 +191,7 @@ fn names(manifest: &Value) -> Result<Vec<&str>, &'static str> {
             || (lower.len() == 4
                 && (lower.starts_with("com") || lower.starts_with("lpt"))
                 && lower.as_bytes()[3].is_ascii_digit())
-            || !seen.insert(lower)
+            || !seen.insert(name.to_ascii_lowercase())
         {
             return Err("E_ASSET_NAME");
         }
@@ -149,35 +202,28 @@ fn names(manifest: &Value) -> Result<Vec<&str>, &'static str> {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct File {
-    pub bytes: Rc<[u8]>,
+    pub bytes: Arc<[u8]>,
     source: Option<(PathBuf, SystemTime)>,
 }
 
-pub type Images = BTreeMap<String, File>;
+pub type Assets = BTreeMap<String, File>;
 
-fn check(bytes: &[u8], remaining: &mut usize) -> Result<(), &'static str> {
-    *remaining = remaining.checked_sub(bytes.len()).ok_or("E_ASSET_SIZE")?;
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        return Err("E_PNG");
-    }
-    Ok(())
-}
-
-// Watchers can re-read a bundle frequently. Only fetch changed images here.
+// Watchers can re-read a bundle frequently. Only fetch changed assets here.
 // Decoding is deferred to the renderer when it actually compiles a new bundle.
 pub fn load(
     dir: &Path,
     manifest: &Value,
-    previous: Option<&Images>,
-) -> Result<Images, &'static str> {
+    previous: Option<&Assets>,
+) -> Result<Assets, &'static str> {
     let names = names(manifest)?;
     let folder = dir.join("assets");
     if !names.is_empty() && !folder.symlink_metadata().is_ok_and(|m| m.is_dir()) {
         return Err("E_ASSET_DIR");
     }
-    let mut images = Images::new();
-    let mut remaining = MAX_BYTES;
+    let mut images = Assets::new();
+    let mut budget = Budget::default();
     for name in names {
+        let remaining = budget.remaining(name);
         let path = folder.join(name);
         let meta = path.symlink_metadata().map_err(|_| "E_ASSET_FILE")?;
         if !meta.is_file() || meta.len() > remaining as u64 {
@@ -197,32 +243,36 @@ pub fn load(
                 .map_err(|_| "E_ASSET_FILE")?;
             bytes.into()
         };
-        check(&bytes, &mut remaining)?;
+        budget.check(name, &bytes)?;
         images.insert(name.into(), File { bytes, source });
     }
     Ok(images)
 }
 
-// Internal snapshots contain flat "assets/name.png" keys, never raw binary or paths
+// Internal snapshots contain flat "assets/filename" keys, never raw binary or paths
 // resolved by the UI project. Import and export group them under the top-level assets key.
-pub fn from_files(files: &Value, manifest: &Value) -> Result<Images, &'static str> {
+fn decode(encoded: &str, remaining: usize) -> Result<Vec<u8>, &'static str> {
+    if encoded.len() > remaining.div_ceil(3) * 4 {
+        return Err("E_ASSET_SIZE");
+    }
+    STANDARD.decode(encoded).map_err(|_| "E_ASSET_ENCODING")
+}
+
+fn images(
+    manifest: &Value,
+    count: usize,
+    mut read: impl FnMut(&str, usize) -> Result<Vec<u8>, &'static str>,
+) -> Result<Assets, &'static str> {
     let names = names(manifest)?;
-    let map = files.as_object().ok_or("E_ASSETS")?;
-    if map.keys().filter(|k| k.starts_with(PREFIX)).count() != names.len() {
+    if count != names.len() {
         return Err("E_ASSETS");
     }
-    let mut remaining = MAX_BYTES;
-    let mut images = Images::new();
+    let mut budget = Budget::default();
+    let mut result = Assets::new();
     for name in names {
-        let encoded = files[format!("{PREFIX}{name}")]
-            .as_str()
-            .ok_or("E_ASSET_FILE")?;
-        if encoded.len() > remaining.div_ceil(3) * 4 {
-            return Err("E_ASSET_SIZE");
-        }
-        let bytes = STANDARD.decode(encoded).map_err(|_| "E_ASSET_ENCODING")?;
-        check(&bytes, &mut remaining)?;
-        images.insert(
+        let bytes = read(name, budget.remaining(name))?;
+        budget.check(name, &bytes)?;
+        result.insert(
             name.into(),
             File {
                 bytes: bytes.into(),
@@ -230,17 +280,76 @@ pub fn from_files(files: &Value, manifest: &Value) -> Result<Images, &'static st
             },
         );
     }
-    Ok(images)
+    Ok(result)
 }
 
-pub fn attach(files: &mut Value, assets: &Value) -> Result<(), &'static str> {
+pub fn from_files(files: &Value, manifest: &Value) -> Result<Assets, &'static str> {
+    let map = files.as_object().ok_or("E_PACKAGE")?;
+    images(
+        manifest,
+        map.keys().filter(|k| k.starts_with(PREFIX)).count(),
+        |name, left| {
+            decode(
+                files[format!("{PREFIX}{name}")]
+                    .as_str()
+                    .ok_or("E_ASSET_FILE")?,
+                left,
+            )
+        },
+    )
+}
+
+pub fn plugin_files(view: &Value) -> Result<(Value, Value), &'static str> {
+    let mut files = view["files"].clone();
+    if !files
+        .as_object()
+        .is_some_and(|m| m.keys().all(|k| source(k)))
+    {
+        return Err("E_MODULE_NAME");
+    }
+    files["manifest.json"] = Value::String(view["manifest"].to_string());
+    let manifest = validate_sources(&files)?;
+    Ok((files, manifest))
+}
+
+// Resource objects are already binary. Only inline transport strings require decoding.
+pub fn plugin_view(
+    home: &Path,
+    project: &Value,
+    view: &Value,
+    assets: &Value,
+) -> Result<(Value, Value, Assets), &'static str> {
+    let (files, manifest) = plugin_files(view)?;
+    let count = if assets.is_null() {
+        0
+    } else {
+        assets.as_object().ok_or("E_ASSETS")?.len()
+    };
+    let images = images(&manifest, count, |name, remaining| {
+        let value = assets[name].as_str().ok_or("E_ASSET_FILE")?;
+        match value.strip_prefix("resource:") {
+            Some(key) => inkflow_services::resources::read(
+                home,
+                &project["resources"][key],
+                remaining as u64,
+            ),
+            None => decode(value, remaining),
+        }
+    })?;
+    Ok((files, manifest, images))
+}
+
+pub fn attach(files: &mut Value, assets: Value) -> Result<(), &'static str> {
     let files = files.as_object_mut().ok_or("E_MODULE_NAME")?;
     if files.keys().any(|k| k.starts_with(PREFIX)) {
         return Err("E_MODULE_NAME");
     }
     if !assets.is_null() {
-        for (name, value) in assets.as_object().ok_or("E_ASSETS")? {
-            files.insert(format!("{PREFIX}{name}"), value.clone());
+        let Value::Object(images) = assets else {
+            return Err("E_ASSETS");
+        };
+        for (name, value) in images {
+            files.insert(format!("{PREFIX}{name}"), value);
         }
     }
     Ok(())

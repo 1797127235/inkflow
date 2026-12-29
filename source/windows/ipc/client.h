@@ -17,6 +17,7 @@ struct Frame {
     std::vector<std::wstring> words, annotations;
 };
 
+std::wstring installationRoot(HMODULE module);
 HANDLE openPipe(HMODULE module, bool panel);
 
 class Client {
@@ -24,6 +25,7 @@ class Client {
     DWORD transfer(bool writing, void *data, DWORD bytes, ULONGLONG deadline);
 
   public:
+    uint64_t source{};
     bool privateMode{}, shift{}, paired{};
     Client() = default;
     Client(const Client &) = delete;

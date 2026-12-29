@@ -73,7 +73,17 @@ fn main() {
         // A failed hot edit cannot replace the working renderer.
         return;
     }
-    let mut painter = Painter::new(cpu, live.panel.cfg.height);
+    let mut painter = if cpu {
+        Painter::cpu()
+    } else {
+        match Painter::try_gpu() {
+            Ok(painter) => painter,
+            Err(error) => {
+                eprintln!("InkFlow GPU initialization failed: {error}");
+                return;
+            }
+        }
+    };
     let warm = live.panel.present(&Page::sample(), 0.).unwrap();
     let painted = painter.draw(
         &mut live.panel,
@@ -125,6 +135,11 @@ fn main() {
         }
         let schedule = live.panel.next_draw();
         let mut due = watch.due;
+        if last.is_none()
+            && let Some(retire) = painter.poll_hidden(&mut live.panel, now)
+        {
+            due = Some(due.map_or(retire, |d| d.min(retire)));
+        }
         if schedule.is_some()
             && !anim_waiting
             && let Some(page) = &last
@@ -165,7 +180,7 @@ fn main() {
         }
         if s == "I" {
             if last.is_none() {
-                painter.trim();
+                painter.trim(&mut live.panel);
                 packet.fill(0);
             }
             continue;

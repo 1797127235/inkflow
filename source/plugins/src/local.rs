@@ -36,7 +36,7 @@ fn accept(stream: UnixStream, bus: channels::Bus, paths: Arc<Paths>) -> Option<(
     let p = &b["items"][id];
     if !p["channels"].is_object()
         || !p["actions"][action].is_object()
-        || hello["version"] != catalog::version(&catalog::logic(p))
+        || hello["version"] != p["$logic"]
     {
         return None;
     }
@@ -111,7 +111,7 @@ impl Remote {
         stream
             .set_write_timeout(Some(Duration::from_millis(100)))
             .ok()?;
-        let hello = json!({"id":p["id"],"action":name,"app":app,"version":catalog::version(&catalog::logic(p))});
+        let hello = json!({"id":p["id"],"action":name,"app":app,"version":p["$logic"]});
         writeln!(stream, "{hello}").ok()?;
         let mut reader = BufReader::new(stream.try_clone().ok()?);
         thread::spawn(move || {

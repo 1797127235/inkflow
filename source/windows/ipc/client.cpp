@@ -4,6 +4,19 @@
 #include <cstring>
 #include <cwchar>
 
+std::wstring installationRoot(HMODULE module) {
+    wchar_t path[4096]{};
+    DWORD n = GetModuleFileNameW(module, path, ARRAYSIZE(path));
+    if (!n || n >= ARRAYSIZE(path)) return {};
+    std::wstring base(path, n);
+    base.resize(base.find_last_of(L'\\') + 1);
+#ifndef _WIN64
+    if (base.size() < 5 || _wcsicmp(base.c_str()+base.size()-5, L"\\x86\\")) return {};
+    base.resize(base.size()-4);
+#endif
+    return base;
+}
+
 namespace {
 // The TSF DLL and its server must be installed together. Verify before sending input.
 bool sameInstallation(HMODULE module, HANDLE pipe, bool panel) {
@@ -13,15 +26,12 @@ bool sameInstallation(HMODULE module, HANDLE pipe, bool panel) {
     HANDLE server = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!server)
         return false;
-    wchar_t path[1024], local[1024];
+    wchar_t path[4096];
     DWORD length = ARRAYSIZE(path);
     BOOL ok = QueryFullProcessImageNameW(server, 0, path, &length);
     CloseHandle(server);
-    DWORD count = GetModuleFileNameW(module, local, ARRAYSIZE(local));
-    if (!ok || !count || count >= ARRAYSIZE(local))
-        return false;
-    std::wstring base(local);
-    base.resize(base.find_last_of(L'\\') + 1);
+    const auto base = installationRoot(module);
+    if (!ok || base.empty()) return false;
     return !_wcsicmp((base + (panel ? L"InkFlow-Panel.exe" : L"InkFlow-Host.exe")).c_str(), path);
 }
 
@@ -140,18 +150,22 @@ bool Client::key(HMODULE module, uint32_t key, Frame &frame, uint64_t token, uin
     if (pipe == INVALID_HANDLE_VALUE && token)
         return false;
     // TSF closes the connection on focus loss. Bind its new session once,
-    // in the same write as the first key. Tray clients send an unknown ID.
+    // in the same write as the first key. Only the tray opens a feedback stream.
+    if (!source) return false;
+    const bool feedback = module == nullptr;
     if (command.size() > PANEL_COMMAND_BYTES) return false;
     if (!command.empty()) row = uint32_t(command.size());
-    unsigned char message[5 + 128 + INK_REQUEST_BYTES + PANEL_COMMAND_BYTES];
+    unsigned char message[14 + 128 + INK_REQUEST_BYTES + PANEL_COMMAND_BYTES];
     DWORD start = 0;
     if (pipe == INVALID_HANDLE_VALUE) {
         pipe = openPipe(module, false);
         if (app.size() > 128) app = {};
         std::memcpy(message, INK_CONTEXT, 4);
         message[4] = static_cast<unsigned char>(app.size());
-        if (!app.empty()) std::memcpy(message + 5, app.data(), app.size());
-        start = 5 + message[4];
+        message[5] = feedback;
+        std::memcpy(message + 6, &source, sizeof source);
+        if (!app.empty()) std::memcpy(message + 14, app.data(), app.size());
+        start = 14 + message[4];
     }
     if (pipe == INVALID_HANDLE_VALUE)
         return false;
@@ -159,7 +173,7 @@ bool Client::key(HMODULE module, uint32_t key, Frame &frame, uint64_t token, uin
     static_assert(sizeof(prefix) + 1 == INK_REQUEST_BYTES);
     std::memcpy(prefix, INK_REPLY, 4);
     std::memcpy(message + start, prefix, sizeof(prefix));
-    message[start + sizeof(prefix)] = key == INK_PIPE_COMMITTED ? 0 : (privateMode ? 1 : 0) | (shift ? 2 : 0) | (paired ? 4 : 0);
+    message[start + sizeof(prefix)] = feedback ? 0 : (privateMode ? 1 : 0) | (shift ? 2 : 0) | (paired ? 4 : 0);
     auto deadline = GetTickCount64() + 200;
     if (!command.empty()) std::memcpy(message + start + INK_REQUEST_BYTES, command.data(), command.size());
     DWORD size = start + INK_REQUEST_BYTES + DWORD(command.size());
@@ -175,8 +189,7 @@ bool Client::key(HMODULE module, uint32_t key, Frame &frame, uint64_t token, uin
         return transfer(false, data, size, deadline);
     };
     auto consume = [&](const unsigned char *data, uint32_t size) {
-        if (!size && (token || key == INK_PIPE_COMMITTED || key == INK_PIPE_MODE_ZH || key == INK_PIPE_MODE_EN || key == INK_PIPE_TEXT_PRESS ||
-                      key == INK_PIPE_DELETE_PRESS || key == INK_PIPE_ENTER_PRESS)) {
+        if (!size && (token || feedback)) {
             frame = {}; // stale click or mode notification
             return true;
         }

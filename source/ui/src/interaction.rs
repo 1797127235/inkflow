@@ -19,8 +19,10 @@ struct State {
     version: String,
     task_id: String,
     plugin: Option<std::sync::Arc<serde_json::Value>>,
+    task_jobs: Option<(String, std::sync::Arc<serde_json::Value>)>,
     windows: crate::windows::Windows,
     frames: crate::frames::Frames,
+    wake: Option<rune::Waker>,
     calls: Vec<(Completer, inkflow_services::Pending)>,
 }
 
@@ -52,16 +54,14 @@ impl Port {
                 return Ok(());
             }
             let request = format!("{name}\n{body}");
-            let pending = if let Some(jobs) = state.plugin.as_ref() {
-                inkflow_services::Pending::plugin(jobs.clone(), work, request, None, None)
-            } else {
-                inkflow_services::Pending::project(
-                    state.project.clone(),
-                    state.version.clone(),
-                    work,
-                    request,
-                )
-            };
+            let pending = inkflow_services::Pending::view(
+                state.plugin.clone(),
+                &state.project,
+                &state.version,
+                work,
+                request,
+                state.wake.clone(),
+            );
             state.calls.push((done, pending));
             Ok(())
         })?;
@@ -143,13 +143,19 @@ impl Port {
         host.register_module("@inkflow", module);
         Ok(())
     }
-    pub fn project_window(&self, id: &str) {
+    pub fn set_waker(&self, wake: rune::Waker) {
+        self.0.borrow_mut().wake = Some(wake);
+    }
+    pub fn bind_task(&self, id: &str, jobs: std::sync::Arc<serde_json::Value>) {
+        self.0.borrow_mut().task_jobs = Some((id.to_owned(), jobs));
+    }
+    pub fn project_window(&self, id: &str, jobs: Option<std::sync::Arc<serde_json::Value>>) {
         let mut state = self.0.borrow_mut();
         state.page = Some(0);
         state.frames = Default::default();
         state.version = id.to_owned();
         state.window_channel = true;
-        state.plugin = crate::theme::view_jobs(id, "window");
+        state.plugin = jobs;
     }
     pub fn frame_source(&self, worker: &str, output: &str) -> Option<rune::NativeSurface> {
         let mut state = self.0.borrow_mut();
@@ -159,7 +165,8 @@ impl Port {
         }
         let root =
             inkflow_services::native::frame_path(&state.version, jobs["owner"].as_str()?, worker)?;
-        state.frames.source(root, output)
+        let wake = state.wake.clone();
+        state.frames.source(root, output, wake)
     }
     pub fn refresh_frames(&self) -> Option<bool> {
         self.0.borrow().frames.refresh()
@@ -179,6 +186,10 @@ impl Port {
         } else {
             state.surface.clone()
         }
+    }
+    pub fn plugin_id(&self) -> Option<String> {
+        let state = self.0.borrow();
+        Some(state.plugin.as_ref()?["owner"].as_str()?.to_owned())
     }
     pub fn windows(&self) -> crate::windows::Windows {
         self.0.borrow().windows.clone()
@@ -208,7 +219,11 @@ impl Port {
             state.frames = Default::default();
             state.task_id = task_id.to_owned();
             state.plugin = if task {
-                crate::theme::view_jobs(view, "task")
+                state
+                    .task_jobs
+                    .as_ref()
+                    .filter(|(key, _)| key == view)
+                    .map(|(_, jobs)| jobs.clone())
             } else {
                 None
             };

@@ -1,4 +1,4 @@
-use super::{Runtime, Session, wire};
+use super::{Runtime, Session, sample, wire};
 use std::{
     collections::HashMap,
     fs::File,
@@ -6,58 +6,82 @@ use std::{
     rc::Rc,
     sync::mpsc::{RecvTimeoutError, SyncSender, sync_channel},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 fn dispatch(session: &mut Session, key: wire::Key) -> Option<Vec<u8>> {
-    use inkflow_core::session::Event;
-    use wire::{DELETE_PRESS, ENTER_PRESS, MODE_EN, MODE_ZH, TEXT_PRESS};
-    match key.code {
-        wire::COMMITTED => session.committed(key.row),
-        MODE_ZH | MODE_EN => session.language_changed(key.code == MODE_ZH),
-        ENTER_PRESS => session.text_press(Event::Enter),
-        DELETE_PRESS => session.text_press(Event::Delete),
-        TEXT_PRESS => session.text_press(Event::Typing),
-        _ => {
-            if session.page.raw.is_empty() && key.token == 0 {
-                session.set_private(key.private);
-            }
-            let reply = if key.code == inkflow_core::session::UI {
-                session.ui_command(key.token, &key.command)
-            } else {
-                session.live_key(key.code, key.shift, key.token, key.row)
-            };
-            let mut result = match reply {
-                Ok(result) => result,
-                Err(5) => return Some(wire::empty()),
-                Err(_) => return None,
-            };
-            let trailing =
-                key.paired && !key.private && session.complete_pair(key.code, &mut result);
-            return wire::reply(&session.page, &result, trailing);
-        }
+    if session.page.raw.is_empty() && key.token == 0 {
+        session.set_private(key.private);
     }
-    Some(wire::empty())
+    let reply = if key.code == inkflow_core::session::UI {
+        session.ui_command(key.token, &key.command)
+    } else {
+        session.live_key(key.code, key.shift, key.token, key.row)
+    };
+    let mut result = match reply {
+        Ok(result) => result,
+        Err(5) => return Some(wire::empty()),
+        Err(_) => return None,
+    };
+    let trailing =
+        key.paired && !key.private && session.complete_pair(key.code, &mut result);
+    wire::reply(&session.page, &result, trailing)
 }
 
 enum Message {
-    Focus(u64, String),
-    Key(u64, wire::Key, SyncSender<Option<Vec<u8>>>),
+    Open(u64, String, u64),
+    Feedback(u64, String, u32, u32),
+    Key(u64, wire::Key, Instant, SyncSender<Option<Vec<u8>>>),
     Closed(u64),
 }
 
 fn client(mut file: File, id: u64, sender: SyncSender<Message>) {
-    let Some(app) = wire::context(&mut file) else {
+    let Some((app, source, feedback)) = wire::context(&mut file) else {
         return;
     };
-    if sender.send(Message::Focus(id, app)).is_err() {
+    if !feedback && sender.send(Message::Open(id, app.clone(), source)).is_err() {
         return;
     }
     let (tx, rx) = sync_channel(1);
     let mut request = [0u8; wire::REQUEST];
+    let mut bound = false;
     while file.read_exact(&mut request).is_ok() {
+        // Leave room for the reply within the client's 200 ms transfer limit.
+        let deadline = Instant::now() + Duration::from_millis(170);
         let Some(mut key) = wire::request(&request) else {
             break;
         };
+        let notice = matches!(
+            key.code,
+            wire::FOCUS
+                | wire::COMMITTED
+                | wire::BLUR
+                | wire::MODE_ZH
+                | wire::MODE_EN
+                | wire::ENTER_PRESS
+                | wire::DELETE_PRESS
+                | wire::TEXT_PRESS
+        );
+        if feedback != notice {
+            break;
+        }
+        if feedback {
+            // One foreground source per feedback connection. Reject a second
+            // bind, or any notification arriving before the initial focus.
+            if bound != (key.code != wire::FOCUS) {
+                break;
+            }
+            if sender
+                .send(Message::Feedback(source, app.clone(), key.code, key.row))
+                .is_err()
+            {
+                break;
+            }
+            bound = key.code != wire::BLUR;
+            if file.write_all(&wire::empty()).is_err() || !bound {
+                break;
+            }
+            continue;
+        }
         if key.code == inkflow_core::session::UI {
             let mut bytes = vec![0; key.row as usize];
             if file.read_exact(&mut bytes).is_err() {
@@ -68,15 +92,23 @@ fn client(mut file: File, id: u64, sender: SyncSender<Message>) {
             };
             key.command = text;
         }
-        if sender.send(Message::Key(id, key, tx.clone())).is_err() {
+        if sender.try_send(Message::Key(id, key, deadline, tx.clone())).is_err() {
+            sample::send(wire::SAMPLE_QUEUE_FULL, 1);
             break;
         }
-        let Ok(Some(bytes)) = rx.recv() else { break };
+        let Ok(Some(bytes)) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now()) + Duration::from_millis(10)) else {
+            if Instant::now() >= deadline { sample::send(wire::SAMPLE_TIMEOUT, 1); }
+            break
+        };
         if file.write_all(&bytes).is_err() {
             break;
         }
     }
-    let _ = sender.send(Message::Closed(id));
+    if !feedback {
+        let _ = sender.send(Message::Closed(id));
+    } else if bound {
+        let _ = sender.send(Message::Feedback(source, app, wire::BLUR, 0));
+    }
 }
 
 pub fn run(rt: Rc<Runtime>) -> io::Result<()> {
@@ -108,17 +140,38 @@ pub fn run(rt: Rc<Runtime>) -> io::Result<()> {
             message
         };
         match message {
-            Message::Focus(id, app) => {
+            Message::Feedback(source, app, code, count) => {
+                use inkflow_core::session::Event;
+                match code {
+                    wire::FOCUS => rt.focus_events(source, &app),
+                    wire::BLUR => rt.blur_events(source),
+                    wire::COMMITTED => rt.publish(source, Event::Committed(count)),
+                    wire::MODE_ZH => rt.publish(source, Event::Chinese),
+                    wire::MODE_EN => rt.publish(source, Event::English),
+                    wire::ENTER_PRESS => rt.publish(source, Event::Enter),
+                    wire::DELETE_PRESS => rt.publish(source, Event::Delete),
+                    wire::TEXT_PRESS => rt.publish(source, Event::Typing),
+                    _ => unreachable!(),
+                }
+            }
+            Message::Open(id, app, source) => {
                 let mut session = Session::new(rt.clone());
-                session.focus(&app);
+                session.bind_source(&app, source);
                 sessions.insert(id, session);
             }
             Message::Closed(id) => {
                 sessions.remove(&id);
                 trim &= !sessions.is_empty();
             }
-            Message::Key(id, key, tx) => {
-                let _ = tx.send(sessions.get_mut(&id).and_then(|s| dispatch(s, key)));
+            Message::Key(id, key, deadline, tx) => {
+                let reply = if Instant::now() >= deadline {
+                    None
+                } else {
+                    inkflow_core::with_engine_deadline(deadline, || {
+                        sessions.get_mut(&id).and_then(|s| dispatch(s, key))
+                    })
+                };
+                let _ = tx.send(reply);
                 trim = true;
             }
         }

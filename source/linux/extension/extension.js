@@ -44,7 +44,7 @@ export default class InkFlowExtension extends Extension {
         this._paging=0;
         // Read only on activation and preference changes, never while rendering a frame.
         const settings=Gio.File.new_for_path(GLib.build_filenamev(
-            [GLib.get_user_data_dir(),'inkflow-studio','applications.conf']));
+            [GLib.get_user_data_dir(),'inkflow-studio','runtime.conf']));
         const reload=()=>{
             const serial=++this._localeSerial;
             settings.load_contents_async(null,(file,result)=>{

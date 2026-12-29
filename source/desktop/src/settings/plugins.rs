@@ -203,10 +203,11 @@ impl State {
             ));
             let runtime = &p["runtime"];
             let mut active = false;
-            let mut error = None;
+            let mut error = (p["observerFailure"]["version"] == p["version"])
+                .then(||p["observerFailure"]["reason"].as_str()).flatten();
             for (_, info) in runtime["instances"].as_object().into_iter().flatten() {
-                active |= info["running"] == true;
                 if info["version"] == p["version"] {
+                    active |= info["running"] == true && info["phase"] != "failed";
                     error = info["lastError"]["code"].as_str().or(error);
                 }
             }

@@ -179,8 +179,8 @@ impl State {
             1 => json!({"shortcuts":DEFAULT["shortcuts"]}),
             3 => {
                 let mut patch = json!({"settings":{"count":DEFAULT["settings"]["count"]}});
-                if Store::supported(self.ibus, "settings", "renderer") {
-                    self.activate("nocturne".into());
+                if self.frontend.supports("settings", "renderer") {
+                    self.activate(themes::STOCK[0].into());
                     patch["settings"]["renderer"] = DEFAULT["settings"]["renderer"].clone();
                 }
                 patch
@@ -230,8 +230,12 @@ impl State {
             Reset => self.reset(),
             Record(key) => self.key(&key, old.as_str().context("请按下快捷键")?),
             Rule => {
-                let app = self.a.text.trim().to_ascii_lowercase();
-                ensure!(inkflow_desktop::valid_app(&app), "请输入有效的应用标识");
+                let raw = self.a.text.trim();
+                let base = raw.split('|').next().unwrap_or_default();
+                let mut app = base.to_ascii_lowercase();
+                if cfg!(windows) && app.ends_with(".exe") { app.truncate(app.len()-4); }
+                app.push_str(&raw[base.len()..]);
+                ensure!(inkflow_desktop::valid_rule_key(&app), "请输入有效的应用标识或窗口条件");
                 ensure!(self.p["applications"].get(&app).is_none(), "应用已在列表中");
                 if self.patch(json!({"applications":{(app):rule(&self.policy,self.native,&self.preedit)}})) {
                     self.close();
@@ -450,15 +454,16 @@ impl State {
                     ))
                     .child(compact(
                         "输入语言",
-                        dropdown("new-rule", &self.policy, pairs(&LANG)),
+                        dropdown("new-rule", &self.policy, languages(&self.a.text)),
                     ))
-                    .child(if Store::supported(self.ibus, "settings", "renderer") {
+                    .child(if self.frontend.supports("settings", "renderer") {
                         compact("候选窗", dropdown("new-native",
                             if self.native { "native" } else { "auto" }, pairs(&PANEL)))
                     } else { el() });
                 #[cfg(windows)]
                 {
-                    content = content.child(compact("预编辑位置",
+                    content = content.child(hint("窗口规则可填 应用|窗口类 或 应用|窗口类|完整标题"))
+                        .child(compact("预编辑位置",
                         dropdown("new-preedit", &self.preedit, pairs(&pages::PREEDIT))));
                 }
                 ("添加应用", "添加")

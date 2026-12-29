@@ -3,13 +3,10 @@
 #include "../bindings/generated/rime.h"
 #include "../bindings/generated/actions.h"
 #include <array>
-#include <atomic>
-#include <chrono>
 #include <cstdlib>
 #include <cerrno>
 #include <cstdio>
 #include <memory>
-#include <thread>
 #include <cstdint>
 #include <filesystem>
 #include <iostream>
@@ -97,24 +94,6 @@ static void frame(RimeSessionId id, bool handled) {
     if (!request.empty()) api->set_property(id, "inkflow_request", "");
 }
 
-// A broken extension must not block the input host on a pipe forever.
-// Only personal workers have a watchdog. Waiting for the next request is idle.
-static std::atomic<int64_t> deadline{0};
-static int64_t now_ms() {
-    using namespace std::chrono;
-    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
-}
-static void watch() {
-    deadline = now_ms() + 8000;
-    std::thread([] {
-        for (;;) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            const auto end = deadline.load();
-            if (end && now_ms() > end) std::_Exit(6);
-        }
-    }).detach();
-}
-
 // Resolve tools from the deployed schema. Missing components never inject text.
 static bool tool(RimeSessionId id, uint32_t action) {
     const auto key = "inkflow/tools/" + std::to_string(action) + "/";
@@ -156,16 +135,14 @@ static bool tool(RimeSessionId id, uint32_t action) {
     return api->set_input(id, prefix.c_str());
 }
 
-static int serve(bool personal) {
+static int serve() {
     std::unordered_map<uint32_t, RimeSessionId> sessions;
     std::unordered_set<uint32_t> completed;
     std::array<uint32_t, RIME_WIRE_REQUEST_WORDS> request{};
     number(RIME_WIRE_READY);
     std::cout.flush();
     for (;;) {
-        if (personal) deadline = 0;
         if (!std::cin.read(reinterpret_cast<char *>(request.data()), sizeof(request))) break;
-        if (personal) deadline = now_ms() + 1500;
         auto [slot, op, arg, flags, scopes] = request;
         if (!slot || (op != RIME_OP_OPEN && scopes)) return 2;
         auto &id = sessions[slot];
@@ -235,7 +212,6 @@ static int serve(bool personal) {
         }
         if (!std::cout.flush()) return 4;
     }
-    if (personal) deadline = now_ms() + 1500;
     for (auto [slot, id] : sessions) api->destroy_session(id);
     return 0;
 }
@@ -247,11 +223,10 @@ int wmain(int argc, wchar_t **argv) {
 #else
 int main(int argc, char **argv) {
 #endif
-    if (argc < 2 || argc > 5) return 2;
+    if (argc < 2 || argc > 4) return 2;
     const bool compile = argc == 2 && fs::path(argv[1]) == "--build";
     const bool deploy = argc == 3 && fs::path(argv[1]) == "--deploy";
-    const bool personal = argc == 5 && fs::path(argv[4]) == "personal";
-    if (!compile && !deploy && ((argc != 4 && !personal) || fs::path(argv[1]) != "--serve")) return 2;
+    if (!compile && !deploy && (argc != 4 || fs::path(argv[1]) != "--serve")) return 2;
     std::ios::sync_with_stdio(false);
     // The parent sets cwd to packaged data. Avoid locale-dependent absolute paths
     // when loading Lua modules on Windows.
@@ -294,7 +269,6 @@ int main(int argc, char **argv) {
     traits.log_dir = "";
     const char *modules[] = {"default", "lua", nullptr};
     traits.modules = compile || deploy ? nullptr : modules;
-    if (personal) watch();
     api->setup(&traits);
     if (compile || deploy) {
         api->deployer_initialize(&traits);
@@ -302,7 +276,7 @@ int main(int argc, char **argv) {
         return api->prebuild() ? 0 : 1;
     }
     api->initialize(&traits);
-    int result = serve(personal);
+    int result = serve();
     api->finalize();
     return result;
 }

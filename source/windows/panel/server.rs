@@ -1,6 +1,4 @@
-#[allow(dead_code)]
-#[path = "../../bindings/generated/pipe.rs"]
-mod pipe;
+use super::wire as pipe;
 use super::{Page, Render, listener};
 use inkflow_panel::join::{Activity, MAX_CANDIDATES};
 use std::{
@@ -8,7 +6,7 @@ use std::{
     io::{self, Read, Write},
     sync::mpsc::{SyncSender, sync_channel},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 fn page(data: &[u8]) -> Option<Page> {
@@ -60,11 +58,13 @@ struct Job {
     reply: SyncSender<Frame>,
 }
 
-fn serve(mut pipe: File, jobs: SyncSender<Job>) -> io::Result<()> {
+enum Message {
+    Draw(Job),
+    Closed(u64),
+}
+
+fn serve(mut pipe: File, jobs: &SyncSender<Message>, owner: u64) -> io::Result<()> {
     let (tx, rx) = sync_channel(1);
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let owner = NEXT.fetch_add(1, Ordering::Relaxed);
     let mut data = vec![0; pipe::MAX_BYTES + 28];
     let mut len = [0u8; 4];
     let mut last = Vec::new();
@@ -93,7 +93,7 @@ fn serve(mut pipe: File, jobs: SyncSender<Job>) -> io::Result<()> {
         // A zero-length reply reuses the last full image on this pipe only.
         let cached = revision.filter(|_| kind == 10 && last == data[..n]);
         if jobs
-            .send(Job {
+            .send(Message::Draw(Job {
                 page: input,
                 owner,
                 token,
@@ -101,7 +101,7 @@ fn serve(mut pipe: File, jobs: SyncSender<Job>) -> io::Result<()> {
                 point,
                 cached,
                 reply: tx.clone(),
-            })
+            }))
             .is_err()
         {
             break;
@@ -121,16 +121,42 @@ fn serve(mut pipe: File, jobs: SyncSender<Job>) -> io::Result<()> {
 }
 
 pub(super) fn run(mut renderer: Render) -> io::Result<()> {
-    let (tx, rx) = sync_channel::<Job>(8);
+    use std::sync::mpsc::RecvTimeoutError;
+    let (tx, rx) = sync_channel::<Message>(8);
     let handle = thread::spawn(move || {
-        listener::accept(pipe::PANEL_VERSION, move |file, _| {
-            let _ = serve(file, tx.clone());
+        listener::accept(pipe::PANEL_VERSION, move |file, owner| {
+            let _ = serve(file, &tx, owner);
+            let _ = tx.send(Message::Closed(owner));
         })
     });
     let mut active = None;
+    let mut rest_at = None;
     loop {
-        match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok(Job {
+        // TSF closes the render pipe on hide/commit. A pause while choosing
+        // candidates is not a close, even if there's no animation to draw.
+        let deadline = if active.is_none() {
+            rest_at.or_else(|| {
+                renderer
+                    .painter
+                    .poll_hidden(&mut renderer.live.panel, Instant::now())
+            })
+        } else {
+            None
+        };
+        let message = if let Some(due) = deadline {
+            rx.recv_timeout(due.saturating_duration_since(Instant::now()))
+        } else {
+            rx.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        match message {
+            Ok(Message::Closed(owner)) => {
+                if active.is_some_and(|(id, _)| id == owner) {
+                    renderer.live.panel.clear();
+                    active = None;
+                    rest_at = Some(Instant::now() + Duration::from_secs(30));
+                }
+            }
+            Ok(Message::Draw(Job {
                 mut page,
                 owner,
                 token,
@@ -138,7 +164,8 @@ pub(super) fn run(mut renderer: Render) -> io::Result<()> {
                 point: [x, y, dx, dy],
                 cached,
                 reply,
-            }) => {
+            })) => {
+                rest_at = None;
                 page.seq = token as u32;
                 let current = Some((owner, token));
                 let same = active == current;
@@ -174,10 +201,10 @@ pub(super) fn run(mut renderer: Render) -> io::Result<()> {
                     (renderer.revision, pixels)
                 }));
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                active = None;
-                renderer.live.panel.clear();
-                renderer.painter.trim();
+            Err(RecvTimeoutError::Timeout) => {
+                if rest_at.take().is_some() {
+                    renderer.painter.trim(&mut renderer.live.panel);
+                }
             }
             Err(_) => break,
         }

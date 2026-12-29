@@ -27,9 +27,12 @@ try {
     $rust = '+' + (Get-Content -Raw -LiteralPath 'source/pins.json' | ConvertFrom-Json).rust
     $target = 'x86_64-pc-windows-msvc'
     $work = Join-Path $PWD 'build/windows-msvc'
-    Invoke-InkFlowBuild 'cmake' @('-S', 'source/windows', '-B', "$work/native", '-A', 'x64')
-    Invoke-InkFlowBuild 'cmake' @('--build', "$work/native", '--config', 'Release', '--parallel')
-    Invoke-InkFlowBuild 'cmake' @('--install', "$work/native", '--config', 'Release', '--prefix', "$work/bin")
+    foreach ($arch in @('x64', 'Win32')) {
+        $native = "$work/native-$arch"
+        Invoke-InkFlowBuild 'cmake' @('-S', 'source/windows', '-B', $native, '-A', $arch)
+        Invoke-InkFlowBuild 'cmake' @('--build', $native, '--config', 'Release', '--parallel')
+        Invoke-InkFlowBuild 'cmake' @('--install', $native, '--config', 'Release', '--prefix', "$work/bin")
+    }
     $manifest = 'source/windows/Cargo.toml'
     # Separate lockfiles can select different dependency graphs for the same
     # inkflow-core rlib. Never let the two workspaces share Cargo outputs.

@@ -39,8 +39,8 @@ class Shortcuts : public Keymap<Chord> {
     }
 
   public:
-    std::string lookup(const std::string &base, guint sym, guint mods) {
-        load(base, parse);
+    std::string lookup(const RuntimeBindings &snapshot, guint sym, guint mods) {
+        load(snapshot, parse);
         Chord chord{ibus_keyval_to_lower(sym), mods};
         for (const auto &[name, binding] : keys)
             if (binding == chord)

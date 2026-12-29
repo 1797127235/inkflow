@@ -1,8 +1,11 @@
 // The host owns the Rime worker handles and input contexts on one thread.
-// A pipe is a single input context. Closing it also discards its preedit.
+// Each editing pipe owns one input context. Tray notifications carry no edit rights.
 use inkflow_core::{config::Runtime, session::Session};
 use std::{path::PathBuf, rc::Rc};
 
+#[cfg(windows)]
+#[path = "../ipc/sample.rs"]
+mod sample;
 #[cfg(windows)]
 #[path = "../ipc/listener.rs"]
 mod listener;
@@ -19,26 +22,42 @@ fn supervise_panel(path: PathBuf) {
     };
     // Closing the parent end of stdin also stops the worker on abrupt host exit.
     thread::spawn(move || {
-        let mut delay = 1;
+        let mut failures = 0;
+        let mut cpu = false;
         loop {
             let mut command = Command::new(&path);
-            // A failed driver must not put input into a GPU crash loop.
-            if delay > 1 {
-                command.env("INKFLOW_RENDERER", "cpu");
-            }
-            let Ok(mut child) = command
-                .arg("--serve")
-                .creation_flags(0x08000000) // CREATE_NO_WINDOW
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .spawn()
-            else {
-                return;
+            if cpu { command.env("INKFLOW_RENDERER", "cpu"); }
+            let reason = match command.arg("--serve").creation_flags(0x08000000)
+                .stdin(Stdio::piped()).stdout(Stdio::null()).spawn() {
+                Err(_) => 1,
+                Ok(mut child) => {
+                    sample::send(wire::SAMPLE_PANEL_PID, child.id());
+                    let started = std::time::Instant::now();
+                    let _lifetime = child.stdin.take();
+                    let status = match child.wait() {
+                        Ok(status) => status,
+                        Err(_) => {
+                            let _ = child.kill();
+                            if child.wait().is_err() { sample::send(wire::SAMPLE_RECOVERY, 5); return; }
+                            sample::send(wire::SAMPLE_PANEL_PID, 0);
+                            sample::send(wire::SAMPLE_RECOVERY, 5);
+                            return;
+                        }
+                    };
+                    sample::send(wire::SAMPLE_PANEL_PID, 0);
+                    if status.success() { sample::send(wire::SAMPLE_RECOVERY, 0); return; }
+                    let stable = started.elapsed() >= Duration::from_secs(60);
+                    if stable { failures = 0; cpu = false; }
+                    if status.code() == Some(72) {
+                        cpu = true;
+                        2
+                    } else if stable { 3 } else { 4 }
+                }
             };
-            let _lifetime = child.stdin.take();
-            let _ = child.wait();
-            thread::sleep(Duration::from_secs(delay));
-            delay = (delay * 2).min(15);
+            failures += 1;
+            sample::send(wire::SAMPLE_RECOVERY, reason | (failures << 8));
+            if failures >= 5 { return; }
+            thread::sleep(Duration::from_secs(1 << (failures - 1)));
         }
     });
 }

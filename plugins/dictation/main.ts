@@ -1,5 +1,9 @@
 // One closure per recording. No audio is retained for a meter or a local transducer.
-let settings, prompt, partial
+let settings
+let finishing = false
+// The task meter uses 0 for off and 1 for a silent, open microphone.
+// Partial results stay in the task view until a terminal edit is ready.
+const silence = 1
 function format(text) {
   let result = "", gap = false
   text = text.trim()
@@ -25,25 +29,31 @@ function format(text) {
 }
 export default e => {
   if (e.type === "action") {
-    if (e.edge === "release") return
+    if (e.edge === "release") {
+      finishing = true
+      return {share:{listening:null}, level:0}
+    }
     settings = e.settings
-    prompt = e.trigger === "toggle" ? "正在聆听 · 再按一次结束" : "正在聆听 · 松开结束"
-    return {view:"task",text:prompt,capture:{
+    return {share:{listening:true},view:e.target && e.target.view === "rune" ? "task" : null,level:silence,capture:{
       device:settings.device, mute:settings.mute, cue:settings.cue,
       audio:settings.backend === "local" ? {format:"float32",sampleRate:16000,chunks:{ms:160}}
         : settings.backend === "service" ? {format:settings.format,sampleRate:settings.sampleRate} : null
     }}
   }
-  if (e.type === "audio.level") return {text:(settings.preview && partial) || prompt,level:e.level}
+  // Drain the last blocks after release without reopening the live meter.
+  if (e.type === "audio.level" && finishing) return
+  if (e.type === "audio.level") return {
+    level:Math.max(silence,e.level),
+    emit:{name:"level", value:e.level}
+  }
   if (settings.backend === "local") {
     if (e.type === "audio.block" || e.type === "audio.end")
       return {job:{name:"local",input:JSON.stringify({model:settings.model,finish:e.type==="audio.end"})}}
     if (e.type === "job.done" && e.index !== null) {
-      partial = format(e.body)
-      return settings.preview && partial ? {text:partial} : {}
+      return !finishing && settings.preview ? {overlay:format(e.body)} : {}
     }
   }
-  if (e.type === "audio.block") return {job:{name:"recognize", input:settings.service}, text:"正在转写…"}
+  if (e.type === "audio.block") return {job:{name:"recognize", input:settings.service}}
   if (e.type === "audio.end" && settings.backend === "service") return {edit:"cancel"}
   if (e.type === "job.failed" || settings.backend === "meter") return {edit:"cancel"}
   if (e.type !== "job.done") return

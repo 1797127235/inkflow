@@ -89,6 +89,7 @@ impl Drop for Port {
     }
 }
 impl Port {
+    pub fn key(&self) -> u64 { self.key }
     // Scope markers travel in the same FIFO as the callbacks they delimit.
     pub fn advance_scope(&mut self) {
         self.generation += 1;
@@ -214,7 +215,7 @@ impl Hub {
         let mut h = bus.lock().unwrap();
         if app != h.app
             || !project::enabled(&h.book, plugin, app)
-            || catalog::logic(&h.book["items"][plugin]) != catalog::logic(source)
+            || h.book["items"][plugin]["$logic"] != source["$logic"]
             || h.peers
                 .values()
                 .any(|p| p.plugin == plugin && p.scope == scope)
@@ -279,7 +280,7 @@ impl Hub {
             self.notify(id, "state", k, &V::Null);
         }
     }
-    fn leave(&mut self, id: Id) {
+    pub fn leave(&mut self, id: Id) {
         if !self.peers.contains_key(&id) {
             return;
         }

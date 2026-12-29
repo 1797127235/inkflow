@@ -24,12 +24,16 @@ export default theme(s => {
     <imeRegion w={w} h={s.height}>
       <col key="results" w={w} h={s.height} pad={6} gap={3} radius={12}
            fill="#172432" scrollY clip>
+        <imeText part="preedit" value={s.preedit} color="#D1E6F5" truncate/>
         {s.items.map(c =>
           <col key={c.id} px={12} py={6} radius={8}
                fill={c.selected ? "#255E6A" : "#172432"} hover="#286971"
                pressScale={0.98} onPress={() => ime.select(c)}>
-            <text size={17} color="#FFFFFF" wrap>{c.text}</text>
-            {c.comment && <text size={13} color="#9DDFD6">{c.comment}</text>}
+            <row gap={8} align="center">
+              <imeText part="number" value={String(c.ordinal)} color="#9DDFD6"/>
+              <imeText part="candidate" value={c.label} color="#FFFFFF" truncate/>
+            </row>
+            {c.comment && <imeText part="comment" value={c.comment} color="#9DDFD6" truncate/>}
           </col>
         )}
         {s.actions.map(a =>
@@ -43,9 +47,42 @@ export default theme(s => {
 })
 ```
 
+## 四类文字与自带字体
+
+候选窗中的拼音、候选词、序号和注释分别通过 `imeText` 的 `part` 选择样式。上面的例子可由 MCP 调用 `project_sdk({"kind":"ui","part":"example"})` 获取。清单示例可搭配这份源码使用。
+
+```json
+{
+  "api": 4, "name": "字样", "entry": "list.tsx", "width": 440, "height": 320,
+  "fontFamily": "Noto Serif CJK SC, SimSun", "fontSize": 20, "weight": 500,
+  "preeditStyle": {"fontFamily":"Noto Sans, Segoe UI", "fontSize":16, "tracking":0.5},
+  "numberStyle": {"fontFamily":"DejaVu Sans Mono, Consolas", "fontSize":13},
+  "commentStyle": {"fontSize":13, "weight":400}
+}
+```
+
+| part | 清单字段 | 默认字号和字重 |
+| --- | --- | --- |
+| candidate | 清单顶层的字体字段 | 18 / 500 |
+| preedit | preeditStyle | 16 / 400 |
+| number | numberStyle | 12 / 600 |
+| comment | commentStyle | 12 / 400 |
+
+每组支持 `fontFamily`（系统字体名、逗号分隔的字体列表或 `asset:文件名`）、`fontSize`（整数 1 到 512）、`weight`（整数 300 到 800）和 `tracking`（−1 到 4）。`imeText` 是单行文字节点，必填 `part`、字符串 `value` 和 `color`，可用 `truncate` 省略超宽文字。上述四个样式字段也可以直接写在节点上覆盖该处样式。普通 `<text>` 由 Rune 控制，不读取这四组主题样式。把旧主题中的对应节点改成 `imeText`，包括列表展开或滚动时的分支。
+
+`chip` 使用清单中的候选词和序号样式。提供 `commentStyle` 后有注释的候选会附带显示注释。`c.width` 和 `c.tileHeight` 包括同一块内各段文字与间距，单段尺寸可读取 `c.textWidth/height`、`c.numberWidth/numberHeight`、`c.commentWidth/commentHeight`。使用 `collection` 的主题可通过 `preeditStyle` 启用拼音行，`s.preeditWidth` 和 `s.preeditHeight` 提供实测尺寸。请为拼音行在原有 `height` 之上增加文字高度及 10 像素留白，并为较大字号预留空间。绘制自定义列表时使用 `s.preedit` 和 `c.comment`，空注释不要占位。只显示引擎提供的内容，输入框内的文字由应用绘制。
+
+### 通过 MCP 使用本机字体和文件
+
+1. 在「AI 连接」中启用 AI 管理和主题设计。调用 `project_sdk({"kind":"ui","part":"fonts"})` 查询本机字体名、字重和等宽标记。缺字或系统未安装时 Rune 会寻找可用字形。跨设备需要相同字形时，可随项目提供有权使用的字体文件。
+2. 调用 `project_read({"kind":"ui"})` 获取当前主题。默认返回可直接传回的资源对象 `{"sha256":"…","size":12345}`，无需重复上传。需要导出时指定 `include_assets:true` 获取完整 Base64。
+3. 自带字体用 `project_package` 的 `upload` 操作分块上传。传全文件的 `sha256`、字节数 `size`、从 0 开始的字节 `offset` 和该块的标准 Base64 `data`（每块编码后最多 2 MiB）。后续块传回上次的 `upload_id` 和 `offset`。最后返回经校验的文件对象。也可用 `stage` 从本机交换目录登记文件。
+4. 在 `manifest.assets` 列入 `"myfont.ttf"`，在 `ui.assets` 中加入 `"myfont.ttf": {"sha256":"…","size":12345}`，对应样式设 `"fontFamily":"asset:myfont.ttf"`。资源引用只在同一台机器上有效。直接传标准 Base64 也可以。字体集合默认选注册的第一个字体族，其他字体族可写内部名称。字体不安装到系统。
+5. 用 `project_apply` 提交完整的 `ui`，预览时设置 `ui.validate_only:true`。预览使用合成文字。内置主题请新建副本，个人主题更新带上原 ID 和当前版本。导出主题 JSON 会包含字体本身，分享前请核对分发许可。
+
 ## 发布与管理
 
-用 `project_sdk({"kind":"ui"})` 获取接口、限制和完整的 `native_example`。用 `project_read({"kind":"ui","id":"minimal"})` 取得已有项目。传入历史 `version` 可读快照，更新时仍需当前 `revision`。
+用 `project_sdk({"kind":"ui"})` 获取接口概要、限制和可选的 `parts`。传 `part:"native"` 获取完整原生窗口示例，传 `part:"types"` 获取类型声明。用 `project_read({"kind":"ui","id":"workshop"})` 取得已有项目。传入历史 `version` 可读快照，更新时仍需当前 `revision`。
 
 `project_apply` 的 `ui` 包含 `manifest`、`files` 和可选的 `assets`。files 是源码文件名到完整文本的映射，必须包含 entry。创建副本时省略 `ui.theme_id` 和 `ui.revision`，顶层设置 `activate: true` 可以同时切换候选窗。更新个人项目时传入这两个字段，保留当前选择。单独预览可用 `ui.validate_only: true`。联合发布可再传入顶层 `rime`、方案目录 `revision` 和 `shortcuts`。详见 [Rime SDK](../source/rime/SDK.md)。
 
@@ -128,7 +165,7 @@ export default {
 - 优先用 `imeWindowRegion` 声明原生拖动区。mode 支持 drag、titlebar、threshold、client 和八个缩放方向 n、s、e、w、nw、ne、sw、se。也可在有效按下事件内调用 `drag` 或 `dragResize` 加方向。Wayland 需要当前按下事件的序列号。不要用定时器模拟拖动。
 - GNOME Wayland 的位置、居中、置顶和窗口列表请求交给第 7 版 GNOME 扩展。异步结果通过 `window("tools","state").desktop` 读取。未发请求时为 null，随后为 pending、applied、constrained 或 unavailable。返回的是最近请求的桌面反馈，不会跟踪用户之后的移动。其他 Wayland 桌面没有这个 GNOME 接口。原生拖动和输入区域无需 GNOME 扩展。
 
-本地编辑时保存源码即可触发正在使用的候选窗热更新。通过 project_launch 单独启动的 UI 作品在重新启动后读取新版本。功能插件的 views.window 可独立热更新，使用 @inkflow 的 message.Connect 接收快照，post 发送字符串给所属插件。脚本更新保留业务任务，原生窗口规格、图像或着色器变化时重建窗口。详见[插件 SDK](../plugins/README.md)。内置示例见[素笺](../themes/minimal/index.tsx)。
+本地编辑时保存源码即可触发正在使用的候选窗热更新。通过 project_launch 单独启动的 UI 作品在重新启动后读取新版本。功能插件的 views.window 可独立热更新，使用 @inkflow 的 message.Connect 接收快照，post 发送字符串给所属插件。脚本更新保留业务任务，原生窗口规格、图像或着色器变化时重建窗口。详见[插件 SDK](../plugins/README.md)。内置示例见[工坊](../themes/workshop/index.tsx)。
 
 ## 视图、布局和交互
 
@@ -155,7 +192,7 @@ export default theme(s =>
 
 ## 数据与操作
 
-在[录音插件](../plugins/README.md)视图中，`task` 为 true，`items` 为空，`level` 是 0 至 100 的录音电平。`preedit` 提供预览文字，`status` 提供编辑提示。录音视图的服务来自所属插件。
+在[插件任务浮层](../plugins/README.md#选择文字显示位置)中，`task` 为 true，`items` 为空，`overlay` 提供插件发给浮层的文字或待确认的草稿，`status` 提供编辑提示，`level` 是 0 至 100 的电平。编辑器预编辑由插件独立发送。任务视图的服务来自所属插件。
 
 `Frame` 的完整字段见 [sdk.tsx](sdk.tsx)。`raw` 是当前编码，`preedit` 是预编辑文本，`caret`、`rawCaret` 和 `selection` 使用 UTF-8 字节偏移。`commitPreview` 可能为空。`status` 和 `pending` 表示方案状态与服务进度。`page` 从 1 开始，结合 `hasPrev` 和 `hasNext` 绘制翻页按钮。`activity`、`seconds`、`platform` 可用于调整交互。
 
@@ -199,7 +236,7 @@ export default theme(s => {
 
 使用 `art`、`draw`、`path` 或 `imePathText` 绘制自定义图形，接口见 [绘图绑定](../source/bindings/generated/API.md)。`chip` 适合用同一条路径绘制异形标签并定义鼠标区域，`pager(s,width)` 是可选的翻页按钮。插画主题使用 `collection` 为超过九项的页面提供横向滚动列表。自定义主题直接使用 `theme`。
 
-将静态 PNG 放入 `assets/`，在清单中列出文件名，如 `"assets":["idle.png","blink.png"]`。用 `sticker(name,x,y,w,h,opacity)` 放置图片，或用 `animation(s.seconds,names,fps,x,y,w,h,loop)` 切换帧。MCP 的 `ui.assets` 用文件名映射到标准 Base64，无数据 URI 前缀。源码模块放在入口同一目录，用相对路径导入。
+将静态 PNG 放入 `assets/`，在清单中列出文件名，如 `"assets":["idle.png","blink.png"]`。用 `sticker(name,x,y,w,h,opacity)` 放置图片，或用 `animation(s.seconds,names,fps,x,y,w,h,loop)` 切换帧。MCP 的 `ui.assets` 用文件名映射到资源对象或标准 Base64，无数据 URI 前缀。源码模块放在入口同一目录，用相对路径导入。
 
 在清单中可选填 `"commitFrames":["heart-0.png","heart-1.png"]`。每张图也要在 `assets` 声明，固定为 64 × 64 像素，最多 8 张，计入原贴图限额。整段上屏后系统立即移除候选和点击区域，在原面板右上角向左留 10 像素，逐张显示 65 毫秒。仅使用已缓存的图像，不向脚本传递上屏文本。需要已显示的 Rune 候选页、至少 74 × 64 的面板及足够的帧缓冲空间。取消、失焦和新输入会收起动画。Linux 强制静态模式不播放，升级后请重新登录以加载新版 GNOME 扩展。
 
@@ -207,7 +244,7 @@ export default theme(s => {
 
 候选窗和独立窗口都能用 `imeShader` 给一个组件及其子树添加 Rune 的 WGSL 片元着色器。用 [微光示例](shader.json) 作为 `project_apply` 的 `ui` 参数即可发布。示例把动效放在背景层，文字和选词按钮保持清晰。
 
-1. 调用 `project_sdk(kind="ui")`。返回的 `shader_example` 是完整项目，`shader_prelude` 是当前 Rune 自动注入的 WGSL 声明和函数。不要把它再复制进着色器。
+1. 调用 `project_sdk(kind="ui",part="shader")`。返回的 `shader_example` 是完整项目，`shader_prelude` 是当前 Rune 自动注入的 WGSL 声明和函数。不要把它再复制进着色器。
 2. 在 `ui.files` 中同时提交脚本和纯文本 `.wgsl` 文件。文件都放在项目根目录。清单的 `entry` 指向脚本。修改已有作品时用 `project_read` 读取完整源码和版本，保留其余文件和资源。
 3. 在 JSX 或 TSX 中写 `<imeShader shader="glow.wgsl" clock uniforms={[0.16]} w={240} h={56} fill="#102B35"/>`。JS 或 TS 可调用 `ui.imeShader({shader:"glow.wgsl", clock:true, uniforms:[0.16], w:240, h:56}, [child])`，其中 `ui` 来自 `@rune/ui`。候选窗的指针区域仍由 `imeRegion` 或候选标签定义。
 
@@ -245,7 +282,8 @@ fn fs_main(p: RuneShaderIn) -> @location(0) vec4<f32> {
 | 清单字体 | `fontSize` 1 至 512，`weight` 300 至 800，`maxChars` 可设为正整数，省略时按宽度测量。另可指定 `fontFamily` 和 `tracking` |
 | 定位 | `center` 选择居中或左侧跟随插入点。`layout:"row"` 对横排的标签做宽度分配 |
 | 刷新 | `fps` 0 至 240。0 不要求连续刷新，Rune 动画与脚本仍可请求重绘。GPU 特效可声明 `requiresGpu:true` |
-| 主题源码 | 清单 64 KiB。JS、JSX、TS、TSX 和 WGSL 的文件名与源码合计 2 MiB，不设文件数量和单文件配额。导入包最多 16 MiB |
+| 主题源码 | 清单 64 KiB。JS、JSX、TS、TSX 和 WGSL 的文件名与源码合计 2 MiB，不设文件数量和单文件配额。导入包最多 104 MiB |
+| 字体 | .ttf、.otf、.ttc、.woff2，文件合计及解压后合计各不超过 64 MiB。资源名仅允许 1 到 48 个英文字母、数字、下划线或短横线，另加小写扩展名 |
 | 图片 | 不设张数，PNG 文件合计 8 MiB，单边最多 4096 像素，解码合计 16777216 像素 |
 | 窗口命中 | 平台最多接收 1200 条区域。普通列表用一个 `imeRegion` 包住，内部由 Rune 命中 |
 

@@ -2,6 +2,12 @@
 
 [构建入口](#从源码重新构建) · [构建缓存](#构建缓存) · [离线构建和绑定](#仓库构建与绑定维护) · [配置与 MCP](../README.md#配置与-mcp)
 
+## 会话、按键与插件任务
+
+Fcitx5 与 IBus 通过 [同一套规则](../core/actions.h)选择命名动作和应用策略，使用 [共用任务客户端](../plugins/client.h) 和 [XKB 草稿适配](plugin/review.h)。C ABI 的上屏、直通和语言变化通知接收来源 InkSession，失焦时调用 ink_blur。旧焦点的通知不会让订阅切回原应用。
+
+Fcitx5 在同步提交返回后重新核对上下文和代次。IBus 在引擎复用时重新绑定焦点 ID，任务只使用系统辅助文字。动作脚本读取 [target](../../plugins/README.md#判断当前输入框的能力) 选择输出方式。客户端没有报告光标位置时，不能保证检测同一框内的所有光标移动。部署时同时更新核心、原生入口、插件进程和管理工具。
+
 ## Language · 语言 · 語言
 
 - 输入习惯 → 界面语言、中文输出。使用内置繁体输出时请关闭 Fcitx5 额外的简繁过滤器，以免二次转换。
@@ -25,29 +31,29 @@
 
 ## 模块与依赖
 
-- Fcitx5 与 IBus 共用功能插件进程 `lib/inkflow-plugins` 和[音频设备进程](../voice/README.md)。安装包内 `lib/workers/` 包含可执行文件及 CPU 动态库，`resources/voice/` 包含 X-ASR 模型。两者解压后合计约 193 MiB。安装前请保留至少 512 MiB 空间。默认通过 ALSA 录音，听写时使用系统预编辑显示临时文字，Fcitx5 自绘面板还可显示插件的 Rune 视图。Ubuntu 的 PipeWire 或 PulseAudio 桌面使用 `pulseaudio-utils` 提供的 pactl、parec 和 paplay 选择指定输入设备、临时静音和播放提示音。
+- Fcitx5 与 IBus 共用功能插件进程 `lib/inkflow-plugins` 和[音频设备进程](../voice/README.md)。安装包内 `lib/workers/` 包含可执行文件及 CPU 动态库，`resources/voice/` 包含 X-ASR 模型。两者解压后合计约 193 MiB。安装前请保留至少 512 MiB 空间。默认通过 ALSA 录音，听写中的临时文字只在浮层显示。Fcitx5 可绘制 Rune 任务视图，IBus 使用系统辅助文本。Ubuntu 的 PipeWire 或 PulseAudio 桌面使用 `pulseaudio-utils` 提供的 pactl、parec 和 paplay 选择指定输入设备、临时静音和播放提示音。
 
 - [Rime 构建脚本](../rime/prepare.py) 使用固定版本的 Ubuntu 26.04 amd64 软件包和雾凇拼音源码。需要 g++、dpkg-deb 和 Python。构建只解包依赖，无须安装系统 Rime。运行库和许可声明随 `resources/rime/` 分发。
 - [Fcitx5 的 InputMethodEngineV3](https://github.com/fcitx/fcitx5/blob/5.1.19/src/lib/fcitx/inputmethodengine.h) 负责子模式标签和预编辑点击。仅把可映射到原始拼音的 ASCII 位置发送给核心。`INK_CARET` 用 `row` 传原始字母偏移，复用令牌校验。`*-native` 规则只覆盖该应用的候选窗。
 - [Rune](https://github.com/anomalyco/rune/tree/fe9b5cfd5409a32d66958d3ecad4645197ae2c75/crates/rune-text) 提供文字测量。长行截断采用二分查找，保留完整候选供详情和上屏使用。CPU 与 GPU 共用同一排版路径。
 - `installer/manage.py` 按框架核对安装标记。Fcitx5 检查安装目录、扩展、插件、输入法和应用入口，IBus 检查安装目录和应用入口，并单独核对注册文件与环境配置。同版本重装时备份原主题，只恢复与随包主题不重名的目录，重新发布运行配置。安装期异常会触发恢复。配置写入依赖原子替换，多文件升级不能抵抗断电。
 - `InkFrame.tool` 表示由宿主快捷键发起的日期、计算、Unicode 或拆字输入。翻译器来自随包 Rime 方案。
-- `applications.conf` 的 `renderer` 接受 auto（默认）、native、cpu、gpu，单应用 `rule.<id>=native` 走原生列表。切换时释放上一套画面和 IPC。卸载插件时直接回收子进程，避免重新启用已停止的 Fcitx5 事件循环。
+- `runtime.conf` 的 `renderer` 接受 auto（默认）、native、cpu、gpu，单应用 `rule.<id>=native` 走原生列表。切换时释放上一套画面和 IPC。卸载插件时直接回收子进程，避免重新启用已停止的 Fcitx5 事件循环。
 - `core/src/config.rs` 读取 Store 发布的 `input.conf`。切换方案在下次组词生效。
 - `core/input.h` 和 Rust 帧支持每页 1 至 32 项。IBus 的系统候选表最多 16 项。候选点击须同时验证焦点、令牌和当前页行号。
 - `desktop/src/lexicon.rs` 保存快捷短语。`inkflow-dict` 在隔离环境处理应用词库范围试打，不直接打开个人学习数据库。
-- [设置中心](../desktop/src/settings/) 使用 Rune 原生控件。默认快捷键来自 [shortcuts.conf](../../app/shortcuts.conf)。Rust 配置层生成 keymap.conf 和 input.conf。插件使用 Fcitx5 Key 与 GlobalConfig 解析按键，保留系统全局绑定。
-- [主题管理](../desktop/src/themes.rs) 基于 [nocturne](../../themes/nocturne/) 生成墨黑、细线和白瓷，负责导入、校验、发布与撤销。
+- [设置中心](../desktop/src/settings/) 使用 Rune 原生控件。默认快捷键来自 [shortcuts.conf](../../app/shortcuts.conf)。Rust 配置层生成 runtime.conf 和 input.conf。插件使用 Fcitx5 Key 与 GlobalConfig 解析按键，保留系统全局绑定。
+- [主题管理](../desktop/src/themes.rs) 按[随包清单](../themes.txt)列出内置主题，并负责导入、校验、发布与撤销。清单第一项[工坊](../../themes/workshop/)用于新建主题和恢复默认。
 - `core/` 同时生成静态库和动态库。通过匿名管道连接 [Rime 工作进程](../rime/main.cpp)，进程只接收本机请求。
 - 无痕与预览使用禁用用户词库的方案，启用学习时，内置方案在 `inkflow-user/rime/` 记录用户词频，个人方案使用 `inkflow-user/rime-learning/<learning_id>/`。关闭学习保留数据。
 - `core/src/session.rs` 管理预编辑、局部选词、翻页和候选映射。繁简转换由 Rime 方案中的 OpenCC 过滤器处理。
 - plugin/lookup.cpp 逐行使用同一输入核心，ui/src/studio.rs 使用同一套 Rune 界面项目和真实字体测量，返回 RGBA 和点击区域。
-- `plugin/applications.h` 根据应用标识和字段类型选择输入模式。Fcitx5 从 `program()` 和 `capabilityFlags()` 取值，IBus 从焦点事件和输入用途取值。设置中心发布 `inkflow-studio/applications.conf`，两个入口分别维护 `modes.conf` 中的应用语言记忆。重获焦点或字段类型变化时丢弃上一段预编辑和临时上下文。
+- `plugin/applications.h` 根据应用标识和字段类型选择输入模式。Fcitx5 从 `program()` 和 `capabilityFlags()` 取值，IBus 从焦点事件和输入用途取值。设置中心发布 `inkflow-studio/runtime.conf`，两个入口分别维护 `modes.conf` 中的应用语言记忆。重获焦点或字段类型变化时丢弃上一段预编辑和临时上下文。
 - `plugin/inkflow.cpp` 管理 Fcitx5 焦点、按键、系统上屏和候选窗通信。
 - 经 Fcitx5 的 IBus 前端输入时，在更新预编辑前记录当前行的插入位置。横向滚动时不跟随越界的拼音末尾。换行、缩放、切换输入框或结束组词时重新定位。
 - 自动模式先启动 Rune CPU。主题有动画、声明需要 GPU 或 CPU 绘制失败时，渲染进程请求切换。新进程在独立缓冲区完成预热后接管当前页，旧进程退出。手动模式固定后端。
 - ui/src/main.rs 是独立的 Rune 渲染进程。Fcitx5 经 SOCK_SEQPACKET 发送当前页，「Rune 静态」模式用 Rune 的 CpuPainter、Scene 和文字图集直接绘制，转换预乘 BGRA 为 RGBA。「Rune 动画」模式保留 GPU 离屏绘制和回读。两者都使用三个 memfd 槽位。D-Bus 传递文件描述符、帧号、锚点和点击区域。Shell 异步读出本帧并上传纹理。「系统候选」模式不启动渲染进程。
-- [ui/src/theme.rs](../ui/src/theme.rs) 处理磁盘主题、试排、热替换与回退。ui/src/join.rs 将页面交给 Rune 布局和分发指针事件，组合原生交互区域和异形轮廓。ui/src/interaction.rs 把脚本命令和 Promise 连接到当前输入会话。ui/src/generated.rs 是本版已生成的绑定快照。[SDK](../../sdk/README.md) 包含 TypeScript 声明与运行时工具。[themes](../../themes/) 下的 12 套横排主题和 4 套实验主题会随程序安装。[docs/themes](../../docs/themes/) 中的 6 个 JSON 是供用户手动导入的示例，打包时随文档复制，不注册为内置主题。构建时嵌入 SDK 与兜底的素笺，正常使用时从安装目录读取主题。
+- [ui/src/theme.rs](../ui/src/theme.rs) 处理磁盘主题、试排、热替换与回退。ui/src/join.rs 将页面交给 Rune 布局和分发指针事件，组合原生交互区域和异形轮廓。ui/src/interaction.rs 把脚本命令和 Promise 连接到当前输入会话。ui/src/generated.rs 是本版已生成的绑定快照。[SDK](../../sdk/README.md) 包含 TypeScript 声明与运行时工具。[十一套内置主题](../../themes/)随程序安装。[日冕](../../docs/themes/eclipse.json)可单独导入。构建时嵌入 SDK 与[故障兜底界面](../../sdk/rescue/)，正常使用时从安装目录读取主题。
 - extension/ 是正式 GNOME Shell 扩展，负责展示、定位和转发指针事件。Rune 处理控件交互，主题调用会话操作。Fcitx5 核对当前输入上下文、视图和引擎修订号后调用 commitString。
 - Rune 与 PsychoScript 使用 pins.json 指定的提交。prepare.py 取对应 GitHub 源码归档，校验 Git 提交标识，将 Rune 清单中的 PsychoScript 依赖改为本地路径。仓库为 [Rune](https://github.com/anomalyco/rune) 与 [PsychoScript](https://github.com/anomalyco/psychoscript)。
 
@@ -93,7 +99,11 @@
 | `bash source/linux/build.sh plugin` | 两种 CPU 目标的输入核心、词典工具、Fcitx5 插件、可选的 IBus 引擎和查词工具 | `source/linux/build/` |
 | `bash source/linux/build.sh ui` | Rune 候选窗、设置中心、配置工具、CLI 与 MCP 服务 | `source/linux/build/` |
 
-插件默认查找 `/usr/include/Fcitx5`。可用 `FCITX_HEADERS` 指定包含 Core、Config、Utils、Module 的目录。核心使用 Cargo 的 `release` 配置，面板和桌面程序共用 `prototype` 配置。
+插件默认查找 `/usr/include/Fcitx5`。可用 `FCITX_HEADERS` 指定包含 Core、Config、Utils、Module 的目录。核心使用 Cargo 的 `release` 配置，候选窗和桌面程序共用继承自 `release` 的 `desktop` 配置。它采用 ThinLTO 和体积优化，动画、绘制、布局、形状和 SVG 模块保留速度优化。
+
+发布构建对 Rune 依赖也关闭开发调试断言。Linux 下由 Rune 根据桌面合成器和用户的显卡设置决定能否直接加载目标 Vulkan 驱动。InkFlow 不指定厂商或改写 Vulkan 环境变量。GPU 候选窗空闲后，内存诊断中的 `vulkanDirect` 表示当前实例实际是否采用直接加载。`false` 仍可正常使用 GPU。
+
+首次创建 GPU 设备前，候选窗通过 Rune 的 `AppDirs` 定位并按需创建用户缓存根目录，便于驱动保存着色器缓存。目录只读时仍能绘制。比较启动耗时和内存时，应分别记录首次编译和驱动缓存生效后的数据。
 
 **局部编译不会更新根目录的 `lib/` 或安装包。** 同版本重装时使用新包中的安装脚本，详见[安装与试写](../../docs/GUIDE.md#安装与试写)。
 
@@ -122,7 +132,7 @@ bash source/linux/cache.sh prune  # 可选，实际执行回收
   source source/linux/cache.sh
   inkflow_lock_cache
   inkflow_prepare
-  cargo build --manifest-path source/Cargo.toml --locked --profile prototype -p inkflow-desktop -p inkflow-panel
+  cargo build --manifest-path source/Cargo.toml --locked --profile desktop -p inkflow-desktop -p inkflow-panel
 )
 ```
 

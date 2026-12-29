@@ -15,7 +15,7 @@ CODE = {".exe", ".dll", ".ps1"}
 TOOLS = json.loads((Path(__file__).resolve().parents[1] / "artifacts.json").read_text("utf8"))
 BINARIES = set(TOOLS["native"]) | {f"InkFlow-{tool}.exe" for tool in TOOLS["platform"] + TOOLS["desktop"] + TOOLS["shared"] if tool not in ("Voice","Worker-asr")}
 ZIP_ONLY = ("Install.ps1", "Uninstall.ps1")
-REQUIRED = BINARIES | {*ZIP_ONLY, "README.md"}
+REQUIRED = BINARIES | {*ZIP_ONLY, "README.md", "licenses/windinput/LICENSE"}
 REQUIRED.update({"workers/InkFlow-Voice.exe", "workers/InkFlow-Worker-asr.exe", "workers/sherpa-onnx-c-api.dll", "workers/onnxruntime.dll",
                  "workers/onnxruntime_providers_shared.dll",
                  "resources/voice/encoder.int8.onnx", "resources/voice/decoder.onnx",
@@ -70,6 +70,14 @@ def verify(root, thumbprint=None, installed=None):
             seen.add(name)
             with z.open(entry) as f:
                 check(hashlib.file_digest(f, "sha256").hexdigest() == files[name], f"Changed {name}")
+            if name in BINARIES:
+                with z.open(entry) as f:
+                    header = f.read(64)
+                    check(len(header) == 64 and header[:2] == b"MZ", f"Missing DOS header in {name}")
+                    f.seek(int.from_bytes(header[60:], "little"))
+                    machine = 0x14c if name.startswith("x86/") else 0x8664
+                    check(f.read(6) == b"PE\0\0" + machine.to_bytes(2, "little"),
+                          f"Wrong PE architecture in {name}")
             suffix = Path(name).suffix.lower()
             if thumbprint and suffix in CODE:
                 copy = Path(tmp) / ("verify" + suffix)

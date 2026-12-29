@@ -1,6 +1,7 @@
 {
   "id": "dictation",
   "name": "听写",
+  "channels": {"states":["listening"],"events":["level"]},
   "actions": {
     "speak": {
       "trigger": "hold",
@@ -26,11 +27,11 @@
       "manifest": {
         "api": 4,
         "entry": "view.tsx",
-        "name": "声波",
-        "width": 372,
-        "height": 68,
+        "name": "潮汐",
+        "width": 364,
+        "height": 78,
         "fontSize": 16,
-        "fps": 30
+        "fps": 60
       }
     }
   }

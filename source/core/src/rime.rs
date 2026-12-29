@@ -5,8 +5,27 @@ use std::{
     path::Path,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     rc::{Rc, Weak},
+    sync::mpsc,
+    time::{Duration, Instant},
 };
 use tempfile::TempDir;
+
+// A host request can include OPEN, several Rime operations and CLOSE.
+// Apply the remaining transport budget to all of them, including queue time.
+thread_local! {
+    static DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+#[cfg(windows)]
+pub fn with_engine_deadline<T>(deadline: Instant, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Instant>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            DEADLINE.set(self.0);
+        }
+    }
+    let _restore = Restore(DEADLINE.replace(Some(deadline)));
+    f()
+}
 
 #[derive(Default)]
 pub struct Frame {
@@ -45,15 +64,23 @@ pub enum Action {
     Dispatch(String),
 }
 
-struct Worker {
-    child: Child,
-    input: Option<ChildStdin>,
+// Only this thread touches the pipes. Killing a child need not synchronously
+// interrupt a blocked OS read (a descendant may still own a pipe handle).
+struct Pipes {
+    input: ChildStdin,
     output: BufReader<ChildStdout>,
+}
+type Request = ([u32; op::REQUEST_WORDS as usize], String);
+
+struct Worker {
+    child: Option<Child>,
+    requests: Option<mpsc::Sender<Request>>,
+    replies: mpsc::Receiver<io::Result<Option<Frame>>>,
     next: u32,
     program: String,
     learning_id: String,
-    _temp: Option<TempDir>,
-    stage: TempDir,
+    temp: Option<TempDir>,
+    stage: std::sync::Arc<TempDir>,
     base: std::path::PathBuf,
     count: u32,
     entries: Rc<crate::config::PackIndex>,
@@ -62,9 +89,34 @@ struct Worker {
 
 impl Drop for Worker {
     fn drop(&mut self) {
-        self.input.take();
-        let _ = self.child.wait();
+        self.requests.take();
+        if let Some(child) = self.child.take() {
+            // Keep staging alive while librime flushes the profile on EOF.
+            reap(child, Some((self.stage.clone(), self.temp.take())));
+        }
     }
+}
+
+fn reap(mut child: Child, graceful: Option<(std::sync::Arc<TempDir>, Option<TempDir>)>) {
+    if graceful.is_none() {
+        let _ = child.kill();
+    }
+    let _ = std::thread::Builder::new()
+        .name("rime-reap".into())
+        .spawn(move || {
+            if graceful.is_some() {
+                let end = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < end {
+                    if let Ok(Some(_)) = child.try_wait() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                let _ = child.kill();
+            }
+            let _ = child.wait();
+            drop(graceful);
+        });
 }
 
 fn invalid() -> io::Error {
@@ -184,31 +236,122 @@ impl Worker {
             .arg(std::path::absolute(profile)?)
             .arg(runtime.path())
             .env("INKFLOW_ENTRIES", runtime.path().join("entries"))
-            .args((!program.is_empty()).then_some("personal"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
-        let input = child.stdin.take();
-        let output = BufReader::new(child.stdout.take().unwrap());
+        let mut pipes = Pipes {
+            input: child.stdin.take().unwrap(),
+            output: BufReader::new(child.stdout.take().unwrap()),
+        };
+        let (requests, rx) = mpsc::channel::<Request>();
+        let (tx, replies) = mpsc::channel();
+        let writable = personal.is_some();
+        let start = Instant::now();
+        if let Err(e) = std::thread::Builder::new()
+            .name("rime-pipe".into())
+            .spawn(move || {
+                let hello = pipes.number().and_then(|n| match n {
+                    op::READY => Ok(None),
+                    op::PROFILE_BUSY if writable => Err(io::ErrorKind::WouldBlock.into()),
+                    _ => Err(invalid()),
+                });
+                if tx.send(hello).is_err() {
+                    return;
+                }
+                for (header, body) in rx {
+                    let reply = pipes.exchange(header, &body);
+                    let failed = reply.is_err();
+                    if tx.send(reply).is_err() || failed {
+                        break;
+                    }
+                }
+            })
+        {
+            reap(child, None);
+            return Err(e);
+        }
         let mut worker = Self {
-            child,
-            input,
-            output,
+            child: Some(child),
+            requests: Some(requests),
+            replies,
             next: 0,
             program: program.to_owned(),
             learning_id: learning_id.to_owned(),
-            _temp: temp,
-            stage: runtime,
+            temp,
+            stage: std::sync::Arc::new(runtime),
             base: stage,
             count: opt.count,
             entries: opt.packs.clone(),
             vocabulary: opt.vocabulary.clone(),
         };
-        match worker.number()? {
-            op::READY => Ok(worker),
-            op::PROFILE_BUSY if personal.is_some() => Err(io::ErrorKind::WouldBlock.into()),
-            _ => Err(invalid()),
+        worker.receive(start, 3000)?;
+        Ok(worker)
+    }
+    fn invalidate(&mut self) {
+        self.requests.take();
+        if let Some(child) = self.child.take() {
+            reap(child, None);
+        }
+    }
+    fn receive(&mut self, start: Instant, ms: u64) -> io::Result<Option<Frame>> {
+        let end = start + Duration::from_millis(ms);
+        let budget = DEADLINE
+            .get()
+            .unwrap_or(end)
+            .min(end)
+            .saturating_duration_since(Instant::now());
+        let reply = self
+            .replies
+            .recv_timeout(budget)
+            .map_err(|err| match err {
+                mpsc::RecvTimeoutError::Timeout => io::Error::from(io::ErrorKind::TimedOut),
+                mpsc::RecvTimeoutError::Disconnected => io::Error::from(io::ErrorKind::BrokenPipe),
+            })
+            .and_then(|r| r);
+        if reply.is_err() {
+            self.invalidate();
+        }
+        reply
+    }
+    fn request(
+        &mut self,
+        header: [u32; op::REQUEST_WORDS as usize],
+        body: String,
+    ) -> io::Result<Option<Frame>> {
+        let start = Instant::now();
+        let ms = match header[1] {
+            op::CLOSE => 25,
+            _ => 300,
+        };
+        if DEADLINE.get().is_some_and(|end| start >= end) {
+            self.invalidate();
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        if self
+            .requests
+            .as_ref()
+            .ok_or(io::ErrorKind::BrokenPipe)?
+            .send((header, body))
+            .is_err()
+        {
+            self.invalidate();
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        self.receive(start, ms)
+    }
+}
+impl Pipes {
+    fn exchange(
+        &mut self,
+        header: [u32; op::REQUEST_WORDS as usize],
+        body: &str,
+    ) -> io::Result<Option<Frame>> {
+        self.send(header)?;
+        self.input.write_all(body.as_bytes())?;
+        match header[1] {
+            op::OPEN | op::CLOSE => self.ack().map(|_| None),
+            _ => self.frame().map(Some),
         }
     }
     fn number(&mut self) -> io::Result<u32> {
@@ -236,7 +379,7 @@ impl Worker {
         for (chunk, value) in bytes.chunks_exact_mut(4).zip(request) {
             chunk.copy_from_slice(&value.to_le_bytes());
         }
-        self.input.as_mut().ok_or_else(invalid)?.write_all(&bytes)
+        self.input.write_all(&bytes)
     }
     fn frame(&mut self) -> io::Result<Frame> {
         let handled = self.number()? != 0;
@@ -317,7 +460,8 @@ impl Pool {
     pub fn draining(&self, opt: &crate::config::Options) -> bool {
         self.0.borrow().as_ref().is_some_and(|current| {
             let worker = current.borrow();
-            !worker.matches(opt)
+            worker.child.is_some()
+                && !worker.matches(opt)
                 && worker.learning_id == opt.learning_id
                 && Rc::strong_count(current) > 1
         })
@@ -333,7 +477,10 @@ impl Pool {
         let mut pool = self.0.borrow_mut();
         if let Some(current) = pool.as_ref() {
             let mut worker = current.borrow_mut();
-            let exited = worker.child.try_wait()?.is_some();
+            let exited = worker
+                .child
+                .as_mut()
+                .is_none_or(|child| !matches!(child.try_wait(), Ok(None)));
             if exited || !worker.matches(opt) {
                 drop(worker);
                 pool.take();
@@ -365,12 +512,10 @@ impl Pool {
             | (u32::from(!opt.custom_output) << 1)
             | (u32::from(opt.traditional) << 2)
             | (u32::from(opt.use_entries && opt.inline) << 3);
-        w.send([id, op::OPEN, schema.len() as u32, flags, opt.sources])?;
-        w.input
-            .as_mut()
-            .ok_or_else(invalid)?
-            .write_all(schema.as_bytes())?;
-        w.ack()?;
+        w.request(
+            [id, op::OPEN, schema.len() as u32, flags, opt.sources],
+            schema,
+        )?;
         drop(w);
         Ok(Context {
             worker: Rc::downgrade(&worker),
@@ -391,14 +536,16 @@ impl Drop for Context {
             return;
         };
         let mut w = worker.borrow_mut();
-        if w.send([self.id, op::CLOSE, 0, 0, 0]).is_ok() {
-            let _ = w.ack();
+        if w.child.is_some() {
+            let _ = w.request([self.id, op::CLOSE, 0, 0, 0], String::new());
         }
     }
 }
 impl Context {
     pub fn is_open(&self) -> bool {
-        self.worker.strong_count() != 0
+        self.worker
+            .upgrade()
+            .is_some_and(|w| w.borrow().child.is_some())
     }
 
     pub fn run(&mut self, action: Action) -> io::Result<Frame> {
@@ -424,17 +571,10 @@ impl Context {
             Action::Tool(action) => (op::TOOL, action, 0),
         };
         let worker = self.worker.upgrade().ok_or(io::ErrorKind::BrokenPipe)?;
-        let frame = {
-            let mut w = worker.borrow_mut();
-            w.send([self.id, op, arg, flags, 0])?;
-            if !body.is_empty() {
-                w.input
-                    .as_mut()
-                    .ok_or_else(invalid)?
-                    .write_all(body.as_bytes())?;
-            }
-            w.frame()?
-        };
+        let frame = worker
+            .borrow_mut()
+            .request([self.id, op, arg, flags, 0], body)?
+            .ok_or_else(invalid)?;
         self.composing = (!frame.raw.is_empty()).then_some(worker);
         Ok(frame)
     }

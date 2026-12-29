@@ -5,13 +5,14 @@ export {path,draw,surface}
 export type {Ink,DrawOp,PathOp,Point}
 export type Candidate = Readonly<{
   text:string,selectLabel:string,label:string,comment:string,source:"rime"|"phrase"|"pack",
-  commentWidth:number,commentHeight:number,numberWidth:number,
+  commentWidth:number,commentHeight:number,numberWidth:number,numberHeight:number,tileHeight:number,
   id:string,ordinal:number,width:number,textWidth:number,height:number,baseline:number,selected:boolean
 }>
 export type Action = Readonly<{id:string,key:string,label:string,width:number,height:number}>
 export type Frame = Readonly<{
   sequence:number,selectKeys:string,expanded:boolean,raw:string,caret:number,rawCaret:number,selection:readonly [number,number],
-  commitPreview:string,task:boolean,level:number,status:string,pending:boolean,actions:readonly Action[],
+  commitPreview:string,task:boolean,overlay:string,level:number,status:string,pending:boolean,actions:readonly Action[],
+  showComment:boolean,preeditWidth:number,preeditHeight:number,
   items:readonly Candidate[],preedit:string,page:number,seconds:number,height:number,maxWidth:number,
   platform:string,hasPrev:boolean,hasNext:boolean,
   activity:"typing"|"selecting"|"idle"
@@ -55,22 +56,53 @@ export function pager(s:Frame, width:number){
   </imeRegion>
 }
 
-// Artwork designed for a short row uses Rune's scroll layout for larger pages.
-export function collection(view:(frame:Frame)=>JSX.Element){
+// A theme can place this line itself or reserve it above its artwork.
+export function preeditLine(s:Frame){
+  if(!s.preeditHeight) return 0
+  return s.preeditHeight+10
+}
+export function withPreedit(s:Frame,width:number,body:JSX.Element){
+  const top=preeditLine(s)
+  if(!top) return body
+  const w=Math.min(width,s.preeditWidth+24)
+  return <box w={width} h={s.height}>
+    <row w={w} h={top-2} px={12} align="center" fill="#20242C" radius={8} clip>
+      <imeText part="preedit" value={s.preedit} color="#FFFFFF" truncate/>
+    </row>
+    <box pin={{left:0,top}} w={width} h={s.height-top}>{body}</box>
+  </box>
+}
+export function labels(c:Candidate,showComment:boolean,ink:Ink,secondary:Ink){
+  return <row center gap={7}>
+    <imeText part="number" value={String(c.ordinal)} color={secondary}/>
+    <imeText part="candidate" value={c.label} color={ink}/>
+    {showComment && c.comment && <imeText part="comment" value={c.comment} color={secondary}/>}
+  </row>
+}
+
+// Fixed illustrations have a finite baseline and width budget. Larger type,
+// annotations and expanded pages use the same font styles in a scrollable row.
+export function collection(view:(frame:Frame)=>JSX.Element,minHeight=0,maxLabel=32){
   return theme(frame=>{
-    if(!frame.expanded && frame.items.length<=9) return view(frame)
+    const top=preeditLine(frame),height=frame.height-top
+    const body=top?{...frame,height}:frame
+    const widthNeeded=frame.items.reduce((n,c)=>n+Math.ceil(c.width)+34,150)
+    const fits=height>=minHeight && widthNeeded<=frame.maxWidth &&
+      frame.items.every(c=>c.tileHeight<=maxLabel)
+    if(!frame.expanded && frame.items.length<=9 && fits)
+      return withPreedit(frame,frame.maxWidth,view(body))
     const width=Math.min(720,frame.maxWidth)
-    return <box w={width} h={frame.height}>
-      {pager(frame,width)}
-      <imeRegion w={width} h={frame.height}>
-        <row key="list" w={width} h={frame.height} scrollX clip gap={4} pad={6} fill="#20242C" radius={10}>
-          {frame.items.map(c=><box key={c.id} center px={10} radius={7}
+    return withPreedit(frame,width,<box w={width} h={height}>
+      {pager(body,width)}
+      <imeRegion key="overflow" w={width} h={height}>
+        <row key="list" w={width} h={height} scrollX clip gap={4} pad={4} fill="#20242C" radius={10}>
+          {frame.items.map(c=><box key={c.id} center px={10} radius={7} shrink={false}
             fill={c.selected?"#355DAF":"#20242C"} hover="#486DC0" onPress={()=>ime.select(c)}>
-            <text color="#FFFFFF" size={16}>{c.ordinal} {c.label}</text>
+            {labels(c,frame.showComment,"#FFFFFF","#D2DBEC")}
           </box>)}
         </row>
       </imeRegion>
-    </box>
+    </box>)
   })
 }
 export function rounded(w:number,h:number,r:number):PathOp[]{

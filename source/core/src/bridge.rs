@@ -89,6 +89,7 @@ pub unsafe extern "C" fn ink_session_new(rt: *const Rc<Runtime>, page_limit: u32
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ink_session_free(s: *mut Handle) {
     if !s.is_null() {
+        unsafe { ink_blur(s) };
         drop(unsafe { Box::from_raw(s) })
     }
 }
@@ -112,6 +113,12 @@ pub unsafe extern "C" fn ink_focus(s: *mut Handle, app: *const c_char, bytes: u3
         };
         s.session.focus(id);
     }));
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_blur(s: *mut Handle) {
+    if let Some(h) = unsafe { s.as_mut() } {
+        let _ = catch_unwind(AssertUnwindSafe(|| h.session.blur()));
+    }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ink_idle(s: *mut Handle) {
@@ -144,7 +151,7 @@ pub unsafe extern "C" fn ink_clear(s: *mut Handle) {
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ink_text_press(rt: *const Rc<Runtime>, kind: u32) {
+pub unsafe extern "C" fn ink_text_press(s: *const Handle, kind: u32) {
     use crate::events::Event;
     let event = match kind {
         0 => Event::Typing,
@@ -152,14 +159,14 @@ pub unsafe extern "C" fn ink_text_press(rt: *const Rc<Runtime>, kind: u32) {
         2 => Event::Enter,
         _ => return,
     };
-    if let Some(rt) = unsafe { rt.as_ref() } {
-        let _ = catch_unwind(AssertUnwindSafe(|| rt.notify(event)));
+    if let Some(h) = unsafe { s.as_ref() } {
+        let _ = catch_unwind(AssertUnwindSafe(|| h.session.text_press(event)));
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ink_language_changed(rt: *const Rc<Runtime>, chinese: u32) {
-    if let Some(rt) = unsafe { rt.as_ref() } {
-        let _ = catch_unwind(AssertUnwindSafe(|| rt.language_changed(chinese != 0)));
+pub unsafe extern "C" fn ink_language_changed(s: *const Handle, chinese: u32) {
+    if let Some(h) = unsafe { s.as_ref() } {
+        let _ = catch_unwind(AssertUnwindSafe(|| h.session.language_changed(chinese != 0)));
     }
 }
 #[unsafe(no_mangle)]
@@ -285,8 +292,8 @@ unsafe fn process(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ink_committed(rt:*const Rc<Runtime>,count:u32){
-    if count>0&&let Some(rt)=unsafe{rt.as_ref()}{
-        let _=catch_unwind(AssertUnwindSafe(||rt.notify(crate::events::Event::Committed(count))));
+pub unsafe extern "C" fn ink_committed(s: *const Handle, count: u32) {
+    if let Some(h) = unsafe { s.as_ref() } {
+        let _ = catch_unwind(AssertUnwindSafe(|| h.session.committed(count)));
     }
 }

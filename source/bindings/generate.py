@@ -177,7 +177,7 @@ def generate(s, p):
     require(len(fields) == len(set(fields)), "duplicate prop")
     rust.append(f"pub const BUILTIN_FIELDS: &[&str] = &{json.dumps(fields)};")
     rust.append(
-        "pub(crate) fn options(port: crate::interaction::Port) -> ScriptOptions { ScriptOptions::new().strict_props(true).node(crate::windows::region()).node(crate::frames::node(port.clone()))"
+        "pub(crate) fn options(port: crate::interaction::Port,fonts:crate::typography::Typography) -> ScriptOptions { ScriptOptions::new().strict_props(true).node(fonts.node()).node(crate::windows::region()).node(crate::frames::node(port.clone()))"
     )
     node_types = {
         "drawing": 'readonly import("./graphics").DrawOp[]',
@@ -252,15 +252,15 @@ def generate(s, p):
             rust.append('ctx.obj_set_str(module,"' + name + '",f);')
         rust.append('host.register_module("' + module + '",module);')
     rust.append("Ok(()) }) }")
-    declarations.append(
-        (ROOT / "spec/jsx.in").read_text().replace("__NODES__", "\n".join(tags))
-    )
+    read_jsx = (ROOT / "spec/jsx.in").read_text()
+    declarations.append(read_jsx.replace("__NODES__", "\n".join(tags)))
     index = {
         "apiVersion": p["version"],
         "capabilities": [
             "ime.graphics.paths.v1",
             "ime.metrics.basic.v1",
             "ime.text.path.v1",
+            "ime.text.typography.v1",
         ],
         "nodes": p["nodes"],
         "exports": entries,
@@ -280,7 +280,8 @@ def generate(s, p):
             params = ", ".join(params)
         mode = "生成调用" if entry["kind"] == "builder" else "手写适配，生成注册"
         rows.append(f"| `{entry['public']}` | `{params or '无'}` | `{k}` | {mode} |")
-    rows.extend(["", "## 宿主节点", "", *["`" + x.strip() + "`" for x in tags]])
+    typography = next(line for line in read_jsx.splitlines() if "imeText:" in line)
+    rows.extend(["", "## 宿主节点", "", *["`" + x.strip() + "`" for x in [*tags, typography]]])
     rows.extend(
         [
             "",
@@ -379,10 +380,10 @@ def protocol():
     v = win["version"]
     size = win["max_bytes"]
     panel = win["panel_version"]
-    require(1 <= v <= 9, "Expected one-digit pipe version")
+    require(1 <= v <= 99, "Expected a two-digit pipe tag")
     out["generated/pipe.rs"] = banner + (
-        f'pub const MAGIC: &[u8; 4] = b"IF0{v}";\n'
-        f'pub const CONTEXT: &[u8; 4] = b"IFC{v}";\n'
+        f'pub const MAGIC: &[u8; 4] = b"IF{v:02d}";\n'
+        f'pub const CONTEXT: &[u8; 4] = b"IC{v:02d}";\n'
         f'pub const MAX_BYTES: usize = {size};\n'
         f'pub const REQUEST: usize = {win["request_bytes"]};\n'
         f'pub const PIPE_VERSION: &str = "v{v}";\n'
@@ -392,8 +393,13 @@ def protocol():
         f'#define INK_PIPE_NAME L"InkFlow-v{v}-"\n'
         f'#define INK_PANEL_NAME L"InkFlow-Panel-v{panel}-"\n'
         f'#define INK_REQUEST_BYTES {win["request_bytes"]}\n'
-        f'#define INK_REPLY "IF0{v}"\n#define INK_CONTEXT "IFC{v}"\n'
+        f'#define INK_REPLY "IF{v:02d}"\n#define INK_CONTEXT "IC{v:02d}"\n'
         f'#define INK_MAX_BYTES {size}\n')
+    out["generated/pipe.rs"] += f'pub const TRAY_CLASS: &str = "{win["tray_class"]}";\n'
+    out["generated/pipe.h"] += f'#define INK_TRAY_CLASS L"{win["tray_class"]}"\n'
+    for name, offset in win["samples"].items():
+        out["generated/pipe.rs"] += f"pub const SAMPLE_{name}: u32 = {0x8000 + offset};\n"
+        out["generated/pipe.h"] += f"#define INK_SAMPLE_{name} {0x8000 + offset}\n"
     flags = {name: 1 << bit for bit, name in enumerate(win["reply_bits"])}
     flags["ACTION_SHIFT"] = len(win["reply_bits"])
     for group, ty in [(win["notifications"], "u32"), (flags, "u16")]:

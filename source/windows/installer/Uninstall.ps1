@@ -6,10 +6,10 @@ $files = @() # PACKAGE_FILES
 if (!$files.Count) { throw 'Use the packaged uninstaller.' }
 $directory = Get-Item -LiteralPath $dest
 if (($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
-    (Get-Content -LiteralPath "$dest/.inkflow-preview" -Raw).Trim() -ne 'InkFlow-TIP-x64-v1') {
+    (Get-Content -LiteralPath "$dest/.inkflow-preview" -Raw).Trim() -ne 'InkFlow-TIP-dual-v2') {
     throw 'Unrecognized installation directory.'
 }
-foreach ($name in @('InkFlow-Settings', 'InkFlow-Config', 'InkFlow-MCP', 'InkFlow-Dict')) {
+foreach ($name in @('InkFlow-Settings', 'InkFlow-Config', 'InkFlow-MCP', 'InkFlow-CLI', 'InkFlow-Dict')) {
     if (Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "$dest\$name.exe" }) {
         throw "Close $name before uninstalling."
     }
@@ -21,8 +21,18 @@ if (Test-Path -LiteralPath "$dest/InkFlow.exe") {
     }
 }
 if (!(Test-Path -LiteralPath "$dest/.unregistered")) {
-    $unregister = Start-Process "$env:SystemRoot/System32/regsvr32.exe" -ArgumentList "/u /s `"$dest\InkFlow-TIP.dll`"" -Wait -PassThru
-    if ($unregister.ExitCode -ne 0) { throw "TSF unregistration failed ($($unregister.ExitCode))" }
+    $unregister = Start-Process "$env:SystemRoot/SysWOW64/regsvr32.exe" -ArgumentList "/u /s `"$dest\x86\InkFlow-TIP.dll`"" -Wait -PassThru
+    if ($unregister.ExitCode -ne 0) { throw "x86 COM unregistration failed ($($unregister.ExitCode))" }
+    try {
+        $unregister = Start-Process "$env:SystemRoot/System32/regsvr32.exe" -ArgumentList "/u /s `"$dest\InkFlow-TIP.dll`"" -Wait -PassThru
+        if ($unregister.ExitCode -ne 0) { throw "TSF unregistration failed ($($unregister.ExitCode))" }
+    } catch {
+        $unregister = Start-Process "$env:SystemRoot/System32/regsvr32.exe" -ArgumentList "/s `"$dest\InkFlow-TIP.dll`"" -Wait -PassThru
+        if ($unregister.ExitCode -ne 0) { throw "TSF rollback failed ($($unregister.ExitCode))" }
+        $unregister = Start-Process "$env:SystemRoot/SysWOW64/regsvr32.exe" -ArgumentList "/s `"$dest\x86\InkFlow-TIP.dll`"" -Wait -PassThru
+        if ($unregister.ExitCode -ne 0) { throw "x86 COM rollback failed ($($unregister.ExitCode))" }
+        throw
+    }
     New-Item -Path "$dest/.unregistered" -ItemType File | Out-Null
 }
 Get-Process -Name InkFlow-Plugins -ErrorAction SilentlyContinue |

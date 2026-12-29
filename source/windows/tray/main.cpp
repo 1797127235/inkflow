@@ -1,3 +1,4 @@
+#include "../tsf/mode_icon.h"
 #include "../ipc/status.h"
 #include "../ipc/client.h"
 #include "../tsf/preferences.h"
@@ -16,7 +17,51 @@ std::wstring root, exe;
 HWND window{}, badge{};
 HFONT font{};
 HANDLE host{}, job{};
-DWORD ownerThread{};
+Client feedback;
+
+void releaseFocus() {
+    RemovePropW(window, L"InkFlow.Focus");
+    RemovePropW(window, L"InkFlow.Tip");
+    if (!feedback.source) return;
+    Frame unused;
+    feedback.key(nullptr, INK_PIPE_BLUR, unused);
+    feedback.reset();
+    feedback.source = 0;
+}
+
+bool bindFocus(uint64_t source) {
+    DWORD pid{};
+    if (!source || GetWindowThreadProcessId(GetForegroundWindow(), &pid) != DWORD(source))
+        return false;
+    if (source == feedback.source) return true;
+    releaseFocus();
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return false;
+    wchar_t path[4096]{};
+    DWORD length = ARRAYSIZE(path);
+    BOOL ok = QueryFullProcessImageNameW(process, 0, path, &length);
+    CloseHandle(process);
+    if (!ok || GetWindowThreadProcessId(GetForegroundWindow(), nullptr) != DWORD(source))
+        return false;
+    feedback.source = source;
+    Frame unused;
+    if (feedback.key(nullptr, INK_PIPE_FOCUS, unused, 0, 0, Preferences::applicationId(path)))
+        return true;
+    feedback.source = 0;
+    return false;
+}
+
+void dropped(bool disconnected = false) {
+    auto key = disconnected ? L"InkFlow.Disconnected" : L"InkFlow.Dropped";
+    SetPropW(window, key, HANDLE(ULONG_PTR(GetPropW(window, key)) + 1));
+}
+void notifyHost(unsigned code, unsigned count = 0) {
+    Frame unused;
+    if (!feedback.key(nullptr, code, unused, 0, count)) {
+        dropped(true);
+        feedback.source = 0;
+    }
+}
 Mode mode = Idle;
 NOTIFYICONDATAW icon{};
 bool registered{};
@@ -76,6 +121,10 @@ void settings() {
 }
 
 void stop() {
+    releaseFocus();
+    for (auto key : {L"InkFlow.Panel", L"InkFlow.Frame", L"InkFlow.Backend", L"InkFlow.Recovery",
+                     L"InkFlow.Queue", L"InkFlow.Timeout"})
+        RemovePropW(window, key);
     if (job) {
         CloseHandle(job);
         job = nullptr;
@@ -107,44 +156,6 @@ const wchar_t *label(Mode value) {
     case Offline: return tr(L"输入服务未连接", L"輸入服務未連線", L"Service offline");
     default: return tr(L"待命", L"待命", L"Standby");
     }
-}
-
-HICON glyph(Mode value) {
-    if (value == Idle)
-        return static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(101),
-                                            IMAGE_ICON, 32, 32, 0));
-    HDC dc = CreateCompatibleDC(nullptr);
-    if (!dc) return nullptr;
-    BITMAPINFO info{};
-    info.bmiHeader = {sizeof(BITMAPINFOHEADER), 32, -32, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
-    DWORD *pixels{};
-    auto color = CreateDIBSection(dc, &info, DIB_RGB_COLORS, reinterpret_cast<void **>(&pixels), nullptr, 0);
-    if (!color) { DeleteDC(dc); return nullptr; }
-    auto old = SelectObject(dc, color);
-    bool priv = value == PrivateChinese || value == PrivateEnglish;
-    SetBkColor(dc, value == Offline ? RGB(178,48,47) : priv ? RGB(105,54,169) : RGB(28,41,60));
-    SetTextColor(dc, RGB(255,255,255));
-    RECT r{0,0,32,32};
-    ExtTextOutW(dc, 0, 0, ETO_OPAQUE, &r, nullptr, 0, nullptr);
-    auto face = CreateFontW(-25,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,
-                            ANTIALIASED_QUALITY,0,L"Microsoft YaHei UI");
-    auto oldFace = SelectObject(dc, face);
-    auto text = value == Offline ? L"!" : value == English || value == PrivateEnglish ? L"A" : L"中";
-    DrawTextW(dc, text, -1, &r, DT_CENTER|DT_VCENTER|DT_SINGLELINE);
-    GdiFlush();
-    for (int i = 0; i < 1024; ++i)
-        pixels[i] |= 0xff000000;
-    SelectObject(dc, oldFace);
-    SelectObject(dc, old);
-    BYTE clear[128]{};
-    auto mask = CreateBitmap(32,32,1,1,clear);
-    ICONINFO data{TRUE,0,0,mask,color};
-    auto result = CreateIconIndirect(&data);
-    DeleteObject(mask);
-    DeleteObject(face);
-    DeleteObject(color);
-    DeleteDC(dc);
-    return result;
 }
 
 void update(Mode next) {
@@ -223,40 +234,92 @@ LRESULT CALLBACK events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     switch (msg) {
+    case INK_SAMPLE_PANEL_PID: // host announces the lifetime of one panel process
+    case INK_SAMPLE_RECOVERY:
+    case INK_SAMPLE_QUEUE_FULL:
+    case INK_SAMPLE_TIMEOUT:
+        if (!host || GetProcessId(host) != wp) return 0;
+        if (msg == INK_SAMPLE_PANEL_PID) {
+            RemovePropW(hwnd, L"InkFlow.Backend");
+            RemovePropW(hwnd, L"InkFlow.Frame");
+            SetPropW(hwnd, L"InkFlow.Panel", HANDLE(ULONG_PTR(DWORD(lp))));
+        } else if (msg == INK_SAMPLE_RECOVERY) {
+            SetPropW(hwnd, L"InkFlow.Recovery", HANDLE(ULONG_PTR(DWORD(lp))));
+        } else {
+            auto key = msg == INK_SAMPLE_QUEUE_FULL ? L"InkFlow.Queue" : L"InkFlow.Timeout";
+            SetPropW(hwnd, key, HANDLE(ULONG_PTR(GetPropW(hwnd, key)) + 1));
+        }
+        return 0;
+    case INK_SAMPLE_FRAME:
+        if (wp && wp == ULONG_PTR(GetPropW(hwnd, L"InkFlow.Panel")) && lp >= 1 && lp <= 3) {
+            SetPropW(hwnd, L"InkFlow.Backend", HANDLE(lp));
+            SetPropW(hwnd, L"InkFlow.Frame", HANDLE(ULONG_PTR(GetTickCount())));
+        }
+        return 0;
     case iconMsg:
         if (lp == WM_RBUTTONUP || lp == WM_CONTEXTMENU)
             menu();
         else if (lp == WM_LBUTTONUP) settings();
         return 0;
-    case pressMessage: {
-        if (!host || !wp || lp < LPARAM(Press::Text) || lp > LPARAM(Press::Enter) ||
-            GetWindowThreadProcessId(GetForegroundWindow(), nullptr) != wp)
+    case bindMessage:
+        if (host && wp && DWORD(lp)) {
+            const auto source = (uint64_t(DWORD(lp)) << 32) | DWORD(wp);
+            if (source != feedback.source && bindFocus(source)) {
+                RemovePropW(hwnd, L"InkFlow.Tip");
+                SetPropW(hwnd, L"InkFlow.Focus", HANDLE(wp));
+            }
+        }
+        return 0;
+    case sampleMessage:
+    case commitMessage:
+    case pressMessage:
+    case message: {
+        if (!host || !wp || wp != DWORD(feedback.source >> 32) ||
+            ((msg != message || lp != Idle) &&
+             GetWindowThreadProcessId(GetForegroundWindow(), nullptr) != DWORD(feedback.source))) {
+            dropped();
+            return 0;
+        }
+        if (msg == sampleMessage) {
+            SetPropW(hwnd, L"InkFlow.Tip", HANDLE(ULONG_PTR(DWORD(lp))));
+            return 0;
+        }
+        if (msg == commitMessage) {
+            if (lp <= 0 || lp > 65536 || (mode != Chinese && mode != English)) {
+                dropped();
+                return 0;
+            }
+            MSG next{};
+            // Never skip a bind, blur or mode change while batching.
+            while (PeekMessageW(&next, nullptr, 0, 0, PM_NOREMOVE) && next.hwnd == hwnd &&
+                   next.message == msg && next.wParam == wp && next.lParam > 0 && next.lParam <= 65536-lp) {
+                if (!PeekMessageW(&next, hwnd, msg, msg, PM_REMOVE)) break;
+                lp += next.lParam;
+                auto key = L"InkFlow.Merged";
+                SetPropW(hwnd, key, HANDLE(ULONG_PTR(GetPropW(hwnd, key)) + 1));
+            }
+            notifyHost(INK_PIPE_COMMITTED, unsigned(lp));
+            return 0;
+        }
+        if (msg == pressMessage) {
+        if (lp < LPARAM(Press::Text) || lp > LPARAM(Press::Enter))
             return 0;
         // Keep the application thread out of the pipe round trip.
-        static Client feedback;
-        Frame unused;
         const auto code = lp == LPARAM(Press::Enter) ? INK_PIPE_ENTER_PRESS :
                           lp == LPARAM(Press::Erase) ? INK_PIPE_DELETE_PRESS : INK_PIPE_TEXT_PRESS;
-        feedback.key(nullptr, code, unused);
+        notifyHost(code);
         return 0;
     }
-    case message: {
         if (!host || (lp & ~(flash | sound)) < Idle || (lp & ~(flash | sound)) > PrivateEnglish) return 0;
         auto next = Mode(lp & ~(flash | sound));
         if (next == Idle) {
-            if (ownerThread != wp) return 0;
-            ownerThread = 0;
-        } else {
-            if (!wp || GetWindowThreadProcessId(GetForegroundWindow(), nullptr) != wp) return 0;
-            ownerThread = DWORD(wp);
+            releaseFocus();
         }
         update(next);
         if ((lp & flash) && next != Idle) notify(label(next));
         if ((lp & sound) && (next == Chinese || next == English)) {
             // Run IPC outside the application's TSF key handler.
-            Client client;
-            Frame unused;
-            client.key(nullptr, next == Chinese ? INK_PIPE_MODE_ZH : INK_PIPE_MODE_EN, unused);
+            notifyHost(next == Chinese ? INK_PIPE_MODE_ZH : INK_PIPE_MODE_EN);
         }
         return 0;
     }
@@ -268,6 +331,8 @@ LRESULT CALLBACK events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (host && WaitForSingleObject(host, 0) == WAIT_OBJECT_0) {
                 if (GetTickCount64() > retryAt + 10000) failures = 0;
                 ++failures;
+                feedback.reset();
+                feedback.source = 0;
                 stop();
                 update(Offline);
                 if (failures == 1) notify(label(Offline));
@@ -277,8 +342,8 @@ LRESULT CALLBACK events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 if (!host) ++failures;
                 update(host ? Idle : Offline);
             }
-            if (ownerThread && GetWindowThreadProcessId(GetForegroundWindow(), nullptr) != ownerThread) {
-                ownerThread = 0;
+            if (feedback.source && GetWindowThreadProcessId(GetForegroundWindow(), nullptr) != DWORD(feedback.source)) {
+                releaseFocus();
                 if (host) update(Idle);
             }
             static Preferences preferences;
@@ -333,7 +398,7 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR args, int) {
     if (!wcscmp(args, L"--startup-on")) return startup(true) ? 0 : 1;
     uiLanguage = Preferences().uiLanguage();
     bool login = !wcscmp(args, L"--login");
-    HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\InkFlow.Tray.4");
+    HANDLE mutex = CreateMutexW(nullptr, FALSE, L"Local\\" INK_TRAY_CLASS);
     if (!mutex) return 1;
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
         if (!login) settings();

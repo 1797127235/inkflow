@@ -1126,6 +1126,7 @@ dependencies = [
  "base64 0.22.1",
  "inkflow-plugins",
  "inkflow-schema",
+ "inkflow-services",
  "libc",
  "psychoscript",
  "rmcp",
@@ -1151,6 +1152,7 @@ dependencies = [
  "rune",
  "rune-codecs",
  "rune-dbus",
+ "rune-host",
  "rune-psychoscript",
  "rune-shape",
  "rune-staging",
@@ -2329,6 +2331,10 @@ name = "rune-alloc"
 version = "0.1.0"
 
 [[package]]
+name = "rune-brotli"
+version = "0.1.0"
+
+[[package]]
 name = "rune-codecs"
 version = "0.1.0"
 dependencies = [
@@ -2762,6 +2768,7 @@ version = "0.0.1"
 dependencies = [
  "libc",
  "procwatch",
+ "rune-brotli",
  "rune-core",
  "rune-deflate",
  "rune-font",

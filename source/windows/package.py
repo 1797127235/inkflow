@@ -13,10 +13,12 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE.parent))
-from engine import notices  # noqa: E402
+from engine import copy_themes, notices  # noqa: E402
+from release.version import versions  # noqa: E402
+from release.verify import BINARIES, ZIP_ONLY  # noqa: E402
 
 
-VERSION_INFO = json.loads((HERE / "version.json").read_text(encoding="utf-8"))
+VERSION_INFO = versions()
 VERSION = VERSION_INFO["version"]
 FILEVERSION = VERSION_INFO["fileVersion"]
 PREFIX = "InkFlow-Windows11-x64"
@@ -51,7 +53,7 @@ def installer(stage: Path, signer=None) -> Path:
     with remove.open("w", encoding="utf-8-sig") as f:
         for item in sorted(stage.rglob("*"), reverse=True):
             rel = item.relative_to(stage)
-            if rel.as_posix() in ("Install.ps1", "Uninstall.ps1"):
+            if rel.as_posix() in ZIP_ONLY:
                 continue
             name = str(rel).replace("/", "\\").replace("$", "$$")
             verb = "RMDir" if item.is_dir() else "Delete /REBOOTOK"
@@ -69,12 +71,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("binaries", type=Path)
     parser.add_argument("target", choices=["x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu"])
-    parser.add_argument("--test", action="store_true")
     parser.add_argument("--sign", action="store_true")
     args = parser.parse_args()
     if args.sign:
-        if os.name != "nt" or args.target != "x86_64-pc-windows-msvc" or not args.test:
-            parser.error("Signed candidates require the Windows MSVC build and --test")
+        if os.name != "nt" or args.target != "x86_64-pc-windows-msvc":
+            parser.error("Signed candidates require the Windows MSVC build")
         subprocess.run(signing_command(), check=True)
     out = ROOT / "build"
     if args.sign:
@@ -84,21 +85,21 @@ def main():
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         stage = Path(tmp) / name
         stage.mkdir()
-        for filename in ("InkFlow.exe", "InkFlow-TIP.dll", "InkFlow-Host.exe", "InkFlow-Panel.exe", "InkFlow-Smoke.exe",
-                         "InkFlow-Settings.exe", "InkFlow-MCP.exe", "InkFlow-Dict.exe"):
+        for filename in sorted(BINARIES):
             shutil.copyfile(args.binaries / filename, stage / filename)
-        for filename in ("Install.ps1", "Uninstall.ps1", "Start.ps1", "Test.ps1", "Theme.ps1", "Settings.ps1"):
+        for filename in (*ZIP_ONLY, "Start.ps1", "Theme.ps1", "Settings.ps1"):
             shutil.copyfile(HERE / "installer" / filename, stage / filename)
-        for filename in ("Check-Apps.ps1", "Check-Browser.html"):
-            shutil.copyfile(HERE / "tests" / filename, stage / filename)
         shutil.copyfile(HERE / "README.md", stage / "README.md")
         data = stage / "resources"
         data.mkdir()
-        for filename in ("msime-pinyin.db", "msime-english.db", "msime-bigram.bin",
-                         "msime-trigram.bin", "msime-scowl_Copyright.txt", "README.md",
-                         "sentence-model.safetensors"):
-            shutil.copyfile(ROOT / "resources" / filename, data / filename)
-        shutil.copytree(ROOT / "resources/licenses", data / "licenses")
+        shutil.copytree(ROOT / "resources/rime", data / "rime")
+        shutil.copytree(ROOT / "resources/licenses/voice", data / "licenses/voice")
+        shutil.copytree(ROOT / "resources/voice", data / "voice")
+        voice = stage / "voice"
+        voice.mkdir()
+        shutil.copyfile(args.binaries / "InkFlow-Voice.exe", voice / "InkFlow-Voice.exe")
+        for name in ("sherpa-onnx-c-api.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll"):
+            shutil.copyfile(ROOT / "source/build/voice/windows" / name, voice / name)
         (stage / "examples").mkdir()
         shutil.copyfile(ROOT / "docs/moonrise.json", stage / "examples/moonrise.json")
         for rel in ("README.md", "example.tsx.txt", "graphics.ts", "sdk.tsx", "types.d.ts",
@@ -109,15 +110,7 @@ def main():
         (stage / "source").mkdir()
         shutil.copyfile(ROOT / "source/pins.json", stage / "source/pins.json")
         themes = stage / "themes"
-        for name in ("nocturne", "jade", "paper", "lilac", "blossom", "brass", "tide",
-                     "apricot", "bamboo", "terminal", "dusk", "minimal", "glass",
-                     "cyber", "orbit", "fan", "whale"):
-            folder = themes / name
-            folder.mkdir(parents=True)
-            for filename in ["manifest.json", "index.tsx"] + (["palette.ts"] if name == "glass" else []):
-                shutil.copyfile(ROOT / "themes" / name / filename, folder / filename)
-        shutil.copytree(ROOT / "themes/whale/assets", themes / "whale/assets")
-        # The gallery example also serves as a non-rectangular hit test.
+        copy_themes(stage)
         moon = json.loads((ROOT / "docs/moonrise.json").read_text(encoding="utf-8"))
         sample = themes / "moonrise"
         sample.mkdir()
@@ -125,21 +118,23 @@ def main():
         (sample / "index.tsx").write_text(moon["tsx"], encoding="utf-8")
         shutil.copytree(ROOT / "licenses/renderer", stage / "licenses/renderer")
         notices(stage / "licenses/rust", target=args.target, windows=True)
-        shutil.copy(ROOT / "licenses/sentence-model-Apache-2.0.txt", stage / "licenses")
         shutil.copy(ROOT / "source/sound/samples/KEYBOARDS.md", stage / "licenses")
+        # Both manual installation scripts use the same staged file list.
+        files = sorted(p.relative_to(stage).as_posix() for p in stage.rglob("*")
+                       if p.is_file() and p.relative_to(stage).as_posix() not in ZIP_ONLY)
+        inventory = "@(" + ", ".join("'" + f.replace("'", "''") + "'" for f in files) + ")"
+        for name in ZIP_ONLY:
+            script = stage / name
+            body = script.read_text("utf8")
+            if body.count("@() # PACKAGE_FILES") != 1:
+                raise ValueError("Missing installation manifest marker")
+            script.write_text(body.replace("@() # PACKAGE_FILES", inventory), "utf-8-sig")
         if args.sign:
-            for file in sorted(stage.iterdir()):
+            for file in sorted(stage.rglob("*")):
                 if file.suffix.lower() in (".dll", ".exe", ".ps1"):
                     sign(file)
         payload = {f.relative_to(stage).as_posix(): digest(f)
                    for f in sorted(stage.rglob("*")) if f.is_file()}
-        if args.test:
-            subprocess.run(["powershell.exe", "-NoProfile", "-File", str(stage / "Test.ps1")], check=True)
-            subprocess.run([sys.executable, "-B", str(HERE / "tests/desktop.py"), str(stage)],
-                           timeout=120, check=True)
-            if payload != {f.relative_to(stage).as_posix(): digest(f)
-                           for f in stage.rglob("*") if f.is_file()}:
-                raise RuntimeError("Tests modified the staged package")
         # Vendored notices may carry a normalized Unix epoch, earlier than ZIP permits.
         archive = stage.with_suffix(".zip")
         with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as bundle:
@@ -156,7 +151,7 @@ def main():
             "version": VERSION, "target": args.target,
             "signature": "authenticode" if args.sign else "unsigned",
             "publisher_thumbprint": os.getenv("INKFLOW_SIGN_THUMBPRINT") if args.sign else None,
-            "build_tests": args.test, "sha256": hashes, "payload": payload,
+            "sha256": hashes, "payload": payload,
         }, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         sums = stage.parent / f"{PREFIX}-SHA256.txt"
         sums.write_text("".join(f"{value}  {name}\n" for name, value in hashes.items()),

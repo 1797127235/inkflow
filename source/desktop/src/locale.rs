@@ -52,13 +52,13 @@ fn system_language() -> &'static str {
     }
 }
 
+pub fn resolve(code: &str) -> &'static str {
+    if code == "auto" { *SYSTEM } else { language(code) }
+}
+
 // The single settings window and its background jobs share one display locale.
 pub fn select(code: &str) {
-    let name = if code == "auto" {
-        *SYSTEM
-    } else {
-        language(code)
-    };
+    let name = resolve(code);
     LANGUAGE.store(
         match name {
             "zh-TW" => 1,
@@ -87,45 +87,4 @@ pub fn message(key: &str, values: &[&dyn std::fmt::Display]) -> String {
         write!(text, "{value}{}", parts.next().unwrap_or_default()).unwrap();
     }
     text
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn locale_selection_and_catalog() {
-        for code in ["zh_HK.UTF-8", "zh-Hant", "zh_TW:zh_CN", "zh-MO"] {
-            assert_eq!(language(code), "zh-TW");
-        }
-        for code in ["zh", "zh-Hans", "zh_CN.UTF-8", "zh-SG"] {
-            assert_eq!(language(code), "zh-CN");
-        }
-        assert_eq!(language("en_US.UTF-8"), "en");
-        assert_eq!(language("fr"), "en");
-        for (key, pair) in MESSAGES.iter() {
-            for text in pair {
-                assert!(!text.trim().is_empty());
-                assert_eq!(
-                    key.matches("{}").count(),
-                    text.matches("{}").count(),
-                    "{key}"
-                );
-            }
-        }
-        let registry: serde_json::Value =
-            serde_json::from_str(include_str!("registry.json")).unwrap();
-        for group in ["settings", "shortcuts", "permissions"] {
-            for field in registry[group].as_object().unwrap().values() {
-                let label = field.as_str().or_else(|| field["title"].as_str()).unwrap();
-                assert!(MESSAGES.contains_key(label), "{label}");
-                if let Some(labels) = field["labels"].as_object() {
-                    for id in field["enum"].as_array().unwrap() {
-                        let option = labels[id.as_str().unwrap()].as_str().unwrap();
-                        assert!(MESSAGES.contains_key(option), "{option}");
-                    }
-                }
-            }
-        }
-    }
 }

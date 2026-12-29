@@ -28,14 +28,10 @@ path = "panel/main.rs"
 required-features = ["panel"]
 
 [features]
-panel = ["dep:inkflow-panel", "dep:serde_json"]
+panel = ["dep:inkflow-panel"]
 
 [dependencies.inkflow-panel]
 path = "../ui"
-optional = true
-
-[dependencies.serde_json]
-version = "1"
 optional = true
 
 [profile.dev]

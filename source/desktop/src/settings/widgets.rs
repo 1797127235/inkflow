@@ -148,6 +148,22 @@ pub fn pairs(values: &[(&str, &str)]) -> Items {
         .map(|(x, y)| (x.to_string(), tr(y).to_string()))
         .collect()
 }
+pub fn labeled_dropdown(key: &str, selected: &str) -> El {
+    let spec = &REG["settings"][key];
+    let items = spec["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            let id = v.as_str().unwrap();
+            (
+                id.to_owned(),
+                tr(spec["labels"][id].as_str().unwrap()).to_owned(),
+            )
+        })
+        .collect();
+    dropdown(key, selected, items)
+}
 pub fn dropdown(key: &str, selected: &str, items: Items) -> El {
     let (key, selected) = (key.to_string(), selected.to_string());
     let cursor = items.iter().position(|(v, _)| *v == selected).unwrap_or(0);

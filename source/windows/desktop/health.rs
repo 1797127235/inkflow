@@ -1,4 +1,7 @@
 //! Only check the current Windows session's endpoints. Never request input data.
+#[allow(dead_code)]
+#[path = "../../bindings/generated/pipe.rs"]
+mod pipe;
 use super::*;
 #[link(name = "kernel32")]
 unsafe extern "system" {
@@ -23,8 +26,8 @@ pub fn command(cmd: &str) -> Result<V> {
         unsafe { WaitNamedPipeW(name.as_ptr(), 50) != 0 }
     };
     let store = Store::open()?;
-    let p = store.prefs();
-    Ok(json!({"host":online("v3"),"ready":online("Panel-v3"),"renderer":p["settings"]["renderer"]}))
+    let p = store.prefs()?;
+    Ok(json!({"host":online(pipe::PIPE_VERSION),"ready":online(pipe::PANEL_VERSION),"renderer":p["settings"]["renderer"]}))
 }
 pub fn summary() -> Result<V> {
     command("Status")

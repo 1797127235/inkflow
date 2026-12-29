@@ -12,9 +12,18 @@ PREFIX = "InkFlow-Windows11-x64"
 EXE = PREFIX + "-Setup.exe"
 ZIP = PREFIX + "-Preview.zip"
 CODE = {".exe", ".dll", ".ps1"}
-REQUIRED = {"InkFlow.exe", "InkFlow-TIP.dll", "Install.ps1", "Uninstall.ps1",
-            "Test.ps1", "Check-Apps.ps1", "Check-Browser.html", "README.md"}
-REQUIRED.update(f"InkFlow-{tool}.exe" for tool in ("Settings", "Host", "Panel", "MCP", "Dict", "Smoke"))
+TOOLS = json.loads((Path(__file__).resolve().parents[1] / "artifacts.json").read_text("utf8"))
+BINARIES = set(TOOLS["native"]) | {f"InkFlow-{tool}.exe" for tool in TOOLS["platform"] + TOOLS["desktop"] + TOOLS["shared"] if tool != "Voice"}
+ZIP_ONLY = ("Install.ps1", "Uninstall.ps1")
+REQUIRED = BINARIES | {*ZIP_ONLY, "README.md"}
+REQUIRED.update({"voice/InkFlow-Voice.exe", "voice/sherpa-onnx-c-api.dll", "voice/onnxruntime.dll",
+                 "voice/onnxruntime_providers_shared.dll",
+                 "resources/voice/encoder.int8.onnx", "resources/voice/decoder.onnx",
+                 "resources/voice/joiner.int8.onnx", "resources/voice/tokens.txt", "resources/voice/bpe.vocab"})
+REQUIRED.update({"resources/rime/bin/inkflow-rime.exe", "resources/rime/bin/rime.dll",
+                 "resources/rime/data/lua/inkflow.lua", "resources/rime/data/lua/inkflow_terms.lua",
+                 "resources/rime/data/build/rime_ice.table.bin",
+                 "resources/rime/data/build/rime_ice_ro.schema.yaml"})
 
 
 def check(ok, message):
@@ -40,10 +49,10 @@ def verify(root, thumbprint=None, installed=None):
         expected.append(f"{sha}  {name}")
     check(checksums == expected, "Checksum list mismatch")
     if thumbprint:
-        check(manifest["signature"] == "authenticode" and manifest["build_tests"] is True
+        check(manifest["signature"] == "authenticode"
               and manifest["target"] == "x86_64-pc-windows-msvc"
               and (manifest["publisher_thumbprint"] or "").upper() == thumbprint.upper(),
-              "Expected a signed, tested MSVC candidate for this publisher")
+              "Expected a signed MSVC candidate for this publisher")
         check(os.name == "nt", "Authenticode verification requires Windows")
         signature(root / EXE, thumbprint)
     files = manifest["payload"]

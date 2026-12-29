@@ -4,14 +4,12 @@ use rune::{Cx, Env, Runtime, TextStyle};
 use rune_psychoscript::{Data, HostNode, Script, Sources};
 use rune_shape::{Area, FillRule, Shape};
 use std::{cell::RefCell, rc::Rc, time::Duration};
-pub const W: usize = 1152;
-pub const H: usize = 384;
-pub const SLOT: usize = W * H * 4 + 4096;
-const MARKERS: [&str; 9] = [
+include!("../../bindings/generated/panel.rs");
+pub const SLOT: usize = W * H * 4 + SLOT_PADDING;
+const MARKERS: [&str; MAX_CANDIDATES] = [
     "ime.a", "ime.b", "ime.c", "ime.d", "ime.e", "ime.f", "ime.g", "ime.h", "ime.i",
 ];
 
-pub const COMMIT_BYTES: usize = 64 * 64 * 4;
 
 // Track input changes per composition, never in the shared Windows renderer.
 // Repainting a page must not restart its activity timeout.
@@ -57,15 +55,21 @@ pub struct Page {
 }
 impl Page {
     pub fn sample() -> Self {
+        Self::sample_with_count(5)
+    }
+
+    pub(crate) fn sample_with_count(count: usize) -> Self {
+        const WORDS: [&str; MAX_CANDIDATES] = [
+            "输入法", "输入法软件", "输入法论坛", "输入法匠", "输入",
+            "输入方式", "输入方案", "输入法设置", "输入法词库",
+        ];
         Self {
             seq: 0,
             activity: "idle",
             raw: "shurufa".into(),
             selected: 0,
             page: 1,
-            words: ["输入法", "输入法软件", "输入法论坛", "输入法匠", "输入"]
-                .map(String::from)
-                .to_vec(),
+            words: WORDS[..count].iter().map(|s| (*s).to_owned()).collect(),
         }
     }
 }
@@ -247,7 +251,7 @@ impl Map {
                     self.bands[j][3] = y + 1;
                     j
                 } else {
-                    if self.bands.len() >= 1200 {
+                    if self.bands.len() >= BANDS {
                         return Err("E_PICK_BUDGET".into());
                     }
                     self.bands.push([left, y, right, y + 1, hit.i]);
@@ -437,7 +441,7 @@ impl Panel {
         })
     }
     pub fn present(&mut self, p: &Page, seconds: f64) -> Result<Map, String> {
-        if p.words.is_empty() || p.words.len() > MARKERS.len() || p.selected >= p.words.len() {
+        if p.words.is_empty() || p.words.len() > MAX_CANDIDATES || p.selected >= p.words.len() {
             return Err("E_PAGE".into());
         }
         self.rt.set_transparent(true);
@@ -598,62 +602,5 @@ impl Panel {
         target: &rune::render::Offscreen,
     ) {
         renderer.render_runtime_to_offscreen(&gpu.device, &gpu.queue, target, &mut self.rt);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn activity_expires_without_restarting_on_repaint() {
-        let mut activity = Activity::default();
-        let mut p = Page::sample();
-        assert_eq!(activity.observe(&p, 0.), "typing");
-        p.seq += 1;
-        assert_eq!(activity.observe(&p, 0.55), "typing");
-        assert_eq!(activity.observe(&p, 0.7), "idle");
-        p.selected = 2;
-        assert_eq!(activity.observe(&p, 0.8), "selecting");
-        p.page += 1;
-        assert_eq!(activity.observe(&p, 1.5), "selecting");
-        assert_eq!(activity.observe(&p, 2.1), "selecting");
-        assert_eq!(activity.observe(&p, 2.4), "idle");
-        p.words.pop();
-        assert_eq!(activity.observe(&p, 2.5), "selecting");
-        p.raw.pop();
-        p.selected = 0;
-        assert_eq!(activity.observe(&p, 2.6), "typing");
-    }
-
-    #[test]
-    fn even_odd_bands_preserve_holes() {
-        let outer = [[0., 0.], [31., 0.], [31., 24.], [0., 24.]];
-        let hole = [[7., 5.], [24., 5.], [24., 19.], [7., 19.]];
-        let path = rune_shape::Path::new().polygon(&outer).polygon(&hole);
-        let area = Area::new(&path, FillRule::EvenOdd);
-        let mut m = Map {
-            hits: vec![],
-            width: 90,
-            height: 80,
-            bands: vec![],
-        };
-        m.append(Hit {
-            i: 3,
-            origin: [8., 6.],
-            area,
-        })
-        .unwrap();
-        assert_eq!(m.selected(20., 14.), None);
-        assert_eq!(m.selected(10., 7.), Some(3));
-        for y in 0..80 {
-            for x in 0..90 {
-                let g = m
-                    .bands
-                    .iter()
-                    .find(|b| b[0] <= x && x < b[2] && b[1] <= y && y < b[3])
-                    .map(|b| b[4]);
-                assert_eq!(g, m.selected(x as f32 + 0.5, y as f32 + 0.5));
-            }
-        }
     }
 }

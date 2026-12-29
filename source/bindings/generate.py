@@ -290,7 +290,7 @@ def generate(s, p):
         ]
     )
     formatted = subprocess.run(
-        ["rustfmt", "+1.99.1", "--edition", "2024", "--emit", "stdout"],
+        ["rustfmt", "+" + read("../pins.json")["rust"], "--edition", "2024", "--emit", "stdout"],
         input="\n".join(rust),
         text=True,
         capture_output=True,
@@ -352,6 +352,55 @@ def generate(s, p):
     }
 
 
+def protocol():
+    spec = read("spec/protocol.json")
+    banner = "// Generated from bindings/spec/protocol.json.\n"
+    out = {}
+    spec["panel"]["COMMIT_BYTES"] = spec["panel"]["COMMIT_SIDE"] ** 2 * 4
+    for group, prefix in [("actions", "INK_"), ("rime", "RIME_OP_"), ("panel", "PANEL_")]:
+        values = spec[group]
+        require(len(set(values.values())) == len(values), f"Duplicate {group} value")
+        ty = "usize" if group == "panel" else "u32"
+        rust = "".join(f"pub const {ident(k)}: {ty} = {v};\n" for k, v in values.items())
+        fields = "".join(f"    {prefix}{ident(k)} = {v},\n" for k, v in values.items())
+        out[f"generated/{group}.rs"] = banner + rust
+        out[f"generated/{group}.h"] = banner + "#pragma once\nenum {\n" + fields + "};\n"
+    for key, value in spec["rime_wire"].items():
+        out["generated/rime.rs"] += f"pub const {ident(key)}: u32 = {value};\n"
+        out["generated/rime.h"] += f"#define RIME_WIRE_{ident(key)} {value}\n"
+    out["../linux/extension/bounds.js"] = banner + "".join(
+        f"export const {k} = {v};\n" for k, v in spec["panel"].items())
+    out["../linux/extension/bounds.js"] += "".join(
+        f"export const {k} = {spec['actions'][k]};\n"
+        for k in ("CAN_EDGE", "CAN_REMOVE", "FIRST", "LAST", "REMOVE"))
+    win = spec["windows"]
+    v = win["version"]
+    size = win["max_bytes"]
+    panel = win["panel_version"]
+    require(1 <= v <= 9, "Expected one-digit pipe version")
+    out["generated/pipe.rs"] = banner + (
+        f'pub const MAGIC: &[u8; 4] = b"IF0{v}";\n'
+        f'pub const CONTEXT: &[u8; 4] = b"IFC{v}";\n'
+        f'pub const MAX_BYTES: usize = {size};\n'
+        f'pub const REQUEST: usize = {win["request_bytes"]};\n'
+        f'pub const PIPE_VERSION: &str = "v{v}";\n'
+        f'pub const PANEL_VERSION: &str = "Panel-v{panel}";\n')
+    out["generated/pipe.h"] = banner + (
+        '#pragma once\n'
+        f'#define INK_PIPE_NAME L"InkFlow-v{v}-"\n'
+        f'#define INK_PANEL_NAME L"InkFlow-Panel-v{panel}-"\n'
+        f'#define INK_REQUEST_BYTES {win["request_bytes"]}\n'
+        f'#define INK_REPLY "IF0{v}"\n#define INK_CONTEXT "IFC{v}"\n'
+        f'#define INK_MAX_BYTES {size}\n')
+    flags = {name: 1 << bit for bit, name in enumerate(win["reply_bits"])}
+    flags["ACTION_SHIFT"] = len(win["reply_bits"])
+    for group, ty in [(win["notifications"], "u32"), (flags, "u16")]:
+        for name, value in group.items():
+            out["generated/pipe.rs"] += f"pub const {ident(name)}: {ty} = {value};\n"
+            out["generated/pipe.h"] += f"#define INK_PIPE_{ident(name)} {value}\n"
+    return out
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -371,7 +420,7 @@ def main():
             subprocess.check_output(
                 [
                     "cargo",
-                    "+1.99.1",
+                    "+" + read("../pins.json")["rust"],
                     "run",
                     "--locked",
                     "--quiet",
@@ -386,6 +435,7 @@ def main():
         if drift:
             sys.exit("Review upstream changes before generating:\n" + "\n".join(drift))
     out = generate(saved, policy)
+    out.update(protocol())
     stale = []
     for rel, content in out.items():
         dest = ROOT / rel

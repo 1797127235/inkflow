@@ -1,7 +1,7 @@
 mod studio;
 use inkflow_panel::{surface, theme};
 mod watch;
-use inkflow_panel::join::{Activity, COMMIT_BYTES, Map, Page, SLOT};
+use inkflow_panel::join::{Activity, COMMIT_BYTES, MAX_CANDIDATES, Map, Page, SLOT, SLOTS};
 use std::{
     fs::File,
     io::ErrorKind,
@@ -50,7 +50,7 @@ fn main() {
     }
     let sock = unsafe { UnixDatagram::from_raw_fd(3) };
     let f = unsafe { File::from_raw_fd(4) };
-    assert_eq!(f.metadata().unwrap().len() as usize, SLOT * 3);
+    assert_eq!(f.metadata().unwrap().len() as usize, SLOT * SLOTS);
     let mut pool = unsafe { memmap2::MmapMut::map_mut(&f).unwrap() };
     drop(f);
     let mode = args.get(2).map(String::as_str).unwrap_or("");
@@ -58,9 +58,8 @@ fn main() {
     let auto = staged || mode == "--auto";
     let cpu = matches!(mode, "--static" | "--auto" | "--prepare-cpu");
     let mut live = Live::new(cpu, staged);
-    let mut scene = args.get(3).cloned().unwrap_or_default();
-    let mut watch = watch::Watch::new(root, &scene);
-    if !live.check(root, None, &scene) && staged {
+    let mut watch = watch::Watch::new(root);
+    if !live.check(root, None, &watch.id) && staged {
         // A failed hot edit cannot replace the working renderer.
         return;
     }
@@ -93,8 +92,8 @@ fn main() {
     loop {
         let now = Instant::now();
         if watch.due.is_some_and(|deadline| now >= deadline) {
-            watch = watch::Watch::new(root, &scene);
-            if live.check(root, last.as_ref().map(|x| &x.0), &scene) {
+            watch = watch::Watch::new(root);
+            if live.check(root, last.as_ref().map(|x| &x.0), &watch.id) {
                 painter.reset();
                 activity = Activity::default();
                 if auto {
@@ -152,11 +151,6 @@ fn main() {
             live.activate(root);
             continue;
         }
-        if s == "N" {
-            live.cycle(root);
-            watch.due = Some(Instant::now());
-            continue;
-        }
         if s == "I" {
             if last.is_none() {
                 painter.trim();
@@ -187,37 +181,21 @@ fn main() {
             }
             continue;
         }
-        if v[0] != "P" || v.len() < 8 || v.len() > 16 {
+        if v[0] != "P" || v.len() < 7 || v.len() > 6 + MAX_CANDIDATES {
             break;
         }
         let n: usize = v[2].parse().unwrap();
-        if n >= 3 {
+        if n >= SLOTS {
             break;
         }
         let mut page = Page {
             activity: "idle",
             seq,
-            raw: v[6].into(),
+            raw: v[5].into(),
             selected: v[3].parse().unwrap(),
             page: v[4].parse().unwrap(),
-            words: v[7..].iter().map(|s| s.to_string()).collect(),
+            words: v[6..].iter().map(|s| s.to_string()).collect(),
         };
-        if scene != v[5] {
-            activity = Activity::default();
-            scene = v[5].into();
-            watch = watch::Watch::new(root, &scene);
-            if live.check(root, Some(&page), &scene) {
-                painter.reset();
-                if auto {
-                    want_gpu = live.prefers_gpu();
-                    let _ = sock.send(if want_gpu {
-                        b"PREFER gpu"
-                    } else {
-                        b"PREFER cpu"
-                    });
-                }
-            }
-        }
         let now = Instant::now();
         let seconds = if cpu {
             0.

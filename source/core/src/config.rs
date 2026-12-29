@@ -1,347 +1,134 @@
-use msime_engine::{BracketMarks, QuickPhraseEntry, QuoteMarks};
-use msime_engine::{
-    FrequencyAdjustmentMode, RuntimePaths, SchemeSet, SchemeType, SessionOptions,
-    ShuangpinProfileKind, fuzzy_rule as fuzzy, multilingual::Language, prepare_runtime_paths_for,
-    request_autocorrect_mask,
-};
 use std::{
-    cell::{OnceCell, RefCell},
-    collections::BTreeMap,
+    cell::RefCell,
+    collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
     rc::Rc,
 };
 
-fn vocabulary(lines: &str) -> BTreeMap<String, String> {
-    lines
-        .lines()
-        .filter_map(|s| {
-            let (key, value) = s.trim().split_once(' ')?;
-            (key.len() <= 32
-                && key.bytes().all(|b| b.is_ascii_lowercase())
-                && !value.trim().is_empty()
-                && value.len() <= 160
-                && !value.chars().any(char::is_control))
-            .then(|| (key.to_owned(), value.trim().to_owned()))
-        })
-        .take(500)
-        .collect()
+fn vocabulary(raw: &str) -> Option<BTreeMap<String, String>> {
+    serde_json::from_str::<BTreeMap<String, String>>(raw)
+        .ok()
+        .filter(|m| m.len() <= crate::pack::MAX_PHRASES
+            && m.iter().all(|(k,v)| crate::pack::valid_phrase(k,v)))
 }
-
-const SCHEMES: SchemeSet = SchemeSet::EMPTY
-    .with(SchemeType::Quanpin)
-    .with(SchemeType::Shuangpin);
 type Result<T> = std::result::Result<T, i32>;
 
 #[derive(Debug, PartialEq, Clone)]
 pub struct Options {
-    pub packs: Vec<Rc<Vec<(String, String)>>>,
+    pub(crate) packs: Rc<PackIndex>,
     pub scheme: String,
+    pub program: String,
+    pub learning_id: String,
+    rime_script: bool,
+    supports_mixed: bool,
+    supports_learning: bool,
+    pub host_entries: bool,
     pub traditional: bool,
     pub count: u32,
     pub sound: inkflow_sound::Config,
     pub chinese: bool,
-    pub fuzzy: bool,
-    pub nasal: bool,
-    pub nl: bool,
-    pub correct: bool,
-    pub transpose: bool,
-    pub neighbor: bool,
-    pub suffix: bool,
     pub inline: bool,
-    pub english_rows: usize,
     pub vocabulary: Rc<BTreeMap<String, String>>,
-    pub corner: bool,
-    pub hollow: bool,
-    pub paired: bool,
-    pub symbols: bool,
     pub mixed: bool,
-    pub neural: bool,
-    pub predict: bool,
-    pub versions: bool,
-    pub personal: bool,
-    pub generation: u64,
     pub learning: bool,
-    pub learn_english: bool,
-    pub learn_after: i32,
-    pub frequency_mode: FrequencyAdjustmentMode,
-    pub clock_phrases: bool,
-    pub learn_shortcuts: bool,
     pub split: bool,
-    pub context: bool,
 }
 impl Default for Options {
     fn default() -> Self {
         Self {
-            scheme: "quanpin".into(),
+            scheme: crate::schemes::SCHEMES[0]["id"].as_str().unwrap().into(),
+            program: String::new(),
+            learning_id: String::new(),
+            rime_script: false,
+            supports_mixed: true,
+            supports_learning: true,
+            host_entries: true,
             traditional: false,
-            packs: Vec::new(),
+            packs: Rc::default(),
             count: 5,
             sound: Default::default(),
             chinese: true,
-            fuzzy: false,
-            nasal: false,
-            nl: false,
-            correct: true,
-            transpose: true,
-            neighbor: true,
-            suffix: true,
             inline: true,
-            english_rows: 1,
             vocabulary: Default::default(),
-            corner: false,
-            hollow: false,
-            paired: true,
-            symbols: false,
             mixed: true,
-            neural: true,
-            predict: false,
-            versions: true,
-            personal: false,
-            generation: 0,
             learning: false,
-            learn_after: 2,
-            frequency_mode: FrequencyAdjustmentMode::Promote,
-            learn_english: false,
-            clock_phrases: true,
-            learn_shortcuts: false,
             split: true,
-            context: false,
         }
     }
 }
-impl Options {
-    // Only casing and word boundaries are spelling edits. A different expansion
-    // belongs to exact QuickPhrase matching, never to an English segment.
-    pub fn english_spelling(&self, key: &str) -> Option<&str> {
-        let value = self.vocabulary.get(key)?;
-        value
-            .bytes()
-            .filter(|b| *b != b' ')
-            .map(|b| b.to_ascii_lowercase())
-            .eq(key.bytes())
-            .then_some(value.as_str())
-    }
 
-    pub fn parse(input: &str, preview: bool) -> Self {
-        let mut o = Self::default();
+impl Options {
+    fn parse(input: &str, preview: bool) -> Option<Self> {
+        let mut fields = HashMap::new();
         for line in input.lines() {
-            if let Some((name, v)) = line.split_once('=') {
-                let yes = v == "1";
-                match name {
-                    field if !preview && field.starts_with("sound_") => o.sound.set(field, v),
-                    "scheme"
-                        if matches!(
-                            v,
-                            "quanpin"
-                                | "xiaohe"
-                                | "ziranma"
-                                | "microsoft"
-                                | "shoudao"
-                                | "smart_abc"
-                        ) =>
-                    {
-                        o.scheme = v.to_owned()
-                    }
-                    "count" if matches!(v, "3" | "4" | "5" | "6" | "7" | "8" | "9") => {
-                        o.count = v.parse().unwrap_or(5)
-                    }
-                    "output_script" => o.traditional = v == "traditional",
-                    "chinese" => o.chinese = yes,
-                    "fuzzy" => o.fuzzy = yes,
-                    "nasal" => o.nasal = yes,
-                    "nl" => o.nl = yes,
-                    "neural" => o.neural = yes,
-                    "predict" => o.predict = yes && !preview,
-                    "versions" => o.versions = yes,
-                    "mixed" => o.mixed = yes,
-                    "correct" => o.correct = yes,
-                    "transpose" => o.transpose = yes,
-                    "neighbor" => o.neighbor = yes,
-                    "suffix" => o.suffix = yes,
-                    "inline" => o.inline = yes,
-                    "english_rows" => o.english_rows = v.parse::<usize>().unwrap_or(1).clamp(1, 3),
-                    "vocabulary" => o.vocabulary = Rc::new(vocabulary(&v.replace('|', "\n"))),
-                    "corner" => o.corner = yes,
-                    "hollow" => o.hollow = yes,
-                    "paired" => o.paired = yes,
-                    "symbols" => o.symbols = yes,
-                    "personal" => o.personal = yes && !preview,
-                    "generation" if !preview => o.generation = v.parse().unwrap_or_default(),
-                    "frequency_mode" => {
-                        o.frequency_mode = match v {
-                            "linear" => FrequencyAdjustmentMode::Linear,
-                            "halve" => FrequencyAdjustmentMode::Halve,
-                            _ => FrequencyAdjustmentMode::Promote,
-                        }
-                    }
-                    "learn_after" => o.learn_after = v.parse::<i32>().unwrap_or(2).clamp(1, 10),
-                    "clock_phrases" => o.clock_phrases = yes,
-                    "learn_shortcuts" => o.learn_shortcuts = yes,
-                    "split" => o.split = yes,
-                    "learn_english" => o.learn_english = yes,
-                    "learning" => o.learning = yes && !preview,
-                    "context" => o.context = yes,
-                    _ => {}
-                }
-            }
+            let (key, value) = line.split_once('=')?;
+            if fields.insert(key, value).is_some() { return None; }
         }
-        o.personal |= o.learning;
-        o.context &= o.learning;
-        o.correct &= o.scheme == "quanpin";
-        o
+        let flag = |s: &str| match s {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        };
+        let mut o = Self::default();
+        let scheme = fields.remove("scheme")?;
+        crate::schemes::find(scheme)?;
+        o.scheme = scheme.to_owned();
+        let count = fields.remove("count")?;
+        o.count = count.parse().ok()?;
+        if !(3..=crate::session::MAX_CANDIDATES as u32).contains(&o.count)
+            || o.count.to_string() != count { return None; }
+        o.traditional = match fields.remove("output_script")? {
+            "simplified" => false,
+            "traditional" => true,
+            _ => return None,
+        };
+        o.chinese = flag(fields.remove("chinese")?)?;
+        o.inline = flag(fields.remove("inline")?)?;
+        o.split = flag(fields.remove("split")?)?;
+        o.mixed = flag(fields.remove("mixed")?)?;
+        o.learning = flag(fields.remove("learning")?)? && !preview;
+        if let Some(id) = fields.remove("rime_program") {
+            if preview { return None; }
+            let valid = |id: &str| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit());
+            let learning = fields.remove("rime_learning_id")?;
+            if !valid(id) || !valid(learning) { return None; }
+            o.program = id.to_owned();
+            o.learning_id = learning.to_owned();
+            o.supports_mixed = flag(fields.remove("rime_supports_mixed")?)?;
+            o.supports_learning = flag(fields.remove("rime_supports_learning")?)?;
+            o.rime_script = flag(fields.remove("rime_script")?)?;
+            o.host_entries = flag(fields.remove("rime_host_entries")?)?;
+        }
+        o.vocabulary = Rc::new(vocabulary(fields.remove("vocabulary")?)?);
+        o.packs = Rc::new(PackIndex::parse(fields.remove("packs")?, fields.remove("pack_scopes")?)?);
+        for name in ["sound_enabled", "sound_pack", "sound_volume"].into_iter()
+            .chain(inkflow_sound::EVENTS.iter().flat_map(|&(_, flag, level)| [flag, level]))
+        {
+            if !o.sound.set(name, fields.remove(name)?) { return None; }
+        }
+        if preview { o.sound = Default::default(); }
+        fields.is_empty().then_some(o)
     }
-    pub fn native(&self, paths: &RuntimePaths) -> SessionOptions {
-        let mut opts = SessionOptions::new(paths.clone());
-        opts.enabled_schemes = SCHEMES;
-        opts.chaizi_traditional_output = self.traditional;
-        if self.scheme != "quanpin" {
-            opts.scheme = SchemeType::Shuangpin;
-            opts.shuangpin_profile = match self.scheme.as_str() {
-                "ziranma" => ShuangpinProfileKind::Ziranma,
-                "microsoft" => ShuangpinProfileKind::Microsoft,
-                "shoudao" => ShuangpinProfileKind::Shoudao,
-                "smart_abc" => ShuangpinProfileKind::SmartAbc,
-                _ => ShuangpinProfileKind::Xiaohe,
-            };
+    pub(crate) fn host_traditional(&self) -> bool {
+        self.traditional && !self.rime_script
+    }
+    fn for_input(mut self, personal_allowed: bool) -> Self {
+        // Key sounds are read from the current settings by Runtime::play.
+        // Volume changes must not invalidate an idle composition context.
+        self.sound = Default::default();
+        if personal_allowed {
+            self.mixed &= self.supports_mixed;
+            self.learning &= self.supports_learning;
+        } else {
+            self.program.clear();
+            self.learning_id.clear();
+            self.rime_script = false;
+            self.host_entries = false;
+            self.learning = false;
+            self.packs = Default::default();
+            self.vocabulary = Default::default();
         }
-        opts.learning = self.learning;
-        opts.personal_context = self.learning && self.context;
-        // Let the engine reject complete pinyin, URL and tool input itself.
-        opts.learn_english_on_enter = self.learning && self.mixed && self.learn_english;
-        opts.learn_typed_spellings_on_enter = opts.learn_english_on_enter;
-        if self.learning {
-            opts.frequency.mode = self.frequency_mode;
-            opts.frequency.trigger_count = self.learn_after;
-            opts.quick_phrase_frequency = self.learn_shortcuts;
-        }
-        opts.first_page_rows = self.count as usize;
-        opts.chinese_punctuation = self.chinese;
-        opts.punctuation_lock = if self.chinese { 1 } else { 2 };
-        if self.fuzzy {
-            opts.fuzzy_pinyin.rules |= fuzzy::Z_ZH | fuzzy::C_CH | fuzzy::S_SH;
-        }
-        if self.nasal {
-            opts.fuzzy_pinyin.rules |=
-                fuzzy::AN_ANG | fuzzy::EN_ENG | fuzzy::IN_ING | fuzzy::IAN_IANG | fuzzy::UAN_UANG;
-        }
-        if self.nl {
-            opts.fuzzy_pinyin.rules |= fuzzy::N_L;
-        }
-        opts.autocorrect_types = request_autocorrect_mask(
-            self.correct && self.transpose,
-            self.correct && self.neighbor,
-        );
-        opts.caret_edit_suffix = self.suffix;
-        opts.paired_punctuation = self.paired;
-        if self.corner {
-            opts.punctuation_marks.quotes = QuoteMarks::Corner;
-        }
-        if self.hollow {
-            opts.punctuation_marks.brackets = BracketMarks::Hollow;
-        }
-        opts.expressive.symbol_candidates = self.symbols;
-        opts.quick_phrase_candidates = self.inline;
-        // Native exact matching, merging, de-duplication and paging. No second decoder.
-        if self.inline && self.scheme == "quanpin" {
-            opts.quick_phrase_table = self
-                .vocabulary
-                .iter()
-                // Exact longer English spellings can also be absent from the
-                // native English dictionary. Keep short codes like ai as pinyin.
-                .filter(|(k, v)| {
-                    !v.is_ascii() || !v.eq_ignore_ascii_case(k) || (self.mixed && k.len() >= 4)
-                })
-                .map(|(k, v)| QuickPhraseEntry {
-                    key: k.clone(),
-                    text: v.clone(),
-                })
-                .collect();
-        }
-        if self.scheme == "quanpin" && !self.packs.is_empty() {
-            opts.quick_phrase_candidates = true;
-            let mut seen = std::collections::HashSet::new();
-            for (key, text) in self.packs.iter().flat_map(|p| p.iter()) {
-                if (!self.inline || self.vocabulary.get(key) != Some(text))
-                    && seen.insert((key, text))
-                {
-                    opts.quick_phrase_table.push(QuickPhraseEntry {
-                        key: key.clone(),
-                        text: text.clone(),
-                    });
-                }
-            }
-        }
-        if self.inline && self.scheme == "quanpin" && self.clock_phrases {
-            // A time expression is much less ambiguous with a day or daypart.
-            // MSIME does all matching. Do not replace a user's explicit entry.
-            let days = [
-                ("jintian", "今天"),
-                ("mingtian", "明天"),
-                ("houtian", "后天"),
-                ("zuotian", "昨天"),
-            ];
-            let parts = [
-                ("zaoshang", "早上"),
-                ("shangwu", "上午"),
-                ("xiawu", "下午"),
-                ("wanshang", "晚上"),
-            ];
-            let simple = days
-                .into_iter()
-                .chain(parts)
-                .map(|(k, v)| (k.to_owned(), v.to_owned()));
-            let combined = days.into_iter().flat_map(|(d, day)| {
-                parts
-                    .into_iter()
-                    .map(move |(p, part)| (format!("{d}{p}"), format!("{day}{part}")))
-            });
-            for (prefix, label) in simple.chain(combined) {
-                for (hour, han) in [
-                    ("yi", "一"),
-                    ("liang", "两"),
-                    ("san", "三"),
-                    ("si", "四"),
-                    ("wu", "五"),
-                    ("liu", "六"),
-                    ("qi", "七"),
-                    ("ba", "八"),
-                    ("jiu", "九"),
-                    ("shi", "十"),
-                    ("shiyi", "十一"),
-                    ("shier", "十二"),
-                ] {
-                    for (suffix, minute) in
-                        [("", ""), ("ban", "半"), ("yike", "一刻"), ("sanke", "三刻")]
-                    {
-                        let key = format!("{prefix}{hour}dian{suffix}");
-                        if !self.vocabulary.contains_key(&key) {
-                            opts.quick_phrase_table.push(QuickPhraseEntry {
-                                key,
-                                text: format!("{label}{han}点{minute}"),
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        opts.english.mixed_candidates = self.mixed;
-        opts.english.minimum_prefix = 4;
-        opts.english.first_page_count = self.english_rows;
-        if self.mixed && opts.scheme == SchemeType::Quanpin {
-            opts.multilingual_languages = vec![Language::Chinese, Language::English];
-        }
-        opts.sentence_alternatives = true;
-        opts.sentence_association.neural_keyboard = self.neural;
-        opts.sentence_association.show_next_on_duplicate = false;
-        opts.next_word_prediction = self.predict;
-        // The host sends explicit mode commands. Uppercase letters inside
-        // ordinary input still go through the multilingual composer.
-        opts.local_modes.expression = true;
-        opts.local_modes.chaizi = true;
-        opts.local_modes.shift_letter_entry = true;
-        opts.local_modes.date_time_inline = false;
-        opts.local_modes.date_time_menu = false;
-        opts
+        self
     }
 }
 
@@ -355,180 +142,130 @@ struct FileStamp {
     inode: u64,
 }
 impl FileStamp {
-    fn read(path: &std::path::Path) -> Option<Self> {
-        let meta = path.symlink_metadata().ok()?;
-        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
-            return None;
-        }
-        Some(Self {
-            modified: meta.modified().ok()?,
+    fn read(path: &std::path::Path) -> Result<Option<Self>> {
+        let meta = match path.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(2),
+        };
+        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 { return Err(2); }
+        Ok(Some(Self {
+            modified: meta.modified().map_err(|_| 2)?,
             size: meta.len(),
             #[cfg(unix)]
             inode: std::os::unix::fs::MetadataExt::ino(&meta),
-        })
+        }))
     }
 }
-// Build the first native dictionary generation outside the Fcitx loop. The
-// worker only sees paths and settings. Input, context and learning stay on
-// the owning thread. Never let it outlive the plugin.
-type Job = std::thread::JoinHandle<Result<RuntimePaths>>;
-#[derive(Default)]
-struct Preparation {
-    ready: OnceCell<RuntimePaths>,
-    pending: RefCell<Option<Job>>,
+/// Source numbers are local to this immutable configuration. A session keeps
+/// only a mask, so switching fields never copies the dictionary or its index.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct PackIndex {
+    global: u32,
+    by_app: HashMap<String, u32>,
+    pub words: HashMap<String, Vec<(u32, String)>>,
 }
-impl Preparation {
-    fn start(&self, resources: &std::path::Path, dir: &std::path::Path) {
-        if self.ready.get().is_some() || self.pending.borrow().is_some() {
-            return;
+
+impl PackIndex {
+    pub fn mask(&self, app: &str) -> u32 {
+        self.global | self.by_app.get(app).copied().unwrap_or_default()
+    }
+
+    fn parse(raw: &str, scopes: &str) -> Option<Self> {
+        use crate::pack::{MAX_ENTRIES, applications, valid_entry};
+        let packs = serde_json::from_str::<BTreeMap<String, serde_json::Value>>(raw).ok()?;
+        let scopes = serde_json::from_str::<BTreeMap<String, serde_json::Value>>(scopes).ok()?;
+        if packs.len() > 32 || scopes.keys().any(|name| !packs.contains_key(name)) {
+            return None;
         }
-        let resources = resources.to_owned();
-        let dir = dir.to_owned();
-        *self.pending.borrow_mut() = std::thread::Builder::new()
-            .name("inkflow-dict".into())
-            .spawn(move || prepare(&resources, &dir))
-            .ok();
-    }
-    fn finish(&self) {
-        if let Some(job) = self.pending.borrow_mut().take()
-            && let Ok(Ok(paths)) = job.join()
-        {
-            let _ = self.ready.set(paths);
-        }
-    }
-}
-impl Drop for Preparation {
-    fn drop(&mut self) {
-        self.finish()
-    }
-}
-// Each scene shares the immutable word lists. Parse only after atomic replacement.
-#[derive(Default)]
-struct Profiles {
-    base: Options,
-    scenes: BTreeMap<String, Options>,
-}
-impl Profiles {
-    fn parse(text: &str, preview: bool) -> Self {
-        let mut base = Options::parse(text, preview);
-        let group = |name: &str| {
-            text.lines()
-                .find_map(|l| l.strip_prefix(name))
-                .and_then(|s| serde_json::from_str::<BTreeMap<String, serde_json::Value>>(s).ok())
-                .unwrap_or_default()
-        };
-        let mut tables = BTreeMap::new();
-        for (name, pack) in group("packs=") {
-            if let Ok(entries) =
-                serde_json::from_value::<Vec<(String, String)>>(pack["entries"].clone())
-            {
-                let items = Rc::new(entries);
-                if pack["enabled"] == true {
-                    base.packs.push(items.clone());
+        let mut index = Self::default();
+        let mut remaining = MAX_ENTRIES;
+        for (n, (name, pack)) in packs.into_iter().enumerate() {
+            if !crate::pack::valid_name(&name) || pack.as_object()?.len() != 2 { return None; }
+            let enabled = pack["enabled"].as_bool()?;
+            let source = 1u32 << n;
+            if let Some(scope) = scopes.get(&name) {
+                let apps = applications(scope)?;
+                if scope["applications"] != serde_json::json!(apps) { return None; }
+                for app in apps {
+                    *index.by_app.entry(app.to_owned()).or_default() |= source;
                 }
-                tables.insert(name, items);
+            } else {
+                index.global |= source;
+            }
+            let entries = pack["entries"].as_array()?;
+            if entries.is_empty() { return None; }
+            remaining = remaining.checked_sub(entries.len())?;
+            let mut unique = HashSet::new();
+            for pair in entries {
+                let (key, word) = (pair[0].as_str()?, pair[1].as_str()?);
+                if pair.as_array()?.len() != 2 || !valid_entry(key, word) || !unique.insert((key, word)) {
+                    return None;
+                }
+                if enabled {
+                    index.words.entry(key.to_owned()).or_default().push((source, word.to_owned()));
+                }
             }
         }
-        let mut scenes = BTreeMap::new();
-        for (name, s) in group("scenes=") {
-            let mut opt = base.clone();
-            let flags = &s["settings"];
-            opt.chinese = flags["chinese"].as_bool().unwrap_or(opt.chinese);
-            opt.correct =
-                opt.scheme == "quanpin" && flags["correct"].as_bool().unwrap_or(opt.correct);
-            opt.paired = flags["paired"].as_bool().unwrap_or(opt.paired);
-            opt.mixed = flags["mixed"].as_bool().unwrap_or(opt.mixed);
-            opt.inline = flags["inline"].as_bool().unwrap_or(opt.inline);
-            if flags["learning"] == false {
-                opt.learning = false;
-                opt.context = false;
-            }
-            if let Some(list) = s["packs"].as_array() {
-                opt.packs = list
-                    .iter()
-                    .filter_map(|v| tables.get(v.as_str()?).cloned())
-                    .collect();
-            }
-            scenes.insert(name, opt);
-        }
-        Self { base, scenes }
-    }
-    fn get(&self, name: &str) -> Options {
-        self.scenes.get(name).unwrap_or(&self.base).clone()
+        Some(index)
     }
 }
+
 /// The platform provides paths. Base-only and preview sessions never open the personal journal.
 pub struct Runtime {
     resources: PathBuf,
     work: PathBuf,
     personal: Option<PathBuf>,
-    settings: RefCell<Option<(FileStamp, Profiles)>>,
+    settings: RefCell<Option<(FileStamp, Options)>>,
     player: RefCell<inkflow_sound::Player>,
-    pub(crate) model: crate::ranking::Model,
-    plain: Preparation,
-    learned: Preparation,
+    prepared: RefCell<Option<(Options, crate::rime::Context)>>,
+    plain: crate::rime::Pool,
+    learned: crate::rime::Pool,
+    busy_profile: RefCell<Option<(String, std::time::Instant)>>,
 }
 impl Runtime {
-    pub fn personal_only(resources: PathBuf, profile: PathBuf) -> Self {
-        Self {
-            resources,
-            work: PathBuf::new(),
-            personal: Some(profile),
-            settings: RefCell::new(None),
-            player: RefCell::default(),
-            model: Default::default(),
-            plain: Preparation::default(),
-            learned: Preparation::default(),
-        }
-    }
     pub fn new(resources: PathBuf, work: PathBuf, personal: Option<PathBuf>) -> Result<Self> {
-        let rt = Self {
+        if !resources
+            .join("rime/data/build/rime_ice.table.bin")
+            .is_file()
+        {
+            return Err(2);
+        }
+        Ok(Self {
             resources,
             work,
             personal,
-            settings: RefCell::new(None),
-            player: RefCell::default(),
-            model: Default::default(),
-            plain: Preparation::default(),
-            learned: Preparation::default(),
-        };
-        if rt.personal.is_none() {
-            rt.paths(false)?;
-        }
-        Ok(rt)
+            settings: Default::default(),
+            player: Default::default(),
+            prepared: Default::default(),
+            plain: Default::default(),
+            learned: Default::default(),
+            busy_profile: Default::default(),
+        })
     }
-    pub fn options(&self) -> Options {
-        self.for_scene("")
+    pub fn options(&self) -> Result<Options> {
+        self.with_options(Clone::clone)
     }
-    pub fn for_scene(&self, scene: &str) -> Options {
-        self.with_profiles(|profiles| profiles.get(scene))
-    }
-    fn with_profiles<T: Default>(&self, read: impl FnOnce(&Profiles) -> T) -> T {
+    fn with_options<T>(&self, read: impl FnOnce(&Options) -> T) -> Result<T> {
         let path = self.work.join("input.conf");
-        let Some(stamp) = FileStamp::read(&path) else {
-            return T::default();
-        };
         let mut cache = self.settings.borrow_mut();
+        let Some(stamp) = FileStamp::read(&path)? else {
+            cache.take();
+            return Ok(read(&Options::default()));
+        };
         if let Some((previous, value)) = cache.as_ref()
             && *previous == stamp
         {
-            return read(value);
+            return Ok(read(value));
         }
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return T::default();
-        };
-        if text.lines().any(|s| !s.is_empty() && !s.contains('=')) {
-            return T::default();
-        }
-        let profiles = Profiles::parse(&text, self.personal.is_none());
-        let next = read(&profiles);
-        *cache = Some((stamp, profiles));
-        next
+        let text = std::fs::read_to_string(&path).map_err(|_| 2)?;
+        let options = Options::parse(&text, self.personal.is_none()).ok_or(2)?;
+        let next = read(&options);
+        *cache = Some((stamp, options));
+        Ok(next)
     }
     pub(crate) fn play(&self, event: inkflow_sound::Event) {
-        if self.personal.is_some() {
-            // Sound is global, even while the composition keeps its original scene.
-            let sound = self.with_profiles(|profiles| profiles.base.sound);
+        if self.personal.is_some() && let Ok(sound) = self.with_options(|options| options.sound) {
             self.player.borrow_mut().play(sound, event, false);
         }
     }
@@ -540,55 +277,52 @@ impl Runtime {
             Event::English
         });
     }
+    pub(crate) fn input_options(&self, personal_allowed: bool) -> Result<Options> {
+        let mut opt = self.options()?.for_input(personal_allowed);
+        if opt.learning && (self.learned.draining(&opt)
+            || self.busy_profile.borrow().as_ref().is_some_and(|(id, since)|
+                *id == opt.learning_id && since.elapsed() < std::time::Duration::from_secs(1)))
+        {
+            opt.learning = false;
+        }
+        Ok(opt)
+    }
     pub fn prepare(&self, personal_allowed: bool) {
-        let options = self.options();
-        if options.traditional {
-            crate::script::prepare();
-        }
-        if personal_allowed
-            && options.personal
-            && let Some(dir) = &self.personal
+        let Ok(mut opt) = self.input_options(personal_allowed) else { return; };
+        if self
+            .prepared
+            .borrow()
+            .as_ref()
+            .is_some_and(|(ready, ctx)| ready == &opt && ctx.is_open())
         {
-            self.learned.start(&self.resources, dir);
-        } else {
-            self.plain.start(&self.resources, &self.work);
+            return;
+        }
+        if let Ok(ctx) = self.open(&mut opt) {
+            self.prepared.replace(Some((opt, ctx)));
         }
     }
-    pub fn finish(&self) {
-        self.learned.finish();
-        self.plain.finish();
-    }
-    pub fn paths(&self, learning: bool) -> Result<&RuntimePaths> {
-        let (cell, path) = if learning {
-            (&self.learned, self.personal.as_ref().ok_or(1)?)
-        } else {
-            (&self.plain, &self.work)
-        };
-        cell.finish();
-        if let Some(v) = cell.ready.get() {
-            return Ok(v);
-        }
-        let paths = prepare(&self.resources, path)?;
-        Ok(cell.ready.get_or_init(|| paths))
-    }
-}
-fn prepare(resources: &std::path::Path, path: &std::path::Path) -> Result<RuntimePaths> {
-    let data = path.join("state");
-    let cache = path.join("cache");
-    for dir in [path, data.as_path(), cache.as_path()] {
-        if !dir.is_absolute() || dir.is_symlink() {
-            return Err(3);
-        }
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
+    pub(crate) fn open(&self, opt: &mut Options) -> Result<crate::rime::Context> {
+        if let Some((ready, ctx)) = self.prepared.take()
+            && ready == *opt && ctx.is_open()
         {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
+            return Ok(ctx);
         }
-        builder.recursive(true).create(dir).map_err(|_| 3)?;
+        if opt.learning {
+            let profile = self.personal.as_deref().ok_or(2)?;
+            match self.learned.open(&self.resources, &self.work, Some(profile), opt) {
+                Ok(ctx) => {
+                    self.busy_profile.take();
+                    return Ok(ctx);
+                }
+                // Another frontend still holds the same learning directory.
+                // Do not change versions, share a writer, or retry per key.
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    self.busy_profile.replace(Some((opt.learning_id.clone(), std::time::Instant::now())));
+                    opt.learning = false;
+                }
+                Err(_) => return Err(2),
+            }
+        }
+        self.plain.open(&self.resources, &self.work, None, opt).map_err(|_| 2)
     }
-    // Keep the generation used by 0.5. A version change without new data
-    // must not replace a user's working dictionary.
-    prepare_runtime_paths_for(resources, &data, &cache, "quanpin-2_0_41", SCHEMES)
-        .map_err(|e| e.code().value() as i32)
 }

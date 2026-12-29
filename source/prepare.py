@@ -1,7 +1,6 @@
 """Share pinned upstream trees, never edit an existing checkout."""
 
 import argparse
-import json
 import os
 import shutil
 import tarfile
@@ -9,8 +8,8 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-base = Path(__file__).resolve().parent
-policy = json.loads((base / "pins.json").read_text(encoding="utf-8"))
+from build_paths import CACHE, LOCAL_ARCHIVES, PINS as policy, SOURCE as base
+
 flags = argparse.ArgumentParser()
 flags.add_argument(
     "--archives",
@@ -19,7 +18,7 @@ flags.add_argument(
 )
 opts = flags.parse_args()
 projects = ["psychoscript", "rune"]
-archives = base.parent / ".cache/archives"
+archives = LOCAL_ARCHIVES
 if opts.archives is None and all(
     (archives / f"{n}.tar.gz").is_file() for n in projects
 ):
@@ -29,14 +28,7 @@ for name in projects:
     if len(rev) != 40 or not all(c in "0123456789abcdef" for c in rev):
         raise ValueError("Invalid pinned revision")
 # One immutable pair of dependency trees per pin set, shared by successive checkouts.
-cache = Path(
-    os.environ.get("INKFLOW_BUILD_CACHE")
-    or (
-        Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
-        / "inkflow-build"
-    )
-).resolve()
-sources = cache / "sources"
+sources = CACHE.resolve() / "sources"
 sources.mkdir(mode=0o700, parents=True, exist_ok=True)
 key = policy["rune"] + "-" + policy["psychoscript"]
 if os.name == "nt":

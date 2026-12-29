@@ -9,7 +9,7 @@ crate-type = ["staticlib","rlib","cdylib"]
 
 [dependencies]
 inkflow-sound = { path = "../sound" }
-chinese-ime-lm = "=0.2.1"
-msime-engine = "=0.2.0"
 zhhz = "=0.8.2"
 serde_json.workspace = true
+tempfile = "3"
+time = { version = "0.3", features = ["local-offset"] }

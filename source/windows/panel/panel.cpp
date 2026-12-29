@@ -1,3 +1,4 @@
+#include "../../bindings/generated/panel.h"
 #include "panel.h"
 #include <commctrl.h>
 #include <windowsx.h>
@@ -6,7 +7,7 @@
 #include <cstring>
 
 namespace {
-constexpr unsigned frameBytes = 64 * 64 * 4;
+constexpr unsigned frameBytes = PANEL_COMMIT_BYTES;
 constexpr int pagerWidth = 62, pagerHeight = 32, pagerGap = 5;
 // Paint outside the unmodified theme surface, in the same logical coordinates as hit().
 void paintPager(unsigned char *dst, SIZE size, int w, int h, const Frame &page) {
@@ -117,13 +118,13 @@ void Panel::commit() {
     RECT bounds{};
     unsigned body = width - (page.hasPrev || page.hasNext ? pagerGap + pagerWidth : 0);
     if (!window || !visible || visible != page.token || feedback.empty() ||
-        body < 74 || height < 64 || !GetWindowRect(window, &bounds)) {
+        body < 74 || height < PANEL_COMMIT_SIDE || !GetWindowRect(window, &bounds)) {
         hide();
         return;
     }
     LONG w = bounds.right - bounds.left, h = bounds.bottom - bounds.top;
     feedbackPos = {bounds.left + MulDiv(int(body) - 74, w, width), bounds.top};
-    feedbackSize = {MulDiv(64, w, width), MulDiv(64, h, height)};
+    feedbackSize = {MulDiv(PANEL_COMMIT_SIDE, w, width), MulDiv(PANEL_COMMIT_SIDE, h, height)};
     KillTimer(window, 1);
     renderer.close();
     visible = pressed = 0;
@@ -138,7 +139,7 @@ void Panel::commit() {
 void Panel::advanceFeedback() {
     auto index = (GetTickCount64() - since) / 65;
     if (index >= feedback.size() / frameBytes || GetForegroundWindow() != owner ||
-        !upload(window, feedbackPos, feedbackSize, feedback.data() + index * frameBytes, 64, 64, page) ||
+        !upload(window, feedbackPos, feedbackSize, feedback.data() + index * frameBytes, PANEL_COMMIT_SIDE, PANEL_COMMIT_SIDE, page) ||
         !SetTimer(window, 1, 65, nullptr))
         hide();
 }
@@ -169,7 +170,7 @@ void Panel::show(HWND parent, RECT rect, const Frame &input, HMODULE library, Pi
     // Layout notifications often repeat while typing or scrolling. A move
     // within one DPI can reuse the uploaded surface and its hit regions.
     if (window && visible && visible == input.token && visible == page.token &&
-        ownerDpi == GetDpiForWindow(parent) && input.theme == page.theme) {
+        ownerDpi == GetDpiForWindow(parent)) {
         pick = std::move(action);
         if (EqualRect(&anchor, &rect)) return;
         anchor = rect;
@@ -232,9 +233,9 @@ bool Panel::draw() {
     auto field = [&](size_t n) { return unsigned(data[n*2]) | (unsigned(data[n*2+1]) << 8); };
     unsigned w = field(0), h = field(1), count = field(5);
     const unsigned frames = field(4) >> 8;
-    if (frames > 8 || (field(4) & 255) > 1 ||
-        !w || !h || w > 1152 || h > 384 || field(2) > 24 || field(3) > 1 ||
-        !count || count > 1200 || data.size() != 12 + count*10 + w*h*4 + frames*frameBytes)
+    if (frames > PANEL_COMMIT_FRAMES || (field(4) & 255) > 1 ||
+        !w || !h || w > PANEL_W || h > PANEL_H || field(2) > 24 || field(3) > 1 ||
+        !count || count > PANEL_BANDS || data.size() != 12 + count*10 + w*h*4 + frames*frameBytes)
         return false;
     std::vector<Band> regions;
     regions.reserve(count);

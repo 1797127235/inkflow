@@ -183,13 +183,12 @@ void notify(const wchar_t *text) {
 
 void menu() {
     uiLanguage = Preferences().uiLanguage();
-    enum { Open = 1, Theme, Login, Restart, Quit };
+    enum { Open = 1, Login, Restart, Quit };
     HMENU m = CreatePopupMenu();
     auto caption = std::wstring(L"InkFlow    ") + label(mode);
     AppendMenuW(m, MF_GRAYED, 0, caption.c_str());
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, 0, Open, tr(L"设置中心", L"設定中心", L"Settings"));
-    AppendMenuW(m, 0, Theme, tr(L"切换下一个主题", L"切換至下一個主題", L"Next theme"));
     AppendMenuW(m, startupEnabled() ? MF_CHECKED : 0, Login, tr(L"登录时自动启动", L"登入時自動啟動", L"Start at sign-in"));
     AppendMenuW(m, 0, Restart, tr(L"重启输入服务", L"重新啟動輸入服務", L"Restart input service"));
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -204,7 +203,6 @@ void menu() {
     DestroyMenu(m);
     switch (choice) {
     case Open: settings(); break;
-    case Theme: Preferences().cycle(); notify(tr(L"已切换全局主题", L"已切換全域主題", L"Global theme changed")); break;
     case Login:
         if (startup(!startupEnabled()))
             notify(startupEnabled() ? tr(L"已开启登录启动", L"已啟用登入時啟動", L"Start at sign-in enabled") : tr(L"已关闭登录启动", L"已停用登入時啟動", L"Start at sign-in disabled"));
@@ -237,8 +235,8 @@ LRESULT CALLBACK events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         // Keep the application thread out of the pipe round trip.
         static Client feedback;
         Frame unused;
-        const auto code = lp == LPARAM(Press::Enter) ? enterPress :
-                          lp == LPARAM(Press::Erase) ? deletePress : textPress;
+        const auto code = lp == LPARAM(Press::Enter) ? INK_PIPE_ENTER_PRESS :
+                          lp == LPARAM(Press::Erase) ? INK_PIPE_DELETE_PRESS : INK_PIPE_TEXT_PRESS;
         feedback.key(nullptr, code, unused);
         return 0;
     }
@@ -258,7 +256,7 @@ LRESULT CALLBACK events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             // Run IPC outside the application's TSF key handler.
             Client client;
             Frame unused;
-            client.key(nullptr, next == Chinese ? modeZh : modeEn, unused);
+            client.key(nullptr, next == Chinese ? INK_PIPE_MODE_ZH : INK_PIPE_MODE_EN, unused);
         }
         return 0;
     }
@@ -362,7 +360,7 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR args, int) {
                  GetExitCodeProcess(init, &code) && !code;
     if (init) CloseHandle(init);
     if (!ready) {
-        if (!login) MessageBoxW(nullptr, tr(L"请检查安装文件和用户配置目录。", L"請檢查安裝檔案和使用者設定目錄。", L"Check the installation and user settings folder."), L"InkFlow", MB_ICONERROR);
+        if (!login) settings();
         return 1;
     }
     start();

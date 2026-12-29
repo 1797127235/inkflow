@@ -15,7 +15,6 @@
 #include <fcitx-utils/event.h>
 #include <fcitx-utils/unixfd.h>
 #include <fcitx-module/dbus/dbus_public.h>
-#include <fcitx-module/emoji/emoji_public.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -30,13 +29,16 @@
 #include <iostream>
 #include <iomanip>
 #include <memory>
+#include <optional>
 #include <string>
 #include <sstream>
 #include <vector>
 #include "../../core/input.h"
 #include "shortcuts.h"
 #include "applications.h"
+#include "../../bindings/generated/panel.h"
 #include "health.h"
+#include "../../voice/client.h"
 #include <fcitx/surroundingtext.h>
 #include <fcitx-utils/utf8.h>
 #include <fcitx/action.h>
@@ -49,7 +51,7 @@ namespace {
 constexpr auto path = "/org/gnome/Shell/Extensions/InkFlow";
 constexpr auto iface = "org.gnome.Shell.Extensions.InkFlow";
 constexpr auto control = "/org/fcitx/Fcitx5/InkFlow";
-constexpr int slotsize = 1152 * 384 * 4 + 4096;
+constexpr int slotsize = PANEL_W * PANEL_H * 4 + PANEL_SLOT_PADDING;
 const bool trace = std::getenv("INKFLOW_PRIVATE_TEST") != nullptr;
 void logTest(const string &s) {
     if (trace)
@@ -61,11 +63,10 @@ string basePath() {
         return {};
     return std::filesystem::path(info.dli_fname).parent_path().parent_path().string();
 }
-struct State final : InputContextProperty {
+struct State final : InputContextProperty, DirectInput {
     InkSession *core = nullptr;
     Applications::Choice choice;
-    bool pathInput = false, tilde = false;
-    bool numeric = false, url = false, prediction = false, history = false;
+    bool url = false, history = false;
     uint64_t token = 0;
     uint32_t view = 0, offset = 0, selected = 0, count = 5, caret = 0, focusEnd = 0;
     bool hasNext = false;
@@ -81,30 +82,16 @@ struct State final : InputContextProperty {
     bool originRelative = false;
     std::vector<string> rows;
     uint32_t tool = 0;
-    struct SavedPage {
-        std::vector<string> words;
-        std::array<uint32_t, 9> actions;
-        uint32_t selected;
-    };
-    std::unique_ptr<SavedPage> emoji;
     unsigned paging() const {
-        if (emoji || prediction || rows.empty())
+        if (rows.empty())
             return 0;
         return (offset ? 1u : 0u) | (hasNext ? 2u : 0u);
     }
-    void restorePage() {
-        if (!emoji)
-            return;
-        rows = std::move(emoji->words);
-        selected = emoji->selected;
-        actions = emoji->actions;
-        emoji.reset();
-    }
     bool custom = false, waiting = false, english = false, chinese = true;
-    std::array<uint32_t, 9> actions{};
+    std::array<uint32_t, PANEL_MAX_CANDIDATES> actions{};
     KeySym tap = FcitxKey_None;
-    uint64_t tapTime = 0, confirmUntil = 0;
-    uint32_t confirmView = 0;
+    uint64_t tapTime = 0;
+    DeleteConfirmation removal;
     std::unique_ptr<EventSourceTime> retire;
     void retireLater(Instance *inst) {
         if (!core)
@@ -124,10 +111,8 @@ struct State final : InputContextProperty {
     }
     ~State() override { ink_session_free(core); }
     void update(const InkFrame &frame) {
-        emoji.reset();
         tool = frame.tool;
         token = frame.token;
-        prediction = frame.prediction;
         url = frame.url;
         chinese = frame.chinese;
         std::copy_n(frame.actions, actions.size(), actions.begin());
@@ -145,11 +130,10 @@ struct State final : InputContextProperty {
     }
     void clear() {
         tap = FcitxKey_None;
-        confirmView = 0;
+        removal = {};
         recall = {};
-        pathInput = tilde = numeric = url = prediction = history = false;
+        pathInput = tilde = numeric = url = history = false;
         ink_clear(core);
-        emoji.reset();
         tool = 0;
         rows.clear();
         raw.clear();
@@ -221,6 +205,11 @@ bool saveModes(const string &text) {
 class Engine final : public InputMethodEngineV3 {
     Instance *inst;
     Shortcuts shortcuts;
+    Dictation voice;
+    std::optional<unsigned> voiceCursor;
+    unsigned voiceKey = 0;
+    VoiceGesture gesture;
+    std::unique_ptr<EventSourceTime> speech, holdTimer;
     string base = basePath();
     Applications applications{base};
     const char *tr(const char *cn, const char *tw, const char *en) const {
@@ -359,7 +348,7 @@ class Engine final : public InputMethodEngineV3 {
         auto *ic = active.get();
         if (ic) {
             auto *s = state(ic);
-            if (!s->raw.empty() || s->prediction || !s->pendingClosers.empty() || s->custom)
+            if (!s->raw.empty() || !s->pendingClosers.empty() || s->custom)
                 return;
             ink_idle(s->core);
         }
@@ -442,7 +431,7 @@ class Engine final : public InputMethodEngineV3 {
         if (fd < 0)
             return false;
         pool = UnixFD::own(fd);
-        if (ftruncate(fd, slotsize * 3) < 0 ||
+        if (ftruncate(fd, slotsize * PANEL_SLOTS) < 0 ||
             fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) < 0)
             return false;
         int fds[2];
@@ -457,10 +446,8 @@ class Engine final : public InputMethodEngineV3 {
         posix_spawn_file_actions_adddup2(&actions, buf.fd(), 4);
         posix_spawn_file_actions_addclosefrom_np(&actions, 5);
         string exe = base + "/lib/inkflow-panel";
-        auto *ic = active.get();
-        string theme = valid(ic) ? state(ic)->choice.theme : "";
         char *argv[] = {exe.data(), const_cast<char *>("--fcitx-child"),
-                        const_cast<char *>(mode), theme.data(), nullptr};
+                        const_cast<char *>(mode), nullptr};
         int result = posix_spawn(&pid, exe.c_str(), &actions, nullptr, argv, environ);
         posix_spawn_file_actions_destroy(&actions);
         if (result) {
@@ -635,9 +622,9 @@ class Engine final : public InputMethodEngineV3 {
             fallback(false);
             return;
         }
-        string cmd = "P\t" + std::to_string(rendering) + "\t" + std::to_string(rendering % 3) +
+        string cmd = "P\t" + std::to_string(rendering) + "\t" + std::to_string(rendering % PANEL_SLOTS) +
                      "\t" + std::to_string(s->selected) + "\t" +
-                     std::to_string(s->offset / s->count + 1) + "\t" + s->choice.theme + "\t" + s->raw;
+                     std::to_string(s->offset / s->count + 1) + "\t" + s->raw;
         for (const auto &w : s->rows) {
             if (w.find_first_of("\t\r\n") != string::npos || w.size() > 2000) {
                 rendering = 0;
@@ -704,7 +691,7 @@ class Engine final : public InputMethodEngineV3 {
         }
         uint32_t slot, w;
         string boxes;
-        if (type != 'R' || !(in >> slot >> w) || slot != seq % 3 || w == 0 || w > 1152 ||
+        if (type != 'R' || !(in >> slot >> w) || slot != seq % PANEL_SLOTS || w == 0 || w > PANEL_W ||
             !std::getline(in, boxes)) {
             fallback(false);
             return;
@@ -761,7 +748,92 @@ class Engine final : public InputMethodEngineV3 {
             fallback();
         }
     }
+    void abortVoice() {
+        voiceCursor.reset();
+        gesture.reset();
+        holdTimer->setEnabled(false);
+        if (voice.active()) {
+            speech->setEnabled(false);
+            voice.cancel();
+        }
+    }
+    void voicePreview(InputContext *ic, const string &value) {
+        auto &panel = ic->inputPanel();
+        panel.reset();
+        Text t;
+        t.append(value, TextFormatFlags{TextFormatFlag::Underline, TextFormatFlag::DontCommit});
+        t.setCursor(value.size());
+        if (ic->capabilityFlags().test(CapabilityFlag::Preedit))
+            panel.setClientPreedit(t);
+        else
+            panel.setPreedit(t);
+        auto ref = ic->watch();
+        ic->updatePreedit();
+        if (ref.get() && active.get() == ic)
+            ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+    }
+    // A client can change the selection without sending a key or a focus event.
+    // Remember only the character offset, never the surrounding text.
+    static bool checkCursor(InputContext *ic, std::optional<unsigned> &cursor) {
+        const auto &near = ic->surroundingText();
+        if (!ic->capabilityFlags().test(CapabilityFlag::SurroundingText) || !near.isValid())
+            return !cursor;
+        if (near.anchor() != near.cursor() || (cursor && *cursor != near.cursor()))
+            return false;
+        cursor = near.cursor();
+        return true;
+    }
+    bool canDictate(InputContext *ic) {
+        auto *s = state(ic);
+        std::optional<unsigned> cursor;
+        return !privateMode && s->raw.empty() && !s->recall.selecting &&
+               s->pendingClosers.empty() && checkCursor(ic, cursor);
+    }
+    void startVoice(InputContext *ic, unsigned trigger, bool toggle, bool modifier = false) {
+        auto ref = ic->watch();
+        cancel(ic);
+        if (!ref.get() || !valid(ic) || !checkCursor(ic, voiceCursor)) return;
+        if (!modifier) voiceKey = trigger;
+        else if (!toggle) gesture.arm(trigger, false);
+        if (!voice.start(base + "/lib/voice/inkflow-voice", trigger, toggle)) {
+            inst->showCustomInputMethodInformation(ic,
+                tr("无法启动语音输入", "無法啟動語音輸入", "Cannot start dictation"));
+            return;
+        }
+        arm(speech.get(), 20000);
+        voicePreview(ic, tr("正在打开麦克风…", "正在開啟麥克風…", "Opening microphone…"));
+    }
+    void pollVoice() {
+        if (!voice.active()) return;
+        auto *ic = active.get();
+        if (!valid(ic) || privateMode || !checkCursor(ic, voiceCursor)) {
+            abortVoice();
+            if (ic) cancel(ic);
+            return;
+        }
+        string text;
+        auto event = voice.poll(text);
+        if (event == Dictation::Commit || event == Dictation::Failed) {
+            auto ref = ic->watch();
+            auto cursor = voiceCursor;
+            cancel(ic);
+            if (!ref.get() || !valid(ic) || privateMode || !checkCursor(ic, cursor)) return;
+            if (event == Dictation::Failed || !utf8::validate(text))
+                inst->showCustomInputMethodInformation(ic,
+                    tr("语音输入不可用，请检查麦克风和模型", "語音輸入不可用，請檢查麥克風和模型",
+                       "Dictation unavailable. Check microphone and model."));
+            else if (!text.empty())
+                ic->commitString(text);
+            return;
+        }
+        arm(speech.get(), 20000);
+        if (event == Dictation::Preview && utf8::validate(text) && !text.empty())
+            voicePreview(ic, text);
+        else if (event == Dictation::Ready)
+            voicePreview(ic, tr("正在听写…", "正在聽寫…", "Listening…"));
+    }
     void cancel(InputContext *ic) {
+        if (active.get() == ic) abortVoice();
         if (active.get() == ic)
             hide();
         auto *s = state(ic);
@@ -862,10 +934,11 @@ class Engine final : public InputMethodEngineV3 {
             return;
         // A widget can reuse one IC for a URL box and a normal text area.
         // Never let pending text, a suggestion or the previous caret cross it.
-        bool shown = !s->raw.empty() || s->prediction || !s->pendingClosers.empty();
+        bool shown = gesture.pending() || voice.active() ||
+                     !s->raw.empty() || !s->pendingClosers.empty();
         s->choice = std::move(c);
         if (s->core)
-            ink_scene(s->core, s->choice.scene.c_str());
+            ink_focus(s->core, s->choice.app.data(), s->choice.app.size());
         s->english = s->choice.english;
         if (shown)
             cancel(ic);
@@ -884,26 +957,9 @@ class Engine final : public InputMethodEngineV3 {
             return nullptr;
         return &near;
     }
-    void preceding(InputContext *ic, State *s) {
-        if (!applications.context())
-            return;
-        const auto *near = surrounding(ic, s);
-        if (!near || !near->cursor()) {
-            ink_preceding(s->core, "");
-            return;
-        }
-        const auto &text = near->text();
-        const auto cur = near->cursor();
-        auto start = utf8::nextNChar(text.begin(), cur > 64 ? cur - 64 : 0);
-        auto end = utf8::nextNChar(start, std::min<unsigned int>(64, cur));
-        auto previous = string(start, end);
-        if (auto line = previous.find_last_of("\r\n"); line != string::npos)
-            previous.erase(0, line + 1);
-        ink_preceding(s->core, previous.c_str());
-    }
     void rememberCommit(InputContext *ic, State *s, const string &word) {
         s->recall = {};
-        if (!applications.reselect() || s->tool || s->url || s->prediction ||
+        if (!applications.reselect() || s->tool || s->url ||
             !s->pendingClosers.empty() || s->raw.empty() || s->raw.size() > 24 ||
             s->raw.find_first_not_of("abcdefghijklmnopqrstuvwxyz'") != string::npos ||
             word.empty() || word.size() > 72 ||
@@ -937,7 +993,7 @@ class Engine final : public InputMethodEngineV3 {
         ink_clear(s->core);
         InkFrame f{};
         for (unsigned char c : s->recall.keys) {
-            if (ink_key(s->core, c, 0, 0, 0, &f) || !f.handled || *f.commit || f.diagnostic) {
+            if (ink_key(s->core, c, 0, 0, 0, &f) || !f.handled || *f.commit) {
                 cancel(ic);
                 return true;
             }
@@ -955,24 +1011,10 @@ class Engine final : public InputMethodEngineV3 {
     // A client with preedit but no cursor commits gets a provisional closer.
     // Accept it with Right, Tab or its own key. Never guess the caret position.
     bool pairField(InputContext *ic, State *s) const {
-        return !privateMode && s->choice.paired &&
+        return !privateMode && applications.paired() &&
                s->choice.field == Applications::Field::Text &&
                (ic->capabilityFlags().test(CapabilityFlag::CommitStringWithCursor) ||
                 ic->capabilityFlags().test(CapabilityFlag::Preedit));
-    }
-    static string closing(const string &text) {
-        for (auto [open, close] : {std::pair{"（", "）"},
-                                   {"【", "】"},
-                                   {"〖", "〗"},
-                                   {"《", "》"},
-                                   {"〈", "〉"},
-                                   {"“", "”"},
-                                   {"‘", "’"},
-                                   {"「", "」"},
-                                   {"『", "』"}})
-            if (text.ends_with(open))
-                return close;
-        return {};
     }
     static bool matchesCloser(uint32_t code, const string &right) {
         return (code == ')' && right == "）") ||
@@ -1013,7 +1055,7 @@ class Engine final : public InputMethodEngineV3 {
         auto *s = state(ic);
         if (!s->core) {
             s->core = ink_session_new(runtime.get());
-            ink_scene(s->core, s->choice.scene.c_str());
+            ink_focus(s->core, s->choice.app.data(), s->choice.app.size());
         }
         if (!s->core)
             return false;
@@ -1024,10 +1066,8 @@ class Engine final : public InputMethodEngineV3 {
             return true;
         }
         ink_private(s->core, privateMode);
-        if (s->raw.empty() && key >= 'a' && key <= 'z')
-            preceding(ic, s);
-        if ((key >= 'a' && key <= 'z') || key == INK_QUICK ||
-            (key >= INK_UNICODE && key <= INK_CHAIZI)) {
+        if ((key >= 'a' && key <= 'z') || (key >= INK_UNICODE && key <= INK_DATE) ||
+            key == INK_CHAIZI) {
             arm(idle.get(), 30000000);
             start();
         }
@@ -1036,8 +1076,6 @@ class Engine final : public InputMethodEngineV3 {
         int rc = ink_live_key(s->core, key, shift, s->token, row, &frame);
         health.keys.add(now(CLOCK_MONOTONIC) - begin);
         if (rc && rc != 5)
-            ++health.errors;
-        if (!rc && frame.diagnostic)
             ++health.errors;
         if (rc == 5) {
             if (key == INK_REPLACE)
@@ -1049,11 +1087,7 @@ class Engine final : public InputMethodEngineV3 {
             cancel(ic);
             return false;
         }
-        if (frame.diagnostic == INK_PROFILE_UNAVAILABLE)
-            FCITX_WARN() << "InkFlow personal profile unavailable, using default dictionary";
-        else if (frame.diagnostic)
-            FCITX_WARN() << "InkFlow engine diagnostic " << frame.diagnostic;
-        if (key >= INK_PIN && key <= INK_LAST && (!frame.handled || frame.diagnostic)) {
+        if (key >= INK_REMOVE && key <= INK_LAST && !frame.handled) {
             FCITX_WARN() << "InkFlow candidate operation unavailable or not persisted";
         }
         const string commit(frame.commit);
@@ -1094,12 +1128,8 @@ class Engine final : public InputMethodEngineV3 {
         const auto token = s->token;
         if (!commit.empty()) {
             logTest("submitted via InputContext");
-            auto close =
-                key < 128 &&
-                        std::string_view("([<{\\\"'").find(char(key)) != std::string_view::npos &&
-                        pairField(ic, s) && s->chinese && !s->url
-                    ? closing(commit)
-                    : string{};
+            const string close = *frame.closing && pairField(ic, s)
+                                    ? frame.closing : "";
             if (close.empty())
                 ic->commitString(commit);
             else {
@@ -1123,18 +1153,6 @@ class Engine final : public InputMethodEngineV3 {
         auto *s = state(ic);
         if (!serial || s->view != serial || i >= s->rows.size())
             return false;
-        if (s->emoji) {
-            const auto text = s->rows[i];
-            auto closers = std::move(s->pendingClosers);
-            s->clear();
-            s->pendingClosers = std::move(closers);
-            hide();
-            auto ref = ic->watch();
-            ic->commitString(text);
-            if (ref.get() && valid(ic) && !state(ic)->view)
-                publish(ic);
-            return true;
-        }
         if (s->recall.selecting && s->rows[i] == s->recall.word) {
             // Choosing the text already in the document isn't a second vote.
             cancel(ic);
@@ -1146,20 +1164,17 @@ class Engine final : public InputMethodEngineV3 {
         auto *s = state(ic);
         auto ref = ic->watch();
         const bool english = !s->english;
-        if (s->recall.selecting || s->prediction || (s->raw.empty() && !s->pendingClosers.empty())) {
+        if (s->recall.selecting || (s->raw.empty() && !s->pendingClosers.empty())) {
             cancel(ic);
             if (!ref.get() || !valid(ic))
                 return;
         }
         if (!s->raw.empty()) {
-            if (shortcuts.pending == "finish") {
-                if (!dispatch(ic, INK_FINISH))
+            if (auto action = pendingAction(shortcuts.pending)) {
+                if (!dispatch(ic, action))
                     return;
             } else {
-                auto text = s->raw;
                 cancel(ic);
-                if (ref.get() && valid(ic) && shortcuts.pending != "cancel")
-                    ic->commitString(text);
             }
         }
         if (!ref.get() || !valid(ic))
@@ -1179,49 +1194,13 @@ class Engine final : public InputMethodEngineV3 {
     }
     bool manage(InputContext *ic, uint32_t action, uint32_t row) {
         auto *s = state(ic);
-        if (s->recall.selecting || row >= s->rows.size() || action < INK_PIN || action > INK_LAST)
+        if (s->recall.selecting || row >= s->rows.size() || action < INK_REMOVE || action > INK_LAST)
             return false;
-        uint32_t need = action == INK_REMOVE  ? INK_CAN_REMOVE
-                        : action == INK_UNFIX ? INK_FIXED
-                        : action >= INK_FIRST ? INK_CAN_EDGE
-                                              : INK_CAN_PIN;
+        uint32_t need = action == INK_REMOVE ? INK_CAN_REMOVE : INK_CAN_EDGE;
         if (!(s->actions[row] & need))
             return false;
         logTest("candidate action " + std::to_string(action));
         return dispatch(ic, action, false, row);
-    }
-    bool showEmoji(InputContext *ic, State *s) {
-        // Query only the selected word on an explicit request. No lookup or
-        // ranking cost on normal keystrokes, and no emoji learning as Hanzi.
-        auto *provider = inst->addonManager().addon("emoji", true);
-        if (!provider) {
-            inst->showCustomInputMethodInformation(ic, tr("请安装或启用 Fcitx5 Emoji 模块", "請安裝或啟用 Fcitx5 Emoji 模組", "Install or enable the Fcitx5 Emoji module"));
-            return true;
-        }
-        std::vector<string> matches;
-        for (const auto &keyword : {s->rows[s->selected], s->raw}) {
-            for (const auto &item : provider->call<IEmoji::query>("zh", keyword, true)) {
-                if (matches.size() >= s->count)
-                    break;
-                if (!item.empty() &&
-                    std::find(matches.begin(), matches.end(), item) == matches.end())
-                    matches.push_back(item);
-            }
-            if (!matches.empty())
-                break;
-        }
-        if (matches.empty()) {
-            inst->showCustomInputMethodInformation(ic, tr("没有匹配的表情", "沒有符合的表情", "No matching emoji"));
-            return true;
-        }
-        s->emoji = std::make_unique<State::SavedPage>(
-            State::SavedPage{std::move(s->rows), s->actions, s->selected});
-        s->rows = std::move(matches);
-        s->actions.fill(0);
-        s->selected = 0;
-        s->confirmView = 0;
-        publish(ic);
-        return true;
     }
     // Keys typed directly into the application never reach ink_live_key.
     // Keep the native event untouched and only send the type of feedback.
@@ -1249,6 +1228,11 @@ class Engine final : public InputMethodEngineV3 {
         const bool composing = !s->raw.empty();
         const auto op =
             s->url && key.isSimple() ? string{} : shortcuts.lookup(key, inst->globalConfig());
+        if ((op == "voice" || op == "voice_toggle") && canDictate(ic)) {
+            if (!raw.states().test(KeyState::Repeat))
+                startVoice(ic, raw.code() ? raw.code() : k, op == "voice_toggle");
+            return true;
+        }
         if (s->recall.selecting) {
             if (op == "prev" || op == "next")
                 return dispatch(ic, op == "prev" ? INK_PREV : INK_NEXT);
@@ -1271,52 +1255,10 @@ class Engine final : public InputMethodEngineV3 {
             !s->english && s->choice.field == Applications::Field::Text)
             return reopen(ic, s);
         s->recall = {};
-        // Idle suggestions are click-only. A digit, arrow or space still goes to the app.
-        if (s->prediction) {
-            if (!key.isLAZ() || key.hasModifier()) {
-                cancel(ic);
-                if (k == FcitxKey_Escape)
-                    return true;
-            }
-        }
         if (!composing && raw.states().test(KeyState::CapsLock) &&
             !raw.states().test(KeyState::Shift) && key.sym() >= FcitxKey_A &&
             key.sym() <= FcitxKey_Z)
             return passThrough(key);
-        if (s->emoji) {
-            if (op == "emoji" || k == FcitxKey_Escape || k == FcitxKey_BackSpace) {
-                s->restorePage();
-                publish(ic);
-                return true;
-            }
-            if (op == "second" || op == "third") {
-                const unsigned i = op == "second" ? 1 : 2;
-                if (i < s->rows.size())
-                    choose(ic, s->view, i);
-                return true;
-            }
-            if (key.isDigit() && key.digit() > 0) {
-                auto i = static_cast<unsigned>(key.digit() - 1);
-                if (i < s->rows.size())
-                    choose(ic, s->view, i);
-                return true;
-            }
-            if (key.isSimple()) {
-                auto n = s->rows.size();
-                if (k == FcitxKey_space || k == FcitxKey_Return || k == FcitxKey_KP_Enter)
-                    return choose(ic, s->view, s->selected);
-                if (k == FcitxKey_Up || k == FcitxKey_Down) {
-                    s->selected = (s->selected + (k == FcitxKey_Up ? n - 1 : 1)) % n;
-                    publish(ic);
-                    return true;
-                }
-            }
-            // Restore the source view before further editing or toggles.
-            s->restorePage();
-            publish(ic);
-            if (!valid(ic))
-                return false;
-        }
         if (op == "switch") {
             toggle(ic);
             return true;
@@ -1346,88 +1288,37 @@ class Engine final : public InputMethodEngineV3 {
                 inst->showCustomInputMethodInformation(ic, s->chinese ? tr("中文标点", "中文標點", "Chinese punctuation") : tr("英文标点", "英文標點", "English punctuation"));
             return true;
         }
-        if (op == "width" || op == "traditional") {
-            auto *action =
-                inst->userInterfaceManager().lookupAction(op == "width" ? "fullwidth" : "chttrans");
+        if (op == "width") {
+            auto *action = inst->userInterfaceManager().lookupAction("fullwidth");
             if (!action)
                 return false;
             action->activate(ic);
             return true;
         }
-        if (!composing && !s->pathInput) {
-            if (op == "quick")
-                return dispatch(ic, INK_QUICK);
-            if (op == "unicode")
-                return dispatch(ic, INK_UNICODE);
-            if (op == "calc")
-                return dispatch(ic, INK_EXPRESSION);
-            if (op == "date")
-                return dispatch(ic, INK_DATE);
-            if (op == "symbol")
-                return dispatch(ic, INK_SYMBOL);
-            if (op == "chaizi")
-                return dispatch(ic, INK_CHAIZI);
-        }
-        if (composing && !s->tool && !s->url && op == "emoji" && !s->rows.empty())
-            return showEmoji(ic, s);
-        if (composing) {
-            if (!s->tool && !s->url && !s->prediction) {
-                if (op == "expand" && !s->rows.empty())
-                    return dispatch(ic, INK_EXPAND);
-                if (op == "reading" && !s->rows.empty())
-                    return dispatch(ic, INK_READING);
-                if (op == "erase_syllable")
-                    return dispatch(ic, INK_ERASE_SYLLABLE);
-                if (op == "syllable_left")
-                    return dispatch(ic, INK_SYLLABLE_LEFT);
-                if (op == "syllable_right")
-                    return dispatch(ic, INK_SYLLABLE_RIGHT);
+        const ShortcutState shortcutsHere{composing, !s->rows.empty(), s->tool != 0, s->url,
+                                  s->tool == INK_EXPRESSION};
+        if (auto action = (composing || !s->pathInput)
+                              ? shortcutsHere.action(op, k == FcitxKey_minus && key.isSimple()) : 0) {
+            if (action == pickSecond || action == pickThird) {
+                auto row = pickRow(action);
+                return row >= s->rows.size() || dispatch(ic, INK_PICK, false, row);
             }
-            if (op == "theme" && workerReady && s->choice.theme.empty())
-                return writeWorker("N");
-            if (op == "edit")
-                return dispatch(ic, INK_EDIT_LEFT);
-            if (op == "edit_right")
-                return dispatch(ic, INK_EDIT_RIGHT);
-            if (!s->rows.empty()) {
-                if (op == "second" || op == "third") {
-                    auto row = op == "second" ? 1u : 2u;
-                    if (row < s->rows.size())
-                        return dispatch(ic, INK_PICK, false, row);
+            if (action == INK_REMOVE) {
+                if (!(s->actions[s->selected] & INK_CAN_REMOVE))
+                    return true;
+                if (!s->removal.confirm(s->view, now(CLOCK_MONOTONIC) / 1000)) {
+                    auto &panel = ic->inputPanel();
+                    panel.setAuxUp(Text(tr("再次按删除快捷键移除该词", "再按一次刪除快捷鍵以移除此詞", "Press the remove shortcut again to confirm")));
+                    ic->updateUserInterface(UserInterfaceComponent::InputPanel);
                     return true;
                 }
-                if (op == "fix" && s->selected >= 5)
-                    return true;
-                // Arithmetic '-' is an operand separator, not page navigation.
-                if (s->tool == INK_EXPRESSION && k == FcitxKey_minus && key.isSimple())
-                    return dispatch(ic, '-');
-                if (op == "prev" || op == "next")
-                    return dispatch(ic, op == "prev" ? INK_PREV : INK_NEXT);
-                if (op == "remove") {
-                    auto currentTime = now(CLOCK_MONOTONIC);
-                    if (!(s->actions[s->selected] & INK_CAN_REMOVE))
-                        return true;
-                    if (s->confirmView != s->view || currentTime > s->confirmUntil) {
-                        s->confirmView = s->view;
-                        s->confirmUntil = currentTime + 2500000;
-                        auto &panel = ic->inputPanel();
-                        panel.setAuxUp(Text(tr("再次按删除快捷键移除该词", "再按一次刪除快捷鍵以移除此詞", "Press the remove shortcut again to confirm")));
-                        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
-                        return true;
-                    }
-                    s->confirmView = 0;
-                    return manage(ic, INK_REMOVE, s->selected);
-                }
-                if (op == "pin" || op == "fix" || op == "unfix" || op == "first" || op == "last") {
-                    auto action = op == "pin"     ? uint32_t(INK_PIN)
-                                  : op == "fix"   ? INK_FIX_1 + s->selected
-                                  : op == "unfix" ? uint32_t(INK_UNFIX)
-                                  : op == "first" ? uint32_t(INK_FIRST)
-                                                  : uint32_t(INK_LAST);
-                    manage(ic, action, s->selected);
-                    return true;
-                }
+                return manage(ic, action, s->selected);
             }
+            if (action == INK_FIRST || action == INK_LAST) {
+                manage(ic, action, s->selected);
+                return true;
+            }
+            return dispatch(ic, action);
         }
         // A native paste or replacement selection must not leave stale
         // preedit anchored to the old cursor in Qt, GTK and browser clients.
@@ -1488,16 +1379,8 @@ class Engine final : public InputMethodEngineV3 {
         if (!composing) {
             // Respect explicit Unix path prefixes. Once inside a path, allow
             // punctuation, upper/lowercase, digits and backspace unchanged.
-            if (applications.paths()) {
-                if (s->pathInput && (code == INK_BACK || (code > 32 && code < 127)))
-                    return passThrough(key);
-                s->pathInput = code == '/' && (s->tilde || !s->numeric);
-                s->tilde = code == '~';
-                if (s->pathInput || s->tilde) {
-                    s->numeric = false;
-                    return passThrough(key);
-                }
-            }
+            if (applications.paths() && s->pathKey(code))
+                return passThrough(key);
             if ((code == ')' || code == ']' || code == '>' || code == '"' || code == 39 ||
                  code == '}') &&
                 stepOver(ic, s, code)) {
@@ -1505,16 +1388,9 @@ class Engine final : public InputMethodEngineV3 {
                     ink_text_press(runtime.get(), INK_PRESS_TEXT);
                 return true;
             }
-            const bool digit = code >= '0' && code <= '9';
-            const bool delimiter =
-                s->numeric && applications.numbers() && code < 128 &&
-                std::string_view(".-:/%").find(static_cast<char>(code)) != std::string_view::npos;
-            s->numeric = digit;
-            if (digit || delimiter || code >= 256 || code == 32)
+            if (s->passKey(code, applications.numbers()))
                 return passThrough(key);
         }
-        if (!composing && code >= 'A' && code <= 'Z')
-            return passThrough(key);
         return dispatch(ic, code, shift);
     }
 
@@ -1530,6 +1406,15 @@ class Engine final : public InputMethodEngineV3 {
             t->setEnabled(false);
             return t;
         };
+        speech = timer([this] { pollVoice(); });
+        holdTimer = timer([this] {
+            auto *ic = active.get();
+            auto holdKey = static_cast<KeySym>(gesture.hold());
+            if (!gesture.hold() || !valid(ic) || !canDictate(ic)) return;
+            shortcuts.reload(base);
+            if (shortcuts.lookup(Key(holdKey), inst->globalConfig()) == "voice")
+                startVoice(ic, holdKey, false, true);
+        });
         deadline = timer([this] {
             if (rendering)
                 recover();
@@ -1579,7 +1464,7 @@ class Engine final : public InputMethodEngineV3 {
             if (m.interface() == "org.inkflow.Diagnostics" && m.signature().empty()) {
                 if (m.member() == "ReloadDisplay") {
                     auto *ic = active.get();
-                    if (!ic || (state(ic)->raw.empty() && !state(ic)->prediction)) {
+                    if (!ic || (state(ic)->raw.empty())) {
                         applications.reload();
                         syncRenderer();
                     }
@@ -1613,7 +1498,7 @@ class Engine final : public InputMethodEngineV3 {
                 double x, y;
                 m >> id >> x >> y >> row;
                 if (id == current && id && valid(active.get()) && state(active.get())->view == id &&
-                    row < 9 && x >= 0 && x < 1152 && y >= 0 && y < 384) {
+                    row < PANEL_MAX_CANDIDATES && x >= 0 && x < int(PANEL_W) && y >= 0 && y < int(PANEL_H)) {
                     logTest("pointer request");
                     writeWorker("C\t" + std::to_string(id) + "\t" + std::to_string(x) + "\t" +
                                 std::to_string(y) + "\t" + std::to_string(row));
@@ -1671,6 +1556,7 @@ class Engine final : public InputMethodEngineV3 {
                         return;
                     if (type == EventType::InputContextFocusOut ||
                         type == EventType::InputContextDestroyed) {
+                        abortVoice();
                         if (type == EventType::InputContextFocusOut) {
                             state(ic)->clear();
                             state(ic)->retireLater(inst);
@@ -1681,6 +1567,10 @@ class Engine final : public InputMethodEngineV3 {
                         return;
                     }
                     if (type == EventType::InputContextSurroundingTextUpdated) {
+                        if (voice.active() && !checkCursor(ic, voiceCursor)) {
+                            cancel(ic);
+                            return;
+                        }
                         // Pointer and accessibility edits may move the cursor
                         // without a key event or focus change. Invalidate a
                         // reopened list before another click reaches the core.
@@ -1732,8 +1622,6 @@ class Engine final : public InputMethodEngineV3 {
         stop(pid);
         for (const auto child : exiting)
             stop(child);
-        ink_finish_preparation(runtime.get());
-        ink_shutdown();
     }
     string subModeLabelImpl(const InputMethodEntry &, InputContext &ic) override {
         if (secret(&ic))
@@ -1752,10 +1640,10 @@ class Engine final : public InputMethodEngineV3 {
             return;
         }
         auto *s = state(ic);
-        if (s->raw.empty() || s->recall.selecting || s->emoji || s->tool || s->url || s->focusEnd != s->caret)
+        if (s->raw.empty() || s->recall.selecting || s->tool || s->url || s->focusEnd != s->caret)
             return;
         // Only translate an unambiguous ASCII preedit prefix. A separator
-        // inserted by MSIME occupies a display column but no typed byte.
+        // inserted by Rime occupies a display column but no typed byte.
         size_t raw = 0;
         if (size_t(e.cursor()) > s->shown.size())
             return;
@@ -1771,6 +1659,8 @@ class Engine final : public InputMethodEngineV3 {
     }
     void activate(const InputMethodEntry &, InputContextEvent &e) override {
         auto *ic = e.inputContext();
+        abortVoice();
+        voiceKey = 0;
         if (active.get() != ic)
             hide();
         active = ic->watch();
@@ -1780,11 +1670,9 @@ class Engine final : public InputMethodEngineV3 {
             ink_prepare(runtime.get(), !privateMode);
         start();
         bind();
-        for (const auto *name : {"chttrans", "fullwidth"}) {
-            inst->addonManager().addon(name, true);
-            if (auto *action = inst->userInterfaceManager().lookupAction(name))
-                ic->statusArea().addAction(StatusGroup::InputMethod, action);
-        }
+        inst->addonManager().addon("fullwidth", true);
+        if (auto *action = inst->userInterfaceManager().lookupAction("fullwidth"))
+            ic->statusArea().addAction(StatusGroup::InputMethod, action);
         logTest("activated " + string(ic->frontendName()));
     }
     void deactivate(const InputMethodEntry &, InputContextEvent &e) override {
@@ -1804,6 +1692,8 @@ class Engine final : public InputMethodEngineV3 {
         // Some frontends deliver the first key before the old context's
         // focus-out. Switch to the focused IC without transferring preedit.
         if (active.get() != ic && ic->hasFocus() && inst->inputMethod(ic) == "inkflow") {
+            abortVoice();
+            voiceKey = 0;
             if (auto *old = active.get()) {
                 hide();
                 state(old)->clear();
@@ -1818,6 +1708,57 @@ class Engine final : public InputMethodEngineV3 {
             return;
         auto *s = state(ic);
         auto key = e.key();
+        const auto edge = gesture.event(key.sym(), e.isRelease());
+        if (edge == VoiceGesture::Repeat) return;
+        if (edge == VoiceGesture::Toggle) {
+            shortcuts.reload(base);
+            if (canDictate(ic) && shortcuts.lookup(Key(key.sym()), inst->globalConfig()) == "voice_toggle") {
+                if (voice.toggled()) voice.finish();
+                else if (!voice.active()) startVoice(ic, key.sym(), true, true);
+            }
+            return;
+        }
+        if (edge == VoiceGesture::Release || edge == VoiceGesture::CancelHold) {
+            holdTimer->setEnabled(false);
+            if (edge == VoiceGesture::Release) {
+                voice.release();
+                return;
+            }
+            if (voice.active()) {
+                auto ref = ic->watch();
+                cancel(ic);
+                if (key.sym() == FcitxKey_Escape) {
+                    e.filterAndAccept();
+                    return;
+                }
+                if (!ref.get() || !valid(ic)) return;
+            }
+        }
+        // Do not reopen the microphone on autorepeat after cancellation.
+        if (voiceKey && voiceKey == (e.rawKey().code() ? e.rawKey().code() : key.sym())) {
+            if (e.isRelease()) {
+                voiceKey = 0;
+                voice.release();
+            }
+            e.filterAndAccept();
+            return;
+        }
+        if (voice.active()) {
+            if (!e.isRelease() && !key.isModifier()) {
+                if (voice.toggled() && shortcuts.lookup(key, inst->globalConfig()) == "voice_toggle") {
+                    voiceKey = e.rawKey().code() ? e.rawKey().code() : key.sym();
+                    voice.finish();
+                    e.filterAndAccept();
+                    return;
+                }
+                auto ref = ic->watch();
+                cancel(ic);
+                if (key.sym() == FcitxKey_Escape || !ref.get() || !valid(ic)) {
+                    e.filterAndAccept();
+                    return;
+                }
+            }
+        }
         if (e.isRelease()) {
             if (s->tap != FcitxKey_None && s->tap == key.sym()) {
                 s->tap = FcitxKey_None;
@@ -1836,7 +1777,14 @@ class Engine final : public InputMethodEngineV3 {
         shortcuts.reload(base);
         s->tap = FcitxKey_None;
         if (key.isModifier()) {
-            if (shortcuts.lookup(key, inst->globalConfig()) == "switch") {
+            const auto op = shortcuts.lookup(key, inst->globalConfig());
+            if (e.rawKey().states().test(KeyState::Repeat)) return;
+            if (op == "voice" && !voice.active() && canDictate(ic)) {
+                gesture.arm(key.sym(), false);
+                arm(holdTimer.get(), VoiceGesture::holdMs * 1000);
+            } else if (op == "voice_toggle" && canDictate(ic)) {
+                gesture.arm(key.sym(), true);
+            } else if (op == "switch") {
                 s->tap = key.sym();
                 s->tapTime = now(CLOCK_MONOTONIC);
             }

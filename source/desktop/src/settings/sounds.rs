@@ -87,22 +87,9 @@ impl State {
     pub(super) fn sounds(&self, mut body: El) -> El {
         let settings = &self.p["settings"];
         let pack = settings["sound_pack"].as_str().unwrap();
-        let spec = &REG["settings"]["sound_pack"];
-        let choices = spec["enum"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| {
-                let id = v.as_str().unwrap();
-                (
-                    id.to_owned(),
-                    tr(spec["labels"][id].as_str().unwrap()).to_owned(),
-                )
-            })
-            .collect();
         body = body
             .child(compact("启用打字音效", self.switch("sound_enabled")))
-            .child(compact("音效包", dropdown("sound_pack", pack, choices)))
+            .child(compact("音效包", labeled_dropdown("sound_pack", pack)))
             .child(compact("总音量", self.volume("sound_volume", 253.)))
             .child(section("按操作设置"));
         for (event, key, volume) in EVENTS {

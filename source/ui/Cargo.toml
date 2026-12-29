@@ -13,5 +13,6 @@ memmap2 = "0.9.12"
 serde_json.workspace = true
 rune.workspace = true
 rune-psychoscript = {path="../rune/crates/rune-psychoscript"}
-rune-text = {path="../rune/crates/rune-text",default-features=false}
+# Noto Color Emoji stores its glyphs as embedded PNGs.
+rune-text = {path="../rune/crates/rune-text",default-features=false,features=["png"]}
 rune-shape = { path="../rune/crates/rune-shape" }

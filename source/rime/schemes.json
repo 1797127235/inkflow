@@ -1,0 +1,8 @@
+[
+  {"id": "quanpin", "name": "全拼", "schema": "rime_ice", "full": true, "sample": "beijing"},
+  {"id": "xiaohe", "name": "小鹤双拼", "schema": "double_pinyin_flypy", "sample": "bwjk"},
+  {"id": "ziranma", "name": "自然码双拼", "schema": "double_pinyin", "sample": "bzjy"},
+  {"id": "microsoft", "name": "微软双拼", "schema": "double_pinyin_mspy", "sample": "bzj;"},
+  {"id": "shoudao", "name": "首道双拼", "schema": "double_pinyin_shoudao", "sample": "bmjg"},
+  {"id": "smart_abc", "name": "智能 ABC 双拼", "schema": "double_pinyin_abc", "sample": "bqjy"}
+]

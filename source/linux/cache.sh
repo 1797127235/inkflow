@@ -16,7 +16,8 @@ if [[ $CARGO_TARGET_DIR != /* ]]; then
 fi
 export KACHE_CACHE_DIR="$cache/kache" KACHE_SOCKET_PATH="$cache/kache.sock"
 export KACHE_CONFIG="$source_dir/linux/kache.toml" KACHE_MAX_SIZE="${INKFLOW_KACHE_LIMIT:-1GiB}"
-export RUSTUP_TOOLCHAIN=1.99.1
+RUSTUP_TOOLCHAIN=$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["rust"])' "$source_dir/pins.json")
+export RUSTUP_TOOLCHAIN
 if [[ ${INKFLOW_KACHE:-auto} != off && -z ${RUSTC_WRAPPER:-} ]]; then
     if command -v kache >/dev/null; then
         RUSTC_WRAPPER=$(command -v kache)
@@ -50,9 +51,9 @@ inkflow_sweep() {
     fi
     command -v cargo-sweep >/dev/null || { echo "未安装 cargo-sweep，跳过回收" >&2; return 0; }
     local actual
-    actual=$(cargo +1.99.1 metadata --manifest-path "$source_dir/Cargo.toml" --locked --offline --no-deps --format-version 1 | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])') || return 1
+    actual=$(cargo metadata --manifest-path "$source_dir/Cargo.toml" --locked --offline --no-deps --format-version 1 | /usr/bin/python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])') || return 1
     [[ $actual == "$cache/target" ]] || { echo "Cargo 目录不匹配，跳过回收" >&2; return 1; }
-    cargo +1.99.1 sweep "$@" --maxsize "$target_limit" "$source_dir"
+    cargo sweep "$@" --maxsize "$target_limit" "$source_dir"
 }
 inkflow_tools_install() (
     set -e
@@ -66,7 +67,7 @@ inkflow_tools_install() (
     tar xzf kache.tar.gz kache kache-engine
     install -m755 kache kache-engine "$tool_root/bin/"
     unset RUSTC_WRAPPER CARGO_TARGET_DIR
-    cargo +1.99.1 install --locked --root "$tool_root" --version 0.8.0 cargo-sweep
+    cargo install --locked --root "$tool_root" --version 0.8.0 cargo-sweep
 )
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
     case ${1:-status} in

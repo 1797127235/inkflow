@@ -1,9 +1,8 @@
 //! Native Rune preferences. The window owns view state only; Store owns persisted data.
 use anyhow::{Context, Result, ensure};
+use inkflow_desktop::collections::{PackMode, PackPreview};
 use inkflow_desktop::locale::{self, message, tr};
-use inkflow_desktop::{
-    DEFAULT, REG, SCOPES, Store, dump, health, lexicon, put, read, themes, timestamp,
-};
+use inkflow_desktop::{application_policy as rule, DEFAULT, REG, SCOPES, Store, dump, health, put, read, themes, timestamp};
 use rune::{
     App, AppHandle, AppSpec, Color, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle,
     Tx, col, el, row, text, text_input,
@@ -13,10 +12,11 @@ use serde_json::{Value as V, json};
 use std::process::Command;
 use std::{fs, path::PathBuf, time::Duration};
 mod dialogs;
+mod dictionaries;
 mod icons;
 mod pages;
-mod scenes;
 mod sounds;
+mod voice;
 mod wheel;
 mod widgets;
 use icons::glyph;
@@ -24,18 +24,18 @@ use widgets::*;
 
 const NAV: [(usize, &str, &str); 8] = [
     (0, "输入习惯", "tune"),
-    (11, "场景配置", "scene"),
+    (15, "语音输入", "mic"),
     (1, "快捷键", "keyboard"),
-    (12, "词库管理", "book"),
-    (13, "快捷短语", "phrase"),
-    (15, "个性化", "look"),
+    (11, "词库管理", "book"),
+    (12, "快捷短语", "phrase"),
+    (13, "个性化", "look"),
     (4, "隐私与数据", "shield"),
     (5, "AI 连接", "connect"),
 ];
-const PAGES: [&str; 17] = [
+const PAGES: [&str; 16] = [
     "输入习惯",
     "快捷键",
-    "个人词库",
+    "",
     "视觉主题",
     "隐私与数据",
     "AI 连接",
@@ -43,22 +43,19 @@ const PAGES: [&str; 17] = [
     "更多输入设置",
     "诊断",
     "帮助",
-    "已学习词频",
-    "场景配置",
+    "",
     "词库管理",
     "快捷短语",
-    "编辑场景",
     "个性化",
     "打字音效",
+    "语音输入",
 ];
-const STYLE: [(&str, &str); 3] = themes::STYLES;
 const LANG: [(&str, &str); 4] = [
     ("default", "跟随全局"),
     ("zh", "中文"),
     ("en", "英文"),
     ("remember", "记住上次"),
 ];
-const KIND: [(&str, &str); 3] = [("pinyin", "拼音"), ("english", "英文"), ("quick", "短语")];
 type Items = Vec<(String, String)>;
 struct Menu {
     key: String,
@@ -67,19 +64,13 @@ struct Menu {
     cursor: usize,
     wheel: Option<wheel::Wheel>,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum FileAction {
-    PackIn,
-    PackOut,
-    PackUpdate,
+    PackIn(PackMode),
+    PackOut(String),
     ProfileIn,
     ProfileOut,
     ThemeIn,
     ThemeOut,
-    WordsIn,
-    WordsOut,
-    WeightsIn,
-    WeightsOut,
 }
 #[derive(Clone)]
 enum Dialog {
@@ -89,21 +80,11 @@ enum Dialog {
     ClearModes,
     Manage,
     ImportProfile,
-    RestoreWeights,
-    ResetWeight,
-    Word {
-        delete: bool,
-    },
-    Adjust {
-        remove: bool,
-    },
     Vocab,
     Phrase,
-    PackImport(bool),
+    PackScope,
+    PackImport(std::sync::Arc<PackPreview>),
     DeleteEntry(&'static str),
-    Batch {
-        remove: bool,
-    },
     #[cfg(not(windows))]
     Install {
         ibus: bool,
@@ -113,137 +94,114 @@ struct State {
     db: Store,
     handle: Option<AppHandle<State>>,
     page: usize,
+    app_parent: usize,
     p: V,
     perm: V,
+    programs: V,
     has_undo: bool,
     installed: bool,
     ibus: bool,
     menu: Option<Menu>,
     dialog: Option<Dialog>,
     note: String,
+    load_error: Option<String>,
     notice_id: u64,
     busy: bool,
+    voice: voice::Panel,
     player: inkflow_sound::Player,
     volume_drag: Option<(&'static str, i64)>,
     styles: Items,
     active: String,
-    style: String,
-    size: i64,
-    numbers: bool,
     modes: Items,
     a: TextEdit,
     b: TextEdit,
     query: TextEdit,
-    kind: String,
     policy: String,
-    pack_name: String,
     native: bool,
     pending: V,
-    rows: Vec<V>,
-    offset: usize,
-    search: String,
     health: V,
 }
 impl State {
     fn new() -> Self {
-        let db = Store::open().expect("InkFlow directory");
+        let db = Store::locate().expect("InkFlow directory");
         let mut s = Self {
             db,
             handle: None,
             page: 0,
-            p: V::Null,
+            app_parent: 0,
+            p: DEFAULT.clone(),
             perm: V::Null,
+            programs: V::Null,
             has_undo: false,
             installed: false,
             ibus: false,
             menu: None,
             dialog: None,
             note: String::new(),
+            load_error: None,
             notice_id: 0,
             busy: false,
+            voice: Default::default(),
             player: Default::default(),
             volume_drag: None,
             styles: vec![],
             active: String::new(),
-            style: String::new(),
-            size: 17,
-            numbers: true,
             modes: vec![],
             a: TextEdit::default(),
             b: TextEdit::default(),
             query: TextEdit::default(),
-            kind: "pinyin".into(),
-            pack_name: String::new(),
             policy: "remember".into(),
             native: false,
             pending: V::Null,
-            rows: vec![],
-            offset: 0,
-            search: String::new(),
             health: V::Null,
         };
-        s.refresh();
+        s.reload(true);
         s
     }
     fn refresh(&mut self) {
-        self.p = self.db.prefs();
+        self.reload(self.load_error.is_some());
+    }
+    fn reload(&mut self, initialize: bool) {
+        self.load_error = self.try_refresh(initialize).err().map(|err| format!("{err:#}"));
+    }
+    fn try_refresh(&mut self, initialize: bool) -> Result<()> {
+        if initialize && self.db.installed() {
+            self.db.initialize()?;
+        }
+        let snapshot = self.db.settings_snapshot(self.page == 3
+            && Store::supported(self.db.ibus(), "settings", "renderer"))?;
+        self.p = snapshot.preferences;
+        self.perm = snapshot.permissions;
+        self.programs = snapshot.programs;
+        self.has_undo = snapshot.has_undo;
         locale::select(self.p["settings"]["ui_language"].as_str().unwrap_or("auto"));
-        self.perm = self.db.permissions();
-        self.has_undo = !self.db.history().is_empty();
         self.installed = self.db.installed();
         #[cfg(not(windows))]
         {
-            self.ibus = self.db.base.join("ibus/inkflow.xml").is_file();
+            self.ibus = self.db.ibus();
         }
-        if self.page == 3 {
-            self.active = self.db.current();
-            self.styles = self.theme_choices();
-            let m = self
-                .db
-                .files(&self.active)
-                .map(|f| themes::manifest(&f))
-                .unwrap_or_default();
-            self.style = if self.active == "nocturne" {
-                "ink".to_owned()
-            } else {
-                m["nightStyle"]
-                    .as_str()
-                    .filter(|k| STYLE.iter().any(|v| v.0 == *k))
-                    .unwrap_or("")
-                    .into()
-            };
-            self.size = m["fontSize"]
-                .as_i64()
-                .filter(|_| !self.style.is_empty())
-                .unwrap_or(17)
-                .clamp(14, 22);
-            self.numbers = m["showNumbers"].as_bool().unwrap_or(true);
+        if let Some((active, mut choices)) = snapshot.theme {
+            self.active = active;
+            for (id, label) in &mut choices {
+                if themes::STOCK.contains(&id.as_str()) || id == "moonrise" {
+                    *label = tr(label).to_owned();
+                }
+            }
+            self.styles = choices;
         }
         if self.page == 6 {
-            self.modes = read(&self.db.home.join("modes.conf"), 1_200_000)
-                .unwrap_or_default()
-                .lines()
-                .filter_map(|x| x.split_once('='))
-                .filter(|(name, lang)| {
-                    inkflow_desktop::valid_app(name) && matches!(*lang, "zh" | "en")
-                })
-                .map(|(name, lang)| {
-                    (
-                        name.into(),
-                        tr(if lang == "zh" { "中文" } else { "英文" }).into(),
-                    )
-                })
-                .collect();
-        }
-    }
-    fn theme_choices(&self) -> Items {
-        let mut choices = self.db.theme_list();
-        for (id, label) in &mut choices {
-            if themes::STOCK.contains(&id.as_str()) || id == "moonrise" {
-                *label = tr(label).to_owned();
+            let path = self.db.home.join("modes.conf");
+            let text = if path.try_exists()? { read(&path, 256 * 132)? } else { String::new() };
+            let mut modes = Vec::new();
+            for line in text.lines() {
+                let (name, lang) = line.split_once('=').context("语言记忆格式无效")?;
+                ensure!(inkflow_desktop::valid_app(name) && matches!(lang, "zh" | "en"),
+                    "语言记忆格式无效");
+                modes.push((name.into(), tr(if lang == "zh" { "中文" } else { "英文" }).into()));
             }
+            self.modes = modes;
         }
-        choices
+        Ok(())
     }
     fn note(&mut self, msg: impl ToString) {
         self.notice_id += 1;
@@ -261,6 +219,7 @@ impl State {
         }
     }
     fn close(&mut self) {
+        self.voice.end_recording_key();
         self.dialog = None;
         self.menu = None;
         self.note.clear();
@@ -269,15 +228,16 @@ impl State {
     fn page(&mut self, i: usize) {
         self.close();
         self.volume_drag = None;
+        self.voice.clear();
+        if i == 6 {
+            self.app_parent = self.page;
+        }
         self.page = i;
         self.query = TextEdit::default();
-        self.rows.clear();
-        self.search.clear();
-        self.offset = 0;
         self.refresh();
         match i {
-            2 | 10 => self.load_words(),
             8 => self.diagnose(false),
+            15 => self.list_mics(),
             _ => {}
         }
     }
@@ -304,7 +264,10 @@ impl State {
         });
     }
     fn patch(&mut self, v: V) -> bool {
-        match self.db.change(v, false, false) {
+        if self.page == 15 {
+            self.voice.clear();
+        }
+        match self.db.change(v, false, false, None) {
             Ok(_) => {
                 self.refresh();
                 true
@@ -328,29 +291,6 @@ impl State {
             Ok(_) => self.refresh(),
             Err(e) => self.note(e),
         }
-    }
-    fn style(&mut self, mode: String, size: i64, numbers: bool) {
-        self.job(
-            move |db| {
-                if mode == "ink" && size == 17 && numbers {
-                    db.switch_theme(Some("nocturne"), None, false, false)?;
-                } else {
-                    let f = db.style(&mode, size, numbers)?;
-                    let target = db.theme_list().into_iter().find_map(|(k, _)| {
-                        (k.starts_with("studio-") && db.files(&k).ok().as_ref() == Some(&f))
-                            .then_some(k)
-                    });
-                    if let Some(k) = target {
-                        db.switch_theme(Some(&k), None, false, false)?;
-                    } else {
-                        let v = db.switch_theme(None, Some(f), false, false)?;
-                        db.save("night.json", &v["id"])?;
-                    }
-                }
-                Ok(())
-            },
-            |s, _| s.refresh(),
-        );
     }
     fn activate(&mut self, key: String) {
         self.job(
@@ -376,38 +316,20 @@ impl State {
             |s, d| s.health = d,
         );
     }
-    fn load_words(&mut self) {
-        let learned = self.page == 10;
-        self.job(
-            move |db| {
-                let v = db.dictionary(json!({"action":if learned{"learned"}else{"list"}}))?;
-                let mut rows = v.as_array().cloned().unwrap_or_default();
-                if learned {
-                    rows.sort_by_key(|r| std::cmp::Reverse(r["weight"].as_u64().unwrap_or(0)));
-                }
-                Ok(rows)
-            },
-            |s, rows| {
-                s.rows = rows;
-                s.offset = 0;
-            },
-        );
-    }
     fn choose(&mut self, value: String, tx: &mut Tx) {
         let Some(menu) = self.menu.take() else { return };
         match menu.key.as_str() {
-            k if k.starts_with("scene:") => self.choose_scene(&k[6..], &value),
             "switch" if value == "record" => self.record("switch", tx),
             "switch" | "pending" => self.key(&menu.key, &value),
             "english" => self.set("english", json!(value == "en")),
-            "style" => {
-                if let Some(m) = value.strip_prefix('@') {
-                    self.style(m.into(), self.size, self.numbers)
-                } else {
-                    self.activate(value)
-                }
+            "style" => self.activate(value),
+            "personal-rime" => {
+                let revision = self.programs["revision"].as_str().unwrap_or_default().to_owned();
+                self.job(
+                    move |db| db.select_program(&value, &revision, false, false),
+                    |s, _| s.refresh(),
+                );
             }
-            "entry-kind" => self.kind = value,
             "new-rule" => self.policy = value,
             "new-native" => self.native = value == "native",
             k if k.starts_with("rule:") || k.starts_with("panel:") => {
@@ -433,25 +355,40 @@ impl State {
     }
 }
 fn split_rule(rule: &str) -> (&str, bool) {
-    (
-        if rule == "native" {
-            "default"
-        } else {
-            rule.trim_end_matches("-native")
-        },
-        rule.ends_with("native"),
-    )
-}
-fn rule(lang: &str, native: bool) -> String {
-    if !native {
-        lang.into()
-    } else if lang == "default" {
-        "native".into()
-    } else {
-        format!("{lang}-native")
-    }
+    (inkflow_desktop::language_policy(rule), rule.ends_with("native"))
 }
 fn view(s: &State, cx: &mut Cx<State>) -> El {
+    #[cfg(windows)]
+    let top = el().h(16.);
+    #[cfg(not(windows))]
+    let top = row()
+        .w_full()
+        .h(36.)
+        .pr(13.)
+        .gap(8.)
+        .center_y()
+        .window_drag()
+        .child(el().grow(1.))
+        .child(win_button("minimize", "最小化", |tx| tx.minimize()))
+        .child(win_button("maximize", "最大化", |tx| {
+            tx.toggle_maximized()
+        }))
+        .child(win_button("close", "关闭", |tx| tx.close_window()));
+    if let Some(reason) = &s.load_error {
+        return col().w_full().h_full().fill(c(0x101010)).child(top).child(
+            col().w_full().grow(1.).px(48.).center_y().gap(16.)
+            .child(label(tr("无法读取设置，请修复文件后重新加载"), 0xeeeeee))
+            .child(hint(reason))
+            .child(hint(&s.db.home.display().to_string()))
+            .child(bar()
+                .child(btn("打开配置目录", |s, _| {
+                    let opener = if cfg!(windows) { "explorer.exe" } else { "xdg-open" };
+                    if let Err(err) = std::process::Command::new(opener).arg(&s.db.home).spawn() {
+                        s.load_error = Some(err.to_string());
+                    }
+                }))
+                .child(primary("重新加载设置", |s, _| s.refresh()))));
+    }
     let (w, h) = cx.window_size();
     let mut sidebar = col()
         .key("nav")
@@ -478,40 +415,38 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                     ),
                 ),
         );
+    let available = if s.installed { h - 146. } else { h - 184. };
+    let nav_height = available / (NAV.len() + 1) as f32;
+    let nav_height = nav_height.clamp(37., 44.);
     for (i, name, path) in NAV {
-        sidebar = sidebar.child(nav(
-            name,
-            path,
-            i,
-            matches!(
-                (s.page, i),
-                (7, 0) | (2 | 10, 12) | (6 | 14, 11) | (3 | 16, 15)
-            ) || s.page == i,
-        ));
+        sidebar = sidebar.child(
+            nav(
+                name,
+                path,
+                i,
+                matches!((s.page, i), (7, 0) | (3 | 14, 13))
+                    || s.page == i
+                    || (s.page == 6 && i == s.app_parent),
+            )
+            .h(nav_height),
+        );
     }
     sidebar = sidebar.child(el().grow(1.).w_full().window_drag());
     #[cfg(not(windows))]
     if !s.installed {
-        let caption = if s.db.base.join(".managed").is_file() {
-            "升级 InkFlow"
-        } else {
-            "安装输入法"
-        };
-        sidebar = sidebar.child(primary(caption, |s, _| {
+        sidebar = sidebar.child(primary("安装输入法", |s, _| {
             s.dialog = Some(Dialog::Install { ibus: s.ibus })
         }));
     }
-    sidebar = sidebar.child(nav("帮助", "help", 9, s.page == 9));
+    sidebar = sidebar.child(nav("帮助", "help", 9, s.page == 9).h(nav_height));
     let mut title = row().w_full().h(55.).px(40.).pt(8.).gap(9.).window_drag();
-    if [2, 3, 6, 7, 8, 10, 14, 16].contains(&s.page) {
+    if [3, 6, 7, 8, 14].contains(&s.page) {
         title = title.child(
             btn("‹", |s, _| {
                 s.page(match s.page {
-                    6 | 14 => 11,
-                    2 => 12,
-                    3 | 16 => 15,
+                    6 => s.app_parent,
+                    3 | 14 => 13,
                     8 => 9,
-                    10 => 2,
                     _ => 0,
                 })
             })
@@ -524,7 +459,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .color(c(0xf4f4f2))
             .grow(1.),
     );
-    if matches!(s.page, 0 | 1 | 3 | 16) {
+    if matches!(s.page, 0 | 1 | 3 | 14 | 15) {
         title = title.child(
             row()
                 .key("reset")
@@ -542,22 +477,6 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 .on_press(|s: &mut State| s.dialog = Some(Dialog::Reset)),
         );
     }
-    #[cfg(windows)]
-    let top = el().h(16.);
-    #[cfg(not(windows))]
-    let top = row()
-        .w_full()
-        .h(36.)
-        .pr(13.)
-        .gap(8.)
-        .center_y()
-        .window_drag()
-        .child(el().grow(1.))
-        .child(win_button("minimize", "最小化", |tx| tx.minimize()))
-        .child(win_button("maximize", "最大化", |tx| {
-            tx.toggle_maximized()
-        }))
-        .child(win_button("close", "关闭", |tx| tx.close_window()));
     let content = col()
         .key(format!("scroll-{}", s.page))
         .grow(1.)
@@ -622,13 +541,10 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     root
 }
 pub fn run() -> Result<()> {
-    let db = Store::open()?;
+    let db = Store::locate()?;
     #[cfg(windows)]
-    {
-        db.initialize()?;
-        if std::env::args().nth(1).as_deref() == Some("--initialize") {
-            return Ok(());
-        }
+    if std::env::args().nth(1).as_deref() == Some("--initialize") {
+        return db.initialize();
     }
     // One native window per installation, with activation on repeated launches.
     fs::create_dir_all(&db.home)?;
@@ -648,7 +564,9 @@ pub fn run() -> Result<()> {
         poll: Some(wheel::poll),
         ..AppSpec::new("InkFlow", (940., 630.), State::new, view)
     };
-    let app = App::new(spec).color_scheme(rune::ColorScheme::Dark);
+    let app = App::new(spec)
+        .on_key_capture(voice::capture_key)
+        .color_scheme(rune::ColorScheme::Dark);
     #[cfg(not(windows))]
     let app = app
         .titlebar(rune::Titlebar::new(36.).controls(false).own_frame(true))

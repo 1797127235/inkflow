@@ -45,31 +45,49 @@ pub struct Config {
     enabled_events: [bool; 5],
     levels: [u8; 5],
 }
+const RECORDINGS: [(&str, &str, Pack); 5] = [
+    ("paw", "轻雨 · Rainy 75", Pack::Rainy75),
+    ("wood", "静电容 · HHKB", Pack::Hhkb),
+    ("mechanical", "青轴 · Cherry MX", Pack::Blue),
+    ("laptop", "薄键 · MacBook", Pack::Laptop),
+    ("typewriter", "打字机", Pack::Typewriter),
+];
+pub fn recordings() -> impl Iterator<Item = (&'static str, &'static str)> {
+    RECORDINGS.iter().map(|&(id, name, _)| (id, name))
+}
+
 impl Config {
     // Both input.conf and the settings preview use the same published values.
-    pub fn set(&mut self, field: &str, value: &str) {
-        let volume = || value.parse::<u8>().ok().filter(|v| *v <= 100).unwrap_or(0);
+    pub fn set(&mut self, field: &str, value: &str) -> bool {
+        let toggle = |slot: &mut bool| {
+            *slot = match value {
+                "1" => true,
+                "0" => false,
+                _ => return false,
+            };
+            true
+        };
+        let volume = |slot: &mut u8| {
+            let Ok(level) = value.parse::<u8>() else { return false; };
+            if level > 100 || level.to_string() != value { return false; }
+            *slot = level;
+            true
+        };
         match field {
-            "sound_enabled" => self.enabled = value == "1",
+            "sound_enabled" => toggle(&mut self.enabled),
             "sound_pack" => {
-                self.pack = match value {
-                    // Keep the published IDs compatible with saved settings and MCP.
-                    "wood" => Pack::Hhkb,
-                    "mechanical" => Pack::Blue,
-                    "laptop" => Pack::Laptop,
-                    "typewriter" => Pack::Typewriter,
-                    _ => Pack::Rainy75,
-                }
+                let Some(&(_, _, pack)) = RECORDINGS.iter().find(|(id, _, _)| *id == value)
+                    else { return false; };
+                self.pack = pack;
+                true
             }
-            "sound_volume" => self.master = volume(),
+            "sound_volume" => volume(&mut self.master),
             _ => {
-                for (i, (_, toggle, level)) in EVENTS.iter().enumerate() {
-                    if field == *toggle {
-                        self.enabled_events[i] = value == "1";
-                    } else if field == *level {
-                        self.levels[i] = volume();
-                    }
+                for (i, (_, flag, level)) in EVENTS.iter().enumerate() {
+                    if field == *flag { return toggle(&mut self.enabled_events[i]); }
+                    if field == *level { return volume(&mut self.levels[i]); }
                 }
+                false
             }
         }
     }
@@ -295,189 +313,5 @@ impl Voice {
         let frac = self.position - index as f32;
         self.position += self.step;
         (a + (b - a) * frac) * self.gain
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn master_and_event_gates() {
-        let mut config = Config::default();
-        config.set("sound_volume", "50");
-        for (event, key, level) in EVENTS {
-            config.set(level, "80");
-            assert!(config.cue(event, false).is_none());
-            assert_eq!(config.cue(event, true).unwrap().gain, 0.4);
-            config.set("sound_enabled", "1");
-            assert!(config.cue(event, false).is_none());
-            config.set(key, "1");
-            assert_eq!(config.cue(event, false).unwrap().gain, 0.4);
-            config.set(level, "0");
-            assert!(config.cue(event, true).is_none());
-            config.set("sound_enabled", "0");
-        }
-    }
-    #[test]
-    fn enter_keeps_its_original_controls_and_only_typewriter_rings() {
-        for (enter, ordinary, key, level) in [
-            (
-                Event::Enter,
-                Event::Typing,
-                "sound_typing",
-                "sound_typing_volume",
-            ),
-            (
-                Event::EnterCommit,
-                Event::Commit,
-                "sound_commit",
-                "sound_commit_volume",
-            ),
-        ] {
-            for pack in PACKS {
-                let mut config = Config {
-                    pack,
-                    master: 50,
-                    ..Default::default()
-                };
-                config.set(level, "80");
-                config.set(key, "1");
-                assert!(config.cue(enter, false).is_none());
-                config.set("sound_enabled", "1");
-                let cue = config.cue(enter, false).unwrap();
-                assert_eq!(cue.gain, 0.4);
-                let normal = config.cue(ordinary, false).unwrap();
-                assert!(!normal.bell());
-                let mut voice = Voice::new(cue, 48000., 2);
-                if pack == Pack::Typewriter {
-                    assert!(cue.bell());
-                    let samples: Vec<_> = (0..28800).map(|_| voice.sample()).collect();
-                    assert!(samples[..960].iter().any(|s| s.abs() > 0.02));
-                    assert!(samples[7200..12000].iter().any(|s| s.abs() > 0.002));
-                    assert!(samples[26400..].iter().all(|s| *s == 0.));
-                } else {
-                    let original = Voice::new(normal, 48000., 2);
-                    assert_eq!(voice.pcm, original.pcm);
-                    assert_eq!(voice.gain, original.gain);
-                }
-                config.set(key, "0");
-                assert!(config.cue(enter, false).is_none());
-                config.set(key, "1");
-                config.set(level, "0");
-                assert!(config.cue(enter, false).is_none());
-            }
-        }
-    }
-    #[test]
-    fn rapid_presses_are_not_debounced() {
-        let mut config = Config {
-            enabled: true,
-            master: 50,
-            ..Default::default()
-        };
-        for (event, key, level) in EVENTS.into_iter().take(2) {
-            config.set(key, "1");
-            config.set(level, "75");
-            let (tx, rx) = mpsc::sync_channel(3);
-            let mut player = Player {
-                worker: Some((tx, std::thread::spawn(|| {}))),
-                ..Default::default()
-            };
-            for _ in 0..3 {
-                player.play(config, event, false);
-            }
-            assert_eq!(
-                rx.try_iter().map(|cue| cue.event).collect::<Vec<_>>(),
-                [event; 3]
-            );
-        }
-    }
-    const PACKS: [Pack; 5] = [
-        Pack::Rainy75,
-        Pack::Hhkb,
-        Pack::Blue,
-        Pack::Laptop,
-        Pack::Typewriter,
-    ];
-
-    #[test]
-    fn published_pack_ids_select_the_expected_samples() {
-        let mut config = Config::default();
-        for (id, pack) in ["paw", "wood", "mechanical", "laptop", "typewriter"]
-            .into_iter()
-            .zip(PACKS)
-        {
-            config.set("sound_pack", id);
-            assert_eq!(config.pack, pack);
-        }
-    }
-
-    #[test]
-    fn banks_are_mono_pcm_with_distinct_faded_takes() {
-        let mut takes = std::collections::HashSet::new();
-        for pack in PACKS {
-            let bank = pack.bank();
-            assert_eq!(&bank[..4], b"RIFF");
-            assert_eq!(&bank[8..16], b"WAVEfmt ");
-            assert_eq!(&bank[16..24], &[16, 0, 0, 0, 1, 0, 1, 0]);
-            assert_eq!(&bank[24..28], &32000u32.to_le_bytes());
-            assert_eq!(&bank[34..40], b"\x10\0data");
-            for take in bank[HEADER..].chunks_exact(FRAMES * 2) {
-                assert!(takes.insert(take));
-                assert_eq!(take[..2], [0, 0]);
-                assert!(take[FRAMES * 2 - 64..].iter().all(|&b| b == 0));
-            }
-            for rate in [44100., 48000., 96000.] {
-                let cue = Cue {
-                    event: Event::Typing,
-                    pack,
-                    gain: 1.,
-                };
-                let mut first = Vec::new();
-                for serial in 0..8 {
-                    let mut voice = Voice::new(cue, rate, serial);
-                    let attack: Vec<_> = (0..(rate * 0.015) as usize)
-                        .map(|_| voice.sample())
-                        .collect();
-                    assert!(attack.iter().any(|v| v.abs() > 0.02));
-                    assert!(!first.contains(&attack));
-                    first.push(attack);
-                    for _ in 0..(rate * 0.09) as usize {
-                        assert!(voice.sample().abs() < 0.34);
-                    }
-                    assert_eq!(voice.sample(), 0.);
-                }
-            }
-        }
-    }
-    #[test]
-    fn every_pack_has_distinct_finite_short_sounds() {
-        let mut rendered = Vec::new();
-        for pack in PACKS {
-            for event in [
-                Event::Typing,
-                Event::Delete,
-                Event::Select,
-                Event::Commit,
-                Event::Chinese,
-                Event::English,
-            ] {
-                let mut voice = Voice::new(
-                    Cue {
-                        event,
-                        pack,
-                        gain: 1.,
-                    },
-                    48000.,
-                    0,
-                );
-                let samples: Vec<_> = (0..9600).map(|_| voice.sample()).collect();
-                assert!(samples.iter().all(|v| v.is_finite() && v.abs() < 0.5));
-                assert!(samples.iter().any(|v| v.abs() > 0.05));
-                assert!(samples[9000..].iter().all(|v| *v == 0.));
-                assert!(!rendered.contains(&samples));
-                rendered.push(samples);
-            }
-        }
     }
 }

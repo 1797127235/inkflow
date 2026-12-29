@@ -1,5 +1,6 @@
 #include "client.h"
 #include "reply.h"
+#include "../../core/input.h"
 #include <cstring>
 #include <cwchar>
 
@@ -48,12 +49,17 @@ bool decode(const unsigned char *p, size_t size, Frame &out) {
     };
     std::memcpy(&out.token, p, 8);
     p += 8;
-    auto handled = read();
-    out.handled = (handled & 1) != 0;
-    out.trailing = (handled >> 1) & 1;
-    out.hasNext = (handled & 4) != 0;
+    const auto flags = read();
+    out.handled = (flags & INK_PIPE_HANDLED) != 0;
+    out.trailing = (flags & INK_PIPE_TRAILING) != 0;
+    out.hasNext = (flags & INK_PIPE_HAS_NEXT) != 0;
+    out.tool = (flags & INK_PIPE_TOOL) != 0;
+    out.url = (flags & INK_PIPE_URL) != 0;
+    out.calculator = (flags & INK_PIPE_CALCULATOR) != 0;
+    if (out.calculator && !out.tool) return false;
     out.caret = read();
-    if (handled > 7 || !text(out.display) || out.caret > out.display.size() ||
+    out.actions = flags >> INK_PIPE_ACTION_SHIFT;
+    if ((out.actions & ~(INK_CAN_REMOVE | INK_CAN_EDGE)) || !text(out.display) || out.caret > out.display.size() ||
         !text(out.commit) || out.trailing > out.commit.size() || end - p < 10)
         return false;
     out.visual.assign(p, end);
@@ -65,7 +71,7 @@ bool decode(const unsigned char *p, size_t size, Frame &out) {
     if (!number) return false;
     out.hasPrev = number > 1;
     std::wstring raw;
-    if (count > 9 || (count && out.selected >= count) || !text(raw))
+    if (count > PANEL_MAX_CANDIDATES || (count && out.selected >= count) || !text(raw))
         return false;
     out.words.resize(count);
     for (auto &word : out.words)
@@ -85,7 +91,7 @@ HANDLE openPipe(HMODULE module, bool panel) {
     DWORD session{};
     if (!ProcessIdToSessionId(GetCurrentProcessId(), &session))
         return INVALID_HANDLE_VALUE;
-    auto name = (panel ? LR"(\\.\pipe\InkFlow-Panel-v3-)" : LR"(\\.\pipe\InkFlow-v3-)") +
+    auto name = (panel ? LR"(\\.\pipe\)" INK_PANEL_NAME : LR"(\\.\pipe\)" INK_PIPE_NAME) +
                 std::to_wstring(session);
     for (int retry = 0; retry < 2; ++retry) {
         HANDLE pipe = CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
@@ -124,23 +130,33 @@ DWORD Client::transfer(bool writing, void *data, DWORD bytes, ULONGLONG deadline
     return n <= bytes ? n : 0;
 }
 
-bool Client::key(HMODULE module, uint32_t key, Frame &frame, uint64_t token, uint32_t row) {
+bool Client::key(HMODULE module, uint32_t key, Frame &frame, uint64_t token, uint32_t row,
+                 std::string_view app) {
     // A click must never start a new input session.
     if (pipe == INVALID_HANDLE_VALUE && token)
         return false;
-    if (pipe == INVALID_HANDLE_VALUE)
+    // TSF closes the connection on focus loss. Bind its new session once,
+    // in the same write as the first key. Tray clients send an unknown ID.
+    unsigned char message[5 + 128 + INK_REQUEST_BYTES];
+    DWORD start = 0;
+    if (pipe == INVALID_HANDLE_VALUE) {
         pipe = openPipe(module, false);
-    if (pipe == INVALID_HANDLE_VALUE || scene.size() > 48)
+        if (app.size() > 128) app = {};
+        std::memcpy(message, INK_CONTEXT, 4);
+        message[4] = static_cast<unsigned char>(app.size());
+        if (!app.empty()) std::memcpy(message + 5, app.data(), app.size());
+        start = 5 + message[4];
+    }
+    if (pipe == INVALID_HANDLE_VALUE)
         return false;
-    uint32_t prefix[] = {0x33304649, key, uint32_t(token), uint32_t(token >> 32), row};
-    unsigned char message[70]{};
-    std::memcpy(message, prefix, sizeof(prefix));
-    message[20] = (privateMode ? 1 : 0) | (shift ? 2 : 0) | (paired ? 4 : 0);
-    message[21] = static_cast<unsigned char>(scene.size());
-    std::memcpy(message + 22, scene.data(), scene.size());
+    uint32_t prefix[] = {0, key, uint32_t(token), uint32_t(token >> 32), row};
+    static_assert(sizeof(prefix) + 1 == INK_REQUEST_BYTES);
+    std::memcpy(prefix, INK_REPLY, 4);
+    std::memcpy(message + start, prefix, sizeof(prefix));
+    message[start + sizeof(prefix)] = (privateMode ? 1 : 0) | (shift ? 2 : 0) | (paired ? 4 : 0);
     auto deadline = GetTickCount64() + 200;
-    for (DWORD sent = 0; sent < sizeof(message);) {
-        auto n = transfer(true, message + sent, DWORD(sizeof(message)) - sent, deadline);
+    for (DWORD sent = 0; sent < start + INK_REQUEST_BYTES;) {
+        auto n = transfer(true, message + sent, start + INK_REQUEST_BYTES - sent, deadline);
         if (!n) {
             reset();
             return false;
@@ -151,8 +167,8 @@ bool Client::key(HMODULE module, uint32_t key, Frame &frame, uint64_t token, uin
         return transfer(false, data, size, deadline);
     };
     auto consume = [&](const unsigned char *data, uint32_t size) {
-        if (!size && (token || key == modeZh || key == modeEn || key == textPress ||
-                      key == deletePress || key == enterPress)) {
+        if (!size && (token || key == INK_PIPE_MODE_ZH || key == INK_PIPE_MODE_EN || key == INK_PIPE_TEXT_PRESS ||
+                      key == INK_PIPE_DELETE_PRESS || key == INK_PIPE_ENTER_PRESS)) {
             frame = {}; // stale click or mode notification
             return true;
         }

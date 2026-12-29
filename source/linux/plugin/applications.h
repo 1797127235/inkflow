@@ -1,5 +1,25 @@
 #pragma once
 #include <cstdint>
+#include "../../core/actions.h"
+
+struct DirectInput {
+    bool pathInput{}, tilde{}, numeric{};
+    bool pathKey(unsigned code) {
+        if (pathInput && (code == INK_BACK || (code > 32 && code < 127)))
+            return true;
+        pathInput = code == '/' && (tilde || !numeric);
+        tilde = code == '~';
+        if (pathInput || tilde) numeric = false;
+        return pathInput || tilde;
+    }
+    bool passKey(unsigned code, bool numbers) {
+        bool delimiter = numeric && numbers && code < 128 &&
+                         std::string_view(".-:/%").find(char(code)) != std::string_view::npos;
+        numeric = code >= '0' && code <= '9';
+        return numeric || delimiter || code >= 256 || code == 32 || (code >= 'A' && code <= 'Z');
+    }
+};
+
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
@@ -14,25 +34,11 @@ class Applications {
     using Map = std::map<std::string, std::string>;
     using Path = std::filesystem::path;
     Path dir;
-    Map rules, modes;
+    Map rules;
+    LanguageMemory memory;
     std::filesystem::file_time_type changed{};
     bool loaded = false;
     std::string uiLanguage;
-    static std::string systemLanguage() {
-        for (auto name : {"LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"}) {
-            const char *env = std::getenv(name);
-            if (!env || !*env) continue;
-            std::string code(env);
-            code = code.substr(0, code.find_first_of(".@:"));
-            for (auto &ch : code)
-                ch = ch == '_' ? '-' : char(std::tolower(static_cast<unsigned char>(ch)));
-            if (code != "zh" && !code.starts_with("zh-")) return "en";
-            if (code.starts_with("zh-hant") || code == "zh-tw" || code == "zh-hk" || code == "zh-mo")
-                return "zh-TW";
-            return "zh-CN";
-        }
-        return "en";
-    }
     static Map read(const Path &file) {
         std::ifstream input(file);
         Map result;
@@ -46,14 +52,9 @@ class Applications {
     }
     static std::string id(const std::string &app) {
         std::string name = Path(app).filename().string();
-        if (name.empty() || name.size() > 128)
-            return {};
-        for (char &c : name) {
-            if (!std::isalnum((unsigned char)c) && c != '.' && c != '-' && c != '_')
-                return {};
+        for (char &c : name)
             c = std::tolower((unsigned char)c);
-        }
-        return name;
+        return validAppId(name) ? name : std::string{};
     }
     bool enabled(const char *name, bool fallback = true) const {
         auto it = rules.find(name);
@@ -79,8 +80,6 @@ class Applications {
     struct Choice {
         std::string app;
         Field field = Field::Text;
-        std::string scene, theme;
-        bool paired = true;
         bool english = false, remember = false, nativePanel = false;
         uint64_t generation = 0;
     };
@@ -89,15 +88,15 @@ class Applications {
     void reload() {
         std::error_code ec;
         auto time = std::filesystem::last_write_time(dir / "applications.conf", ec);
-        if (loaded && time == changed)
+        bool modesChanged = memory.reload(dir / "modes.conf");
+        if (loaded && time == changed) {
+            if (modesChanged) ++generation;
             return;
+        }
         changed = time;
         loaded = true;
         rules = read(dir / "applications.conf");
         uiLanguage = value("ui_language");
-        if (uiLanguage.empty() || uiLanguage == "auto")
-            uiLanguage = systemLanguage();
-        modes = read(dir / "modes.conf");
         ++generation;
     }
     const char *tr(const char *cn, const char *tw, const char *en) const {
@@ -111,7 +110,6 @@ class Applications {
         return "auto";
     }
     bool reselect() const { return enabled("reselect", false); }
-    bool context() const { return enabled("surrounding", false); }
     bool paired() const { return enabled("paired"); }
     bool paths() const { return enabled("paths"); }
     bool numbers() const { return enabled("numbers"); }
@@ -127,56 +125,29 @@ class Applications {
         c.field = field == Field::Text && terminal(c.app) ? Field::Terminal : field;
         const auto found = rules.find("rule." + c.app);
         std::string policy = found == rules.end() ? "" : found->second;
-        c.nativePanel = policy == "native" || policy.ends_with("-native");
-        if (policy.ends_with("-native"))
-            policy.resize(policy.size() - 7);
-        c.scene = value("manual");
-        if (c.scene.empty())
-            c.scene = value("scene." + c.app);
-        c.paired = paired();
-        if (!c.scene.empty()) {
-            auto lang = value("language." + c.scene);
-            if (!lang.empty() && lang != "default")
-                policy = lang;
-            c.theme = value("theme." + c.scene);
-            auto pairing = value("paired." + c.scene);
-            if (!pairing.empty())
-                c.paired = pairing == "1";
-        }
+        const LanguageRule rule(policy, enabled("remember"), enabled("english", false));
+        c.nativePanel = rule.native;
         // Special fields are temporary: their language never replaces the
         // app's last explicit choice. Explicit app rules override terminal hints.
         if (enabled("smart") && (c.field == Field::Number || c.field == Field::Address)) {
             c.english = true;
             return c;
         }
-        if (policy == "zh" || policy == "en") {
-            c.english = policy == "en";
+        if (rule.fixed) {
+            c.english = rule.english;
             return c;
         }
-        if (enabled("smart") && c.field == Field::Terminal && policy != "remember") {
+        if (enabled("smart") && c.field == Field::Terminal && !rule.explicitMemory) {
             c.english = true;
             return c;
         }
-        c.english = enabled("english", false);
-        c.remember = !c.app.empty() && (c.field == Field::Text || c.field == Field::Terminal) &&
-                     (policy == "remember" || enabled("remember"));
-        if (c.remember) {
-            auto it = modes.find(c.app);
-            if (it != modes.end())
-                c.english = it->second == "en";
-        }
+        c.remember = !c.app.empty() && (c.field == Field::Text || c.field == Field::Terminal) && rule.remember;
+        c.english = c.remember ? memory.preferred(rule, c.app) : rule.english;
         return c;
     }
     bool remember(const Choice &choice, bool english, auto save) {
         if (!choice.remember || choice.app.empty() || choice.generation != generation)
             return true;
-        if (modes.size() >= 256 && !modes.count(choice.app))
-            modes.erase(modes.begin());
-        modes[choice.app] = english ? "en" : "zh";
-        std::string text;
-        for (auto &[name, value] : modes)
-            if (!name.empty() && id(name) == name && (value == "en" || value == "zh"))
-                text += name + "=" + value + "\n";
-        return save(text);
+        return memory.save(dir / "modes.conf", choice.app, english, save);
     }
 };

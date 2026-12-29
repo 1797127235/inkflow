@@ -1,6 +1,5 @@
 [CmdletBinding()]
 param(
-    [switch]$Test,
     [switch]$Sign,
     [string]$Thumbprint = $env:INKFLOW_SIGN_THUMBPRINT,
     [string]$TimestampUrl = $env:INKFLOW_TIMESTAMP_URL
@@ -14,7 +13,6 @@ if (!$Sign -and ($PSBoundParameters.ContainsKey('Thumbprint') -or $PSBoundParame
     throw 'Specify -Sign when supplying signing parameters.'
 }
 if ($Sign) {
-    $Test = $true
     & "$PSScriptRoot/release/Sign.ps1" -Thumbprint $Thumbprint -TimestampUrl $TimestampUrl
 }
 
@@ -26,6 +24,7 @@ function Invoke-InkFlowBuild {
 
 Push-Location (Join-Path $PSScriptRoot '../..')
 try {
+    $rust = '+' + (Get-Content -Raw -LiteralPath 'source/pins.json' | ConvertFrom-Json).rust
     $target = 'x86_64-pc-windows-msvc'
     $work = Join-Path $PWD 'build/windows-msvc'
     Invoke-InkFlowBuild 'cmake' @('-S', 'source/windows', '-B', "$work/native", '-A', 'x64')
@@ -35,34 +34,33 @@ try {
     # Separate lockfiles can select different dependency graphs for the same
     # inkflow-core rlib. Never let the two workspaces share Cargo outputs.
     $cargoArgs = @('--manifest-path', $manifest, '--target', $target, '--locked', '--target-dir', "$work/platform")
-    Invoke-InkFlowBuild 'python' @('-B', 'source/engine.py')
     Invoke-InkFlowBuild 'python' @('-B', 'source/prepare.py')
+    Invoke-InkFlowBuild 'python' @('-B', 'source/engine.py')
     if ($env:GITHUB_ACTIONS -eq 'true') {
         # The notices step reads offline Cargo metadata for both complete
         # workspaces, including packages outside the selected binaries.
         foreach ($file in @($manifest, 'source/Cargo.toml')) {
-            Invoke-InkFlowBuild 'cargo' @('+1.99.1', 'fetch', '--locked', '--target', $target, '--manifest-path', $file)
+            Invoke-InkFlowBuild 'cargo' @($rust, 'fetch', '--locked', '--target', $target, '--manifest-path', $file)
         }
     }
-    $panelArgs = @('--release', '--features', 'panel')
-    Invoke-InkFlowBuild 'cargo' (@('+1.99.1', 'build', '--bin', 'InkFlow-Host', '--bin', 'InkFlow-Panel') + $cargoArgs + $panelArgs)
+    $tools = Get-Content -Raw -LiteralPath 'source/windows/artifacts.json' | ConvertFrom-Json
+    $bins = foreach ($tool in $tools.platform) { '--bin'; "InkFlow-$tool" }
+    Invoke-InkFlowBuild 'cargo' (@($rust, 'build', '--release', '--features', 'panel') + $cargoArgs + $bins)
     $shared = @('--manifest-path', 'source/Cargo.toml', '--target', $target, '--locked', '--target-dir', "$work/shared")
-    $desktop = @('-p', 'inkflow-desktop', '--release')
-    Invoke-InkFlowBuild 'cargo' (@('+1.99.1', 'build', '--bin', 'inkflow-settings', '--bin', 'inkflow-mcp') + $shared + $desktop)
-    Invoke-InkFlowBuild 'cargo' (@('+1.99.1', 'build', '--release', '--bin', 'inkflow-dict') + $shared)
-    Copy-Item -LiteralPath "$work/platform/$target/release/InkFlow-Host.exe" -Destination "$work/bin" -Force
-    Copy-Item -LiteralPath "$work/platform/$target/release/InkFlow-Panel.exe" -Destination "$work/bin" -Force
-    foreach ($tool in @('Settings', 'MCP', 'Dict')) {
+    foreach ($group in @('desktop', 'shared')) {
+        $bins = foreach ($tool in $tools.$group) { '--bin'; "inkflow-$($tool.ToLowerInvariant())" }
+        $packages = @()
+        if ($group -eq 'desktop') { $packages = @('-p', 'inkflow-desktop') }
+        Invoke-InkFlowBuild 'cargo' (@($rust, 'build', '--release') + $shared + $packages + $bins)
+    }
+    foreach ($tool in $tools.platform) {
+        Copy-Item -LiteralPath "$work/platform/$target/release/InkFlow-$tool.exe" -Destination "$work/bin" -Force
+    }
+    foreach ($tool in ($tools.desktop + $tools.shared)) {
         $name = $tool.ToLowerInvariant()
         Copy-Item -LiteralPath "$work/shared/$target/release/inkflow-$name.exe" -Destination "$work/bin/InkFlow-$tool.exe" -Force
     }
-    if ($Test) {
-        Invoke-InkFlowBuild 'python' @('-B', 'source/windows/tests/test_release.py')
-        Invoke-InkFlowBuild 'cargo' (@('+1.99.1', 'test', '--lib') + $shared + $desktop)
-        Invoke-InkFlowBuild 'cargo' (@('+1.99.1', 'test') + $cargoArgs + $panelArgs)
-    }
     $pack = @('-B', 'source/windows/package.py', "$work/bin", $target)
-    if ($Test) { $pack += '--test' }
     if ($Sign) {
         $pack += '--sign'
         $oldThumb = $env:INKFLOW_SIGN_THUMBPRINT

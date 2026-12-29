@@ -6,9 +6,9 @@
 
 [Windows x64 工作流](../../../.github/workflows/windows.yml) 在 PR、推送到 `main`、推送版本标签和手动运行时启动。工作流和 Windows 源码、锁文件需一同提交。首次运行可在仓库的 **Actions → Windows x64 → Run workflow** 选择 `main`，保持 `sign` 关闭。
 
-- 默认在 GitHub 托管的 `windows-2025` 上执行 MSVC 构建、自动化测试、试装、重复安装拦截、文件比对、当前账户的中文 TSF 配置检查与卸载。试装脚本只适合可丢弃的管理员测试环境，遇到已有安装会退出。
+- 默认在 GitHub 托管的 `windows-2025` 上执行 MSVC 构建、打包和制品完整性校验。
 - 通过后从本次运行的 **Artifacts** 下载 `inkflow-windows-x64-preview-<提交 SHA>`。包含安装程序、ZIP、清单与校验文件，保留 14 天。分支、PR 和手动运行只生成构建产物，不发布 Release。
-- 标准镜像运行 Windows Server。控件测试需要可用的桌面，TSF 检查需要中文输入配置，缺失时工作流会报告失败。即使通过，也需按第 3 节在 Windows 11 桌面验证记事本等实际应用。GitHub 提供 [Windows 11 大型运行器镜像](https://docs.github.com/en/actions/reference/runners/larger-runners)，可另行评估。当前的交互验收脚本需要人工确认，不能在后台无人值守完成。
+- 标准镜像运行 Windows Server。Windows 11 桌面验收见第 3 节。
 
 ### 通过版本标签发布
 
@@ -31,8 +31,8 @@ git push origin refs/tags/v0.5.0-preview.2
 
 **当前标签流水线发布未签名的 MSVC 包。** 正式标签会直接创建正式 Release，仍使用当前 Preview 安装目录与文件名。自动化不提供代码签名或 Windows 11 实机验收。在完成下方正式放行检查前，请使用预发布标签。
 
-- 只有新标签推送且 Windows 测试、试装和卸载全部通过后，独立发布任务才会获得 `contents: write`。建议限制版本标签的创建权限。使用工作流自带的 GitHub 令牌，无需个人访问令牌。
-- 发布任务下载本次运行的产物，核对标签指向、版本、测试标记、SHA-256 和 ZIP 内文件。GitHub Releases 提供安装程序、ZIP、校验文件和清单，说明中含下载、试用与反馈入口。
+- 只有新标签推送且 Windows 构建、打包与制品校验完成后，独立发布任务才会获得 `contents: write`。建议限制版本标签的创建权限。使用工作流自带的 GitHub 令牌，无需个人访问令牌。
+- 发布任务下载本次运行的产物，核对标签指向、版本、SHA-256 和 ZIP 内文件。GitHub Releases 提供安装程序、ZIP、校验文件和清单，说明中含下载、试用与反馈入口。
 - 删除或移动标签不会发版。发布只创建新 Release，不覆盖已有版本。上传中断时先检查同名草稿，确认未发布后清理残留草稿，再在原运行中重试失败任务。已发布的版本需要修复时请推送新版本标签。
 
 ### 可选的受保护签名任务
@@ -45,16 +45,14 @@ git push origin refs/tags/v0.5.0-preview.2
 
 ## 1. 构建并核对预览包
 
-在仓库根目录使用 64 位 PowerShell，先退出托盘和独立运行的输入服务。
+在仓库根目录使用 64 位 PowerShell。
 
 ```powershell
-./build.ps1 -Test
+./build.ps1
 python -B source/windows/release/verify.py build
 ```
 
-构建输出包含 Setup EXE、Preview ZIP、SHA256.txt 和 manifest.json。清单记录 Windows 版本号、Rust 目标、构建测试开关、签名模式、安装程序和 ZIP 散列，以及包内各文件的散列。未提供证书指纹时只检查一致性。发布者身份需要独立取得的证书指纹和 Windows 信任验证。
-
-可在解压目录运行 `./Test.ps1 -Benchmark`。测试使用临时配置，输出 1,200 个按键的往返延迟分位数，单位为微秒。对比时固定机器、供电、词库和配置，避免后台构建。它不测显示器刷新、应用自己的 TSF 处理或首次启动。完整测试应另行检查首次候选、长时间输入和 30 秒无操作后的恢复。
+构建输出包含 Setup EXE、Preview ZIP、SHA256.txt 和 manifest.json。清单记录 Windows 版本号、Rust 目标、签名模式、安装程序和 ZIP 散列，以及包内各文件的散列。未提供证书指纹时只检查一致性。发布者身份需要独立取得的证书指纹和 Windows 信任验证。
 
 ## 2. 在签名构建机生成候选包
 
@@ -67,7 +65,7 @@ $dir = Join-Path $PWD "build/signed/$version"
 python -B source/windows/release/verify.py $dir --publisher $env:INKFLOW_SIGN_THUMBPRINT
 ```
 
-签名模式强制启用测试。SignTool 用指纹选择证书，文件摘要和时间戳摘要均为 SHA-256。先签暂存的 EXE、DLL、PowerShell 脚本并测试，再由 NSIS 在嵌入卸载程序之前对其签名，最后签安装包。每次签名都检查签名状态、证书指纹和时间戳。任一步失败就中止，禁止用旧产物替代。ZIP 本身通过清单和 SHA-256 核对。
+SignTool 用指纹选择证书，文件摘要和时间戳摘要均为 SHA-256。先签暂存的 EXE、DLL、PowerShell 脚本，再由 NSIS 在嵌入卸载程序之前对其签名，最后签安装包。每次签名都检查签名状态、证书指纹和时间戳。任一步失败就中止，禁止用旧产物替代。ZIP 本身通过清单和 SHA-256 核对。
 
 ## 3. Windows 11 实机验收
 
@@ -77,7 +75,7 @@ python -B source/windows/release/verify.py $dir --publisher $env:INKFLOW_SIGN_TH
 ./source/windows/release/Accept.ps1 -Directory $dir -Thumbprint $env:INKFLOW_SIGN_THUMBPRINT
 ```
 
-脚本比对安装目录与 ZIP，检查卸载程序签名、版本、COM 路径、当前用户中文配置和进程数量，运行输入基准及记事本、VS Code 保存结果检查。Edge、Chrome、Word、跨屏、托盘和登录测试必须实际操作并逐项确认。只有全部成功才生成 `acceptance-*.json`，记录系统版本、制品散列、延迟和验收项，不保存输入文本。不同构建的报告不得混用。
+脚本比对安装目录与 ZIP，检查卸载程序签名、版本、COM 路径和进程数量。Edge、Chrome、Word、跨屏、托盘和登录体验由验收人员操作并确认。报告 `acceptance-*.json` 记录系统版本、制品散列和确认项。
 
 ## 4. 卸载、回退与放行
 

@@ -1,0 +1,80 @@
+{
+  "actions": {
+    "UP": 256,
+    "DOWN": 257,
+    "PREV": 258,
+    "NEXT": 259,
+    "BACK": 260,
+    "DELETE": 261,
+    "LEFT": 262,
+    "RIGHT": 263,
+    "HOME": 264,
+    "END": 265,
+    "ESC": 266,
+    "ENTER": 267,
+    "PICK": 270,
+    "REMOVE": 272,
+    "FIRST": 279,
+    "LAST": 280,
+    "FINISH": 281,
+    "PUNCT": 283,
+    "UNICODE": 284,
+    "EXPRESSION": 285,
+    "DATE": 286,
+    "CHAIZI": 288,
+    "EXPAND": 289,
+    "SYLLABLE_LEFT": 290,
+    "SYLLABLE_RIGHT": 291,
+    "CARET": 293,
+    "ERASE_SYLLABLE": 294,
+    "REPLACE": 295,
+    "COMMIT_RAW": 296,
+    "CAN_REMOVE": 2,
+    "CAN_EDGE": 8
+  },
+  "rime": {
+    "OPEN": 0,
+    "CLOSE": 1,
+    "KEY": 2,
+    "SELECT": 3,
+    "CLEAR": 4,
+    "CARET": 5,
+    "ASCII_PUNCT": 6,
+    "READ": 7,
+    "DELETE": 8,
+    "COMMIT": 9,
+    "TOOL": 10
+  },
+  "rime_wire": {
+    "REQUEST_WORDS": 5,
+    "MAX_CANDIDATES": 4096,
+    "MAX_SCHEMA_BYTES": 64,
+    "MAX_FIELD_BYTES": 65536,
+    "PROFILE_BUSY": 0,
+    "READY": 1
+  },
+  "panel": {
+    "W": 1152,
+    "H": 384,
+    "BANDS": 1200,
+    "SLOT_PADDING": 4096,
+    "SLOTS": 3,
+    "MAX_CANDIDATES": 9,
+    "COMMIT_SIDE": 64,
+    "COMMIT_FRAMES": 8
+  },
+  "windows": {
+    "version": 7,
+    "panel_version": 4,
+    "max_bytes": 32768,
+    "request_bytes": 21,
+    "notifications": {
+      "MODE_ZH": 65536,
+      "MODE_EN": 65537,
+      "TEXT_PRESS": 65538,
+      "DELETE_PRESS": 65539,
+      "ENTER_PRESS": 65540
+    },
+    "reply_bits": ["HANDLED", "TRAILING", "HAS_NEXT", "TOOL", "URL", "CALCULATOR"]
+  }
+}

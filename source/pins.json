@@ -1,16 +1,95 @@
 {
-  "version": "0.18.0",
+  "rust": "1.99.1",
   "rune": "fe9b5cfd5409a32d66958d3ecad4645197ae2c75",
   "psychoscript": "8e22e3f360341c831c7483b6fa3589da310fd180",
-  "msime": {
-    "release": "msime-engine-capi-v0.1.2",
-    "archives": {
-      "msime-engine-data-quanpin-2.0.41.tar.gz": "6d6a4aa5bda8cad1889731817bfb9384f0a8c3e13b56b19bae4d295f4cfc7ccb"
+  "voice": {
+    "sherpa": "1.13.8",
+    "runtime": {
+      "linux": [
+        "linux-x64-shared",
+        "bf2d998c8b07012cd5098f3b92673bc1333fd9b927767d7cb664be8190d8bc0b"
+      ],
+      "windows": [
+        "win-x64-shared-MT-Release",
+        "a1253e665c4f236119c443c8932a8acfca32a546c78c05962d483c9a0eae21b7"
+      ]
     },
-    "model": {
-      "name": "sentence-model.safetensors",
-      "url": "https://github.com/metasequoiaime/chinese-ime-lm/releases/download/model-v1/sentence-model.safetensors",
-      "sha256": "86ac529510cb3b4968a5e6ade83ec8080f5b34a0a681e75c362accbbd387d1c1"
-    }
+    "model": "sherpa-onnx-x-asr-480ms-streaming-zipformer-transducer-zh-en-punct-int8-2026-06-05.tar.bz2",
+    "sha256": "fa5f63d618e5a01526e275a358bb7772e403f84808a4769fba52cffd8160bf74",
+    "files": {
+      "c-api.h": [
+        "k2-fsa/sherpa-onnx/v1.13.8/sherpa-onnx/c-api/c-api.h",
+        "2a1b95084be8fd1deb3228fcad2fd3f7f0258b64582f7402281ec174c7b7f4ce"
+      ],
+      "sherpa-LICENSE": [
+        "k2-fsa/sherpa-onnx/v1.13.8/LICENSE",
+        "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      ],
+      "ort-LICENSE": [
+        "microsoft/onnxruntime/v1.28.2/LICENSE",
+        "2f07c72751aed99790b8a4869cf2311df85a860b22ded05fa22803587a48922c"
+      ],
+      "ort-1.28.2-notices": [
+        "microsoft/onnxruntime/v1.28.2/ThirdPartyNotices.txt",
+        "0e07b95f3a8d6230037707c5c4a2b554d12c4cb67369669ac255635528ffcee2"
+      ]
+    },
+    "vocab_sha256": "28fc94d67aae53d8c58010fcfb16fc8c2f8dd263e03f3490c98210e354e8f914"
+  },
+  "rime": {
+    "linux": {
+      "libgflags2.2": [
+        "https://archive.ubuntu.com/ubuntu/pool/universe/g/gflags/libgflags2.2_2.2.2-3_amd64.deb",
+        "f131366bab44e65868c5d809813c43f64101d9c7990159a51a1525fccb7485ba"
+      ],
+      "libgoogle-glog0v6t64": [
+        "https://archive.ubuntu.com/ubuntu/pool/universe/g/google-glog/libgoogle-glog0v6t64_0.6.0-3_amd64.deb",
+        "132735b73e25909ae7f4a54cfd924233e0fd9f4c44859e5db5f7d1f96b7009dc"
+      ],
+      "libleveldb1d": [
+        "https://archive.ubuntu.com/ubuntu/pool/universe/l/leveldb/libleveldb1d_1.23-6_amd64.deb",
+        "2a1a2c15cd3c62ed47fa7e27bcbdc2a7ffa9e769c5b5e52308cde09e52d3c65b"
+      ],
+      "liblua5.4-0": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/l/lua5.4/liblua5.4-0_5.4.8-1build1_amd64.deb",
+        "ff589ea3f181b89dd76b0240f79c59ac2f13f24e2053f624f774f596c7ef7897"
+      ],
+      "libmarisa1": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/m/marisa/libmarisa1_0.3.1+git20250817-1build1_amd64.deb",
+        "befd1c30ac2163bb15ea83f26f92dbf4de39a00dcb0eaad133ee2c73306b268b"
+      ],
+      "libopencc-data": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/o/opencc/libopencc-data_1.1.9+ds1-4build1_all.deb",
+        "76758b4a852e7b2977ccbbeaf9a656cf7aaddd76835c215015f00fa4943b219a"
+      ],
+      "libopencc1.1": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/o/opencc/libopencc1.1_1.1.9+ds1-4build1_amd64.deb",
+        "8bfa00df2d2d8f4d0e96c8f4b034f9b13b6394ae32944154cd276ad1726c86ff"
+      ],
+      "librime-dev": [
+        "https://archive.ubuntu.com/ubuntu/pool/universe/libr/librime/librime-dev_1.16.1+dfsg1-1build1_amd64.deb",
+        "4a108f72f17cf946ff70fde18e093ff1229ff4f5eedc66bab197712c95cdcc4f"
+      ],
+      "librime-plugin-lua": [
+        "https://archive.ubuntu.com/ubuntu/pool/universe/libr/librime/librime-plugin-lua_1.16.1+dfsg1~git20250707-1build1_amd64.deb",
+        "d3e50229b04a6a5732001f8997a8573827c69e57c24b08fb0d37e3e6a9ee93f3"
+      ],
+      "librime1t64": [
+        "https://archive.ubuntu.com/ubuntu/pool/universe/libr/librime/librime1t64_1.16.1+dfsg1-1build1_amd64.deb",
+        "73b24fd998575e3d81bad6cc9086da1619a78fedb763564212fa97f304d8c1dc"
+      ],
+      "libyaml-cpp0.8": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/y/yaml-cpp/libyaml-cpp0.8_0.8.0+dfsg-9_amd64.deb",
+        "506549e70bbdf7a3f74747d95231c2bdd0d35b6ca44732dbcb1817e7a266b308"
+      ]
+    },
+    "windows": [
+      "https://github.com/rime/librime/releases/download/1.19.0/rime-1.19.0-Windows-msvc-x64.7z",
+      "bbe49f598d85f6877637ddc912eb2915cc9e0d3901cf0853d64296ae6606e124"
+    ],
+    "ice": [
+      "https://codeload.github.com/iDvel/rime-ice/tar.gz/1b6b7d8f02889df9a7fb17e6597bcb4b3835c8f9",
+      "ad55a020d6de3d3a4cd26fa4411b6c7d546865a14d952f14f1c848e77c71d672"
+    ]
   }
 }

@@ -8,12 +8,43 @@ use std::{
     thread,
     time::Duration,
 };
+fn dispatch(session: &mut Session, key: wire::Key) -> Option<Vec<u8>> {
+    use inkflow_core::session::SoundEvent;
+    use wire::{DELETE_PRESS, ENTER_PRESS, MODE_EN, MODE_ZH, TEXT_PRESS};
+    match key.code {
+        MODE_ZH | MODE_EN => session.language_changed(key.code == MODE_ZH),
+        ENTER_PRESS => session.text_press(SoundEvent::Enter),
+        DELETE_PRESS => session.text_press(SoundEvent::Delete),
+        TEXT_PRESS => session.text_press(SoundEvent::Typing),
+        _ => {
+            if session.page.raw.is_empty() && key.token == 0 {
+                session.set_private(key.private);
+            }
+            let mut result = match session.live_key(key.code, key.shift, key.token, key.row) {
+                Ok(result) => result,
+                Err(5) => return Some(wire::empty()),
+                Err(_) => return None,
+            };
+            let trailing = key.paired && !key.private && session.complete_pair(key.code, &mut result);
+            return wire::reply(&session.page, &result, trailing);
+        }
+    }
+    Some(wire::empty())
+}
+
 enum Message {
+    Focus(u64, String),
     Key(u64, wire::Key, SyncSender<Option<Vec<u8>>>),
     Closed(u64),
 }
 
 fn client(mut file: File, id: u64, sender: SyncSender<Message>) {
+    let Some(app) = wire::context(&mut file) else {
+        return;
+    };
+    if sender.send(Message::Focus(id, app)).is_err() {
+        return;
+    }
     let (tx, rx) = sync_channel(1);
     let mut request = [0u8; wire::REQUEST];
     while file.read_exact(&mut request).is_ok() {
@@ -34,12 +65,11 @@ fn client(mut file: File, id: u64, sender: SyncSender<Message>) {
 pub fn run(rt: Rc<Runtime>) -> io::Result<()> {
     let (tx, rx) = sync_channel(64);
     let listener = thread::spawn(move || {
-        super::listener::accept("v3", move |file, id| client(file, id, tx.clone()))
+        super::listener::accept(wire::PIPE_VERSION, move |file, id| client(file, id, tx.clone()))
     });
     let mut sessions = HashMap::<u64, Session>::new();
     // Match the shared core's 30s idle policy. Sleep without a periodic
-    // wakeup after trimming. Session::idle preserves unfinished compositions,
-    // pending predictions and the in-session punctuation preference.
+    // wakeup after trimming. Session::idle preserves unfinished compositions.
     let mut trim = false;
     loop {
         let message = if trim {
@@ -59,15 +89,17 @@ pub fn run(rt: Rc<Runtime>) -> io::Result<()> {
             message
         };
         match message {
+            Message::Focus(id, app) => {
+                let mut session = Session::new(rt.clone());
+                session.focus(&app);
+                sessions.insert(id, session);
+            }
             Message::Closed(id) => {
                 sessions.remove(&id);
                 trim &= !sessions.is_empty();
             }
             Message::Key(id, key, tx) => {
-                let session = sessions
-                    .entry(id)
-                    .or_insert_with(|| Session::new(rt.clone()));
-                let _ = tx.send(wire::reply(session, key));
+                let _ = tx.send(sessions.get_mut(&id).and_then(|s| dispatch(s, key)));
                 trim = true;
             }
         }

@@ -17,6 +17,18 @@ void NativePanel::show(HWND owner, RECT anchor, const Frame &page) {
         hide();
         return;
     }
+    std::wstring text;
+    for (size_t i = 0; i < page.words.size(); ++i) {
+        text += i == page.selected ? L"  【" : L"   ";
+        text += std::to_wstring(i + 1) + L". " + page.words[i];
+        if (i == page.selected)
+            text += L"】";
+    }
+    text += L"   ";
+    showText(owner, anchor, std::move(text));
+}
+
+void NativePanel::showText(HWND owner, RECT anchor, std::wstring text) {
     auto scale = GetDpiForWindow(owner);
     if (!IsWindow(window) || GetWindow(window, GW_OWNER) != owner || scale != dpi) {
         hide();
@@ -31,14 +43,6 @@ void NativePanel::show(HWND owner, RECT anchor, const Frame &page) {
             DEFAULT_PITCH, L"Microsoft YaHei UI");
         SendMessageW(window, WM_SETFONT, WPARAM(font), FALSE);
     }
-    std::wstring text;
-    for (size_t i = 0; i < page.words.size(); ++i) {
-        text += i == page.selected ? L"  【" : L"   ";
-        text += std::to_wstring(i + 1) + L". " + page.words[i];
-        if (i == page.selected)
-            text += L"】";
-    }
-    text += L"   ";
     for (auto &c : text)
         if (c < 32)
             c = L' ';

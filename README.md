@@ -32,9 +32,9 @@
 
 ## 日常输入
 
-全拼和五种双拼都可离线使用。输入 `nihao` 后按空格上屏「你好」，按数字选择当前页对应的候选。组词时按 Tab 临时展开到 9 项，按 F8 查看当前候选的读音和可用释义。整句里有错字时，按 F2 移动到要改的字，选字后按回车确认。
+全拼和五种双拼都可离线使用。全拼输入 `nihao` 后按空格上屏「你好」，数字键选择当前页对应的候选，Tab 临时展开到 9 项。
 
-新安装使用水杉基础词库。独立词库和快捷短语默认留空，可按需[导入词库或添加自己的写法](docs/GUIDE.md#独立词库与快捷短语)。升级会保留已保存的词库和短语。
+InkFlow 随包提供 librime 和雾凇拼音，不依赖系统安装的其他输入法。独立词库和快捷短语默认留空，可按需[导入词库或添加自己的写法](docs/GUIDE.md#独立词库与快捷短语)。[引擎架构与边界](tasks/plan.md)说明了学习数据和原有功能的变化。
 
 ## 六套横排主题
 
@@ -46,13 +46,13 @@
 
 [浅色背景对照](docs/themes/light.png) · [黑曜](docs/themes/obsidian.json) · [流光](docs/themes/liquid.json) · [水墨](docs/themes/sumi.json) · [极光](docs/themes/aurora.json) · [留白](docs/themes/mono.json) · [像素](docs/themes/retro.json)
 
-这六套是可选的静态主题。点名称保存 JSON 原文件，按「月岭」的方式导入即可。[切换主题和按应用指定主题](docs/GUIDE.md#切换主题)
+这六套是可选的静态主题。点名称保存 JSON 原文件，按「月岭」的方式导入即可。[切换主题](docs/GUIDE.md#切换主题)
 
 ## 让 AI 按应用调整输入习惯
 
 > 只在 VS Code 里用系统候选窗，记住我上次用的是中文还是英文。其他应用继续用「月岭」。先给我看改动，等我确认。
 
-假设全局主题已选「月岭」，且没有场景覆盖这些应用的语言和主题，只需改动 VS Code 的一条规则。切回聊天窗口，光标旁依然是「月岭」。你可以让 AI 在写入前列出改动，也可以在「AI 连接」里撤销上一次 AI 改动。
+假设全局主题已选「月岭」，只需改动 VS Code 的一条规则。切回聊天窗口，光标旁依然是「月岭」。你可以让 AI 在写入前列出改动，也可以在「AI 连接」里撤销上一次 AI 改动。
 
 <details>
 <summary>查看这次请求的实际配置差异</summary>
@@ -68,17 +68,21 @@
 }
 ```
 
-`remember-native` 表示记住该应用的输入语言，并交给 Fcitx5 显示候选窗。实际标识可在「场景配置 → 管理应用」里核对。设置中心与 MCP 共用[同一套配置](source/README.md#配置与-mcp)。
+`remember-native` 表示记住该应用的输入语言，并交给 Fcitx5 显示候选窗。实际标识可在「输入习惯 → 管理应用」里核对。设置中心与 MCP 共用[同一套配置](source/README.md#配置与-mcp)。
 
 </details>
 
-如果几个应用要共享一套习惯，可以把它们绑定到[同一个场景](docs/GUIDE.md#场景配置)。例如只在编辑器和终端启用自己导入的项目词库，回到聊天窗口就恢复全局词库。写周报时还可以用 [`weekly` 模板](docs/GUIDE.md#独立词库与快捷短语)插入当天日期和换行。
+在「词库管理 → 使用范围」中，可以让项目词库只在编辑器里参与候选。关闭「仅指定应用」后，该词库可用于所有普通应用。全拼和五种双拼都遵守同一范围。写周报时还可以用 [`weekly` 模板](docs/GUIDE.md#独立词库与快捷短语)插入当天日期和换行。
+
+## 让 AI 编写输入方案
+
+授权「Rime 个人方案与 Lua 脚本」后，AI 可以修改随包方案的副本，或使用 YAML、Lua 和内嵌词典创建独立方案。提交完整源码即可直接部署，支持切换和撤销。脚本会接触输入内容，只授权可信客户端。详见 [Rime 个人方案](docs/GUIDE.md#rime-个人方案)。
 
 ## 连接 AI
 
 在「AI 连接」开启 MCP 服务，点击「复制配置」，将配置加入支持本地 stdio 的 AI 客户端。复现上面的两个例子，只需授权「主题设计」和「应用偏好」。
 
-MCP 默认关闭。它不提供实时输入、水杉个人词条或学习记录。场景、独立词库和快捷短语分别授权，客户端可能把获准读取的内容发送给模型提供方。[连接与授权指南](docs/GUIDE.md#自己创作或交给-ai)
+MCP 默认关闭。它不提供实时输入、Rime 用户词库或学习记录。独立词库和快捷短语分别授权，客户端可能把获准读取的内容发送给模型提供方。[连接与授权指南](docs/GUIDE.md#自己创作或交给-ai)
 
 ## 用 TSX 设计候选窗
 
@@ -102,11 +106,11 @@ SDK 的 `tile` 接收这条路径。主题可以按 Rune 测出的文字宽度�
 | 平台 | 状态 | 构建与安装 |
 | --- | --- | --- |
 | Linux x86_64 | Fcitx5 桌面版，另有 IBus 系统候选窗预览 | [Linux 指南](source/linux/README.md) · `bash build.sh` |
-| Windows 11 x64 | 开发预览，含安装程序、托盘、Rune 设置、TSX 主题和 MCP，待实机验收 | [Windows 指南](source/windows/README.md) · [签名与验收](source/windows/release/README.md) · `./build.ps1 -Test` |
+| Windows 11 x64 | 开发预览，含安装程序、托盘、Rune 设置、TSX 主题和 MCP，待实机验收 | [Windows 指南](source/windows/README.md) · [签名与验收](source/windows/release/README.md) · `./build.ps1` |
 
 ### Windows 11 x64 预览版
 
-运行 `InkFlow-Windows11-x64-Setup.exe`，从开始菜单打开 InkFlow，按 Win + 空格切换输入法。左击托盘打开 Rune 设置中心，右击可开启登录启动。另提供 ZIP 和 PowerShell 安装脚本。预览版尚未签名，实机验证步骤见 [Windows 指南](source/windows/README.md)。可配置输入偏好、快捷键、场景、词库与主题，也可在「AI 连接」中授权本地 MCP 客户端。MCP 默认关闭。
+运行 `InkFlow-Windows11-x64-Setup.exe`，从开始菜单打开 InkFlow，按 Win + 空格切换输入法。左击托盘打开 Rune 设置中心，右击可开启登录启动。另提供 ZIP 和 PowerShell 安装脚本。预览版尚未签名，实机验证步骤见 [Windows 指南](source/windows/README.md)。可配置输入偏好、快捷键、词库与主题，也可在「AI 连接」中授权本地 MCP 客户端。MCP 默认关闭。
 
 ### Linux 桌面版
 
@@ -120,7 +124,7 @@ SDK 的 `tile` 接收这条路径。主题可以按 Rune 测出的文字宽度�
 
 ```bash
 sudo apt install fcitx5 fcitx5-config-qt fcitx5-frontend-gtk4 \
-  python3-gi libxkbcommon0 libasound2t64 fonts-noto-cjk bubblewrap util-linux
+  python3-gi libsnappy1v5 libunwind8 liblzma5 libxkbcommon0 libasound2t64 pulseaudio-utils fonts-noto-cjk bubblewrap util-linux
 ```
 
 </details>
@@ -130,33 +134,35 @@ sudo apt install fcitx5 fcitx5-config-qt fcitx5-frontend-gtk4 \
 <details>
 <summary>从 GitHub 获取源码并构建安装包</summary>
 
-GitHub 的 **Download ZIP** 只提供源码。首次构建会联网下载水杉词库、组句模型、Rune 和编译依赖。
+GitHub 的 **Download ZIP** 只提供源码。首次构建会联网下载 Rime、雾凇拼音词库、语音模型、Rune 和编译依赖。
 
 ```bash
 sudo apt install git curl build-essential binutils pkg-config libasound2-dev libxkbcommon-dev libfcitx5core-dev fcitx5-modules-dev libibus-1.0-dev
 command -v rustup >/dev/null || sudo apt install rustup
-rustup toolchain install 1.99.1 --profile minimal --component rustfmt
 
 git clone https://github.com/1797127235/inkflow.git
 cd inkflow
+rust=$(python3 -c 'import json; print(json.load(open("source/pins.json"))["rust"])')
+rustup toolchain install "$rust" --profile minimal --component rustfmt
 bash build.sh
 cd build
 ```
 
-安装包位于仓库的 `build/` 目录。[构建说明](source/linux/README.md#从源码重新构建) · [缓存管理](source/linux/README.md#构建缓存与隔离测试)
+安装包位于仓库的 `build/` 目录。[构建说明](source/linux/README.md#从源码重新构建) · [缓存管理](source/linux/README.md#构建缓存)
 
 </details>
 
-在安装包所在目录执行以下命令。已经解压的用户可以直接在解压目录运行 `bash start.sh`。
+在仅有一个 InkFlow 安装包的目录执行以下命令。已经解压的用户可以直接在解压目录运行 `bash start.sh`。
 
 ```bash
-tar -xzf InkFlow-0.18.0-Ubuntu26.04-x86_64.tar.gz
-cd InkFlow-0.18.0-Ubuntu26.04-x86_64
+packages=(InkFlow-*-Ubuntu26.04-x86_64.tar.gz)
+tar -xzf "${packages[0]}"
+cd "${packages[0]%.tar.gz}"
 bash start.sh
 ```
 
 保存工作后，以普通用户点击「安装输入法」。安装器会备份配置并短暂重启 Fcitx5。注销桌面再登录，从 Fcitx5 菜单选择 **InkFlow**。要显示「月岭」，请在「个性化 → 视觉主题 → 渲染方式」选择「自动」，并确保 GNOME 扩展已连接。
 
-[升级](docs/GUIDE.md#安装与试写) · [卸载](docs/GUIDE.md#卸载与恢复) · [候选窗排查](docs/GUIDE.md#如果没看到候选窗) · [架构与构建](source/README.md) · [实测记录](docs/VERIFICATION.md) · [反馈问题](https://github.com/1797127235/inkflow/issues)
+[重装](docs/GUIDE.md#安装与试写) · [卸载](docs/GUIDE.md#卸载与恢复) · [候选窗排查](docs/GUIDE.md#如果没看到候选窗) · [架构与构建](source/README.md) · [实测记录](docs/VERIFICATION.md) · [反馈问题](https://github.com/1797127235/inkflow/issues)
 
 第三方组件的许可见 [licenses](licenses/)。InkFlow 自有代码尚未指定开源许可证。

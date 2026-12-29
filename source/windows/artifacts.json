@@ -1,0 +1,6 @@
+{
+  "platform": ["Host", "Panel"],
+  "desktop": ["Settings", "Config", "MCP"],
+  "shared": ["Dict", "Voice"],
+  "native": ["InkFlow.exe", "InkFlow-TIP.dll"]
+}

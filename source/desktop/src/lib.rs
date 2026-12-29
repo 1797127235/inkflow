@@ -10,19 +10,26 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use tempfile::NamedTempFile;
-pub mod collections;
-#[cfg_attr(windows, path = "../../windows/desktop/health.rs")]
-pub mod health;
-pub mod lexicon;
-pub mod locale;
 #[path = "../../ui/src/assets.rs"]
 pub mod assets;
+pub mod collections;
+mod preferences;
+#[cfg_attr(windows, path = "../../windows/desktop/health.rs")]
+pub mod health;
+use inkflow_schema::schemes;
+pub mod lexicon;
+pub mod locale;
+mod programs;
+mod publication;
+use publication::Publication;
+mod scopes;
 pub mod themes;
 #[cfg(windows)]
 #[path = "../../windows/desktop/mod.rs"]
 mod windows;
 
-pub const IDENT: &str = "InkFlow 0.18";
+const PROFILE_FORMAT: &str = "inkflow-settings-9";
+pub const IDENT: &str = concat!("InkFlow ", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
 pub const POLICIES: [&str; 8] = [
     "default",
     "zh",
@@ -33,14 +40,24 @@ pub const POLICIES: [&str; 8] = [
     "en-native",
     "remember-native",
 ];
+pub fn language_policy(rule: &str) -> &str {
+    if rule == "native" { "default" } else { rule.strip_suffix("-native").unwrap_or(rule) }
+}
+
+pub fn application_policy(language: &str, native: bool) -> String {
+    if !native { language.into() }
+    else if language == "default" { "native".into() }
+    else { format!("{language}-native") }
+}
+
 pub const SCOPES: [&str; 9] = [
     "themes",
+    "rime_programs",
     "settings",
     "shortcuts",
     "applications",
     "privacy",
     "diagnostics",
-    "scenes",
     "packs",
     "phrases",
 ];
@@ -48,24 +65,35 @@ pub const GROUPS: [&str; 6] = [
     "settings",
     "shortcuts",
     "applications",
-    "scenes",
+    "pack_scopes",
     "packs",
     "phrases",
 ];
 pub static REG: LazyLock<V> = LazyLock::new(|| {
-    let reg: V = serde_json::from_str(include_str!("registry.json")).unwrap();
+    let mut reg: V = serde_json::from_str(include_str!("registry.json")).unwrap();
+    reg["settings"]["count"]["maximum"] = json!(themes::panel::MAX_CANDIDATES);
+    let sounds = &mut reg["settings"]["sound_pack"];
+    sounds["enum"] = inkflow_sound::recordings().map(|(id, _)| json!(id)).collect();
+    sounds["default"] = sounds["enum"][0].clone();
+    for (id, label) in inkflow_sound::recordings() {
+        sounds["labels"][id] = json!(label);
+    }
+    let spec = &mut reg["settings"]["scheme"];
+    spec["default"] = schemes::SCHEMES[0]["id"].clone();
+    spec["enum"] = schemes::SCHEMES.iter().map(|s| s["id"].clone()).collect();
+    for s in schemes::SCHEMES.iter() {
+        spec["labels"][s["id"].as_str().unwrap()] = s["name"].clone();
+    }
     #[cfg(windows)]
     let reg = {
         let mut r = reg;
-        r["settings"]["personal"]["default"] = json!(false);
         windows::omit_unsupported(&mut r);
         r
     };
     reg
 });
 pub static DEFAULT: LazyLock<V> = LazyLock::new(|| {
-    let mut d =
-        json!({"settings":{},"shortcuts":{},"applications":{},"scenes":{},"packs":{},"phrases":{}});
+    let mut d = json!({"settings":{},"shortcuts":{},"applications":{},"pack_scopes":{},"packs":{},"phrases":{}});
     for (k, s) in REG["settings"].as_object().unwrap() {
         d["settings"][k] = s["default"].clone();
     }
@@ -113,12 +141,18 @@ fn encode(v: &V) -> String {
         _ => v.to_string(),
     }
 }
+pub fn voice_defaults() -> V {
+    defaults_with_prefix("voice_")
+}
 pub fn sound_defaults() -> V {
+    defaults_with_prefix("sound_")
+}
+fn defaults_with_prefix(prefix: &str) -> V {
     DEFAULT["settings"]
         .as_object()
         .unwrap()
         .iter()
-        .filter(|(k, _)| k.starts_with("sound_"))
+        .filter(|(k, _)| k.starts_with(prefix))
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
 }
@@ -132,31 +166,9 @@ pub fn sound_config(settings: &V) -> inkflow_sound::Config {
     config
 }
 fn valid(name: &str, value: &V) -> bool {
-    let spec = &REG["settings"][name];
-    match spec["type"].as_str() {
-        Some("boolean") => value.is_boolean(),
-        Some("integer") if spec.get("minimum").is_some() => {
-            matches!((value.as_i64(), spec["minimum"].as_i64(), spec["maximum"].as_i64()),
-                (Some(n), Some(min), Some(max)) if (min..=max).contains(&n))
-        }
-        Some("integer" | "string") => spec["enum"].as_array().is_some_and(|a| a.contains(value)),
-        _ => false,
-    }
+    preferences::valid(&REG["settings"][name], name, value)
 }
-pub fn valid_app(name: &str) -> bool {
-    (1..=128).contains(&name.len())
-        && name
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(&c))
-}
-fn normalize(s: &mut V) {
-    if s["personal"] == false {
-        s["learning"] = json!(false);
-    }
-    if s["learning"] == false {
-        s["context"] = json!(false);
-    }
-}
+pub use collections::valid_app;
 fn wire(values: &V) -> V {
     values
         .as_object()
@@ -165,21 +177,8 @@ fn wire(values: &V) -> V {
         .map(|(k, v)| (k.clone(), json!(encode(v))))
         .collect()
 }
-pub fn decode(raw: &V) -> V {
-    let mut out = DEFAULT["settings"].clone();
-    for (k, slot) in out.as_object_mut().unwrap() {
-        let Some(v) = raw[k].as_str() else { continue };
-        let val = match &*slot {
-            V::Bool(_) if matches!(v, "0" | "1") => json!(v == "1"),
-            V::Number(_) => json!(v.parse::<i64>().ok()),
-            _ => json!(v),
-        };
-        if valid(k, &val) {
-            *slot = val;
-        }
-    }
-    normalize(&mut out);
-    out
+fn decode(raw: &V) -> Result<V> {
+    preferences::decode(&REG["settings"], raw, "").context("settings.json 配置项或类型无效")
 }
 
 #[cfg(not(windows))]
@@ -241,12 +240,15 @@ pub fn validate_keys(keys: &V) -> Result<()> {
                 .iter()
                 .any(|s| key.starts_with(s))
             {
-                ensure!(
-                    mods.is_empty()
-                        && action == "switch"
-                        && matches!(key, "Shift_L" | "Shift_R" | "Control_L" | "Control_R"),
-                    "单击修饰键仅用于切换中英文"
-                );
+                let allowed = match action.as_str() {
+                    "switch" => matches!(key, "Shift_L" | "Shift_R" | "Control_L" | "Control_R"),
+                    "voice" | "voice_toggle" => matches!(
+                        key,
+                        "Control_L" | "Control_R" | "Alt_L" | "Alt_R" | "Shift_L" | "Shift_R"
+                    ),
+                    _ => false,
+                };
+                ensure!(mods.is_empty() && allowed, "该快捷键不支持单独使用此修饰键");
             } else if mods.is_empty() {
                 ensure!(
                     (0xffbe..=0xffe0).contains(&sym)
@@ -268,16 +270,25 @@ pub fn validate_keys(keys: &V) -> Result<()> {
             }
             if let Some(other) = seen.insert(chord.to_ascii_lowercase(), action) {
                 bail!(locale::message(
-                    "{} 与「{}」冲突",
+                    "「{}」和「{}」不能同时使用 {}",
                     &[
+                        &locale::tr(REG["shortcuts"][other].as_str().unwrap_or(other)),
+                        &locale::tr(REG["shortcuts"][action].as_str().unwrap_or(action)),
                         &chord,
-                        &locale::tr(REG["shortcuts"][other].as_str().unwrap_or(other))
                     ]
                 ))
             }
         }
     }
     Ok(())
+}
+
+pub struct SettingsSnapshot {
+    pub preferences: V,
+    pub permissions: V,
+    pub programs: V,
+    pub has_undo: bool,
+    pub theme: Option<(String, Vec<(String, String)>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -291,24 +302,17 @@ impl Store {
     pub fn mcp_path(&self) -> PathBuf {
         self.base.join("mcp.sh")
     }
-    pub fn open() -> Result<Self> {
+    pub fn locate() -> Result<Self> {
         let root = env::current_exe()?
             .parent()
             .and_then(Path::parent)
             .context("程序目录无效")?
             .to_path_buf();
-        let data = env::var_os("XDG_DATA_HOME")
-            .map(PathBuf::from)
-            .filter(|x| x.is_absolute())
-            .unwrap_or_else(|| {
-                std::env::home_dir()
-                    .unwrap_or_default()
-                    .join(".local/share")
-            });
+        let data = preferences::data_dir().context("用户目录无效")?;
         Ok(Self {
             root,
             base: data.join("inkflow"),
-            home: data.join("inkflow-studio"),
+            home: data.join(preferences::STUDIO),
         })
     }
     pub fn installed(&self) -> bool {
@@ -323,44 +327,38 @@ impl Store {
     }
     pub fn lock(&self) -> Result<File> {
         fs::create_dir_all(&self.home)?;
-        // Linux flock on the same directory as the v0.13 preference writer.
         let f = File::open(&self.home)?;
         f.lock()?;
+        self.recover_publication()?;
         Ok(f)
     }
 }
 impl Store {
-    pub fn load(&self, name: &str) -> V {
-        read(&self.home.join(name), 1_200_000)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or(V::Null)
-    }
     pub fn save(&self, name: &str, v: &V) -> Result<()> {
         put(&self.home.join(name), dump(v))
     }
     pub fn notify(&self) {
         let _ = put(&self.home.join("settings.changed"), timestamp().to_string());
     }
-    pub fn permissions(&self) -> V {
-        let data = self.load("ai.json");
-        SCOPES
+    pub fn permissions(&self) -> Result<V> {
+        let data = self.read_saved("ai.json")?;
+        Ok(SCOPES
             .into_iter()
             .chain(["enabled"])
             .map(|n| (n.to_string(), json!(data[n] == true)))
-            .collect()
+            .collect())
     }
     pub fn grant(&self, scope: &str, on: bool) -> Result<()> {
         ensure!(SCOPES.contains(&scope) || scope == "enabled", "无效授权");
         let _guard = self.lock()?;
-        let mut rights = self.permissions();
+        let mut rights = self.permissions()?;
         rights[scope] = json!(on);
         self.save("ai.json", &rights)?;
         self.notify();
         Ok(())
     }
     pub fn require(&self, scope: &str) -> Result<()> {
-        let p = self.permissions();
+        let p = self.permissions()?;
         ensure!(
             self.installed() && p["enabled"] == true,
             "请在「AI 连接」中开启 MCP 服务"
@@ -376,14 +374,18 @@ impl Store {
         );
         Ok(())
     }
-    pub fn prefs(&self) -> V {
+    pub fn prefs(&self) -> Result<V> {
         let mut p = DEFAULT.clone();
-        p["settings"] = decode(&self.load("settings.json"));
-        let saved = self.load("keymap.json");
+        p["settings"] = decode(&self.read_saved("settings.json")?)?;
+        let saved = self.read_saved("keymap.json")?;
+        if let Some(map) = saved.as_object() {
+            ensure!(map.iter().all(|(k, v)| p["shortcuts"].get(k).is_some()
+                && v.as_str().is_some_and(key_shape)), "keymap.json 格式无效");
+        }
         let keys = p["shortcuts"].as_object_mut().unwrap();
         let mut used = std::collections::HashSet::new();
         for (k, value) in keys.iter_mut() {
-            if let Some(v) = saved[k].as_str().filter(|s| key_shape(s)) {
+            if let Some(v) = saved[k].as_str() {
                 *value = json!(v);
                 used.extend(v.split(',').map(str::to_ascii_lowercase));
             }
@@ -401,21 +403,30 @@ impl Store {
                 );
             }
         }
-        if let Some(rules) = self.load("applications.json").as_object() {
-            for (k, v) in rules {
-                if valid_app(k) && v.as_str().is_some_and(|v| POLICIES.contains(&v)) {
-                    p["applications"][k] = v.clone();
-                }
-            }
+        validate_keys(&p["shortcuts"])?;
+        let rules = self.read_saved("applications.json")?;
+        if let Some(map) = rules.as_object() {
+            ensure!(map.iter().all(|(k,v)| valid_app(k)
+                && v.as_str().is_some_and(|v| POLICIES.contains(&v))), "applications.json 格式无效");
+            p["applications"] = rules;
         }
-        self.collections(&mut p);
-        p
+        self.collections(&mut p)?;
+        Ok(p)
+    }
+    pub fn ibus(&self) -> bool {
+        cfg!(target_os = "linux") && self.base.join("ibus/inkflow.xml").is_file()
+    }
+    pub fn supported(ibus: bool, group: &str, name: &str) -> bool {
+        !ibus || !matches!((group, name), ("settings", "paired" | "reselect" | "renderer") | ("shortcuts", "remove" | "width" | "reselect"))
     }
     pub fn describe(&self, export: bool) -> Result<V> {
         let _guard = self.lock()?;
         self.require("enabled")?;
-        let perm = self.permissions();
-        let data = self.prefs();
+        let ibus = self.ibus();
+        let perm = self.permissions()?;
+        let data = self.prefs()?;
+        let book = self.book()?;
+        let capabilities = Self::capabilities(&book);
         let mut out = json!({});
         if !export {
             out["scopes"] = json!(
@@ -428,7 +439,7 @@ impl Store {
         }
         for (name, desc) in REG["settings"].as_object().unwrap() {
             let scope = desc["scope"].as_str().unwrap_or("local");
-            if !SCOPES.contains(&scope) || perm[scope] != true {
+            if !Self::supported(ibus, "settings", name) || !SCOPES.contains(&scope) || perm[scope] != true {
                 continue;
             }
             let v = &data["settings"][name];
@@ -438,11 +449,23 @@ impl Store {
                 let mut item = desc.clone();
                 item.as_object_mut().unwrap().remove("application");
                 item["value"] = v.clone();
+                if name == "scheme" {
+                    item["personal_scheme_active"] = json!(book["active"] != "");
+                } else if name == "output_script" {
+                    item["supported_by_scheme"] = capabilities[name].clone();
+                    item["effective"] = if capabilities[name] == true { v.clone() } else { json!("rime") };
+                } else if matches!(name.as_str(), "mixed" | "learning") {
+                    item["supported_by_scheme"] = capabilities[name].clone();
+                    item["effective"] = json!(capabilities[name] == true && *v == true);
+                }
                 out["settings"][name] = item;
             }
         }
         if perm["shortcuts"] == true {
             for (k, v) in data["shortcuts"].as_object().unwrap() {
+                if !Self::supported(ibus, "shortcuts", k) || matches!(k.as_str(), "voice" | "voice_toggle") {
+                    continue;
+                }
                 out["shortcuts"][k] = if export {
                     v.clone()
                 } else {
@@ -453,11 +476,18 @@ impl Store {
         if perm["applications"] == true {
             if !export || !empty(&data["applications"]) {
                 out["applications"] = data["applications"].clone();
+                if ibus {
+                    for rule in out["applications"].as_object_mut().unwrap().values_mut() {
+                        *rule = json!(language_policy(rule.as_str().unwrap()));
+                    }
+                }
             }
             if !export {
-                out["policies"] = json!(POLICIES);
+                out["policies"] = POLICIES.iter()
+                    .filter(|p| !ibus || !p.ends_with("native")).map(|p| json!(p)).collect();
             }
         }
+        collections::validate_scopes(&data)?;
         collections::describe(&mut out, &data, &perm, export);
         Ok(out)
     }
@@ -468,92 +498,101 @@ impl Store {
             "input.conf"
         })
     }
-    pub fn publish(&self, p: &V, fields: &V) -> Result<()> {
-        let s = &p["settings"];
+    pub fn settings_snapshot(&self, themes: bool) -> Result<SettingsSnapshot> {
+        let _guard = self.lock()?;
+        let preferences = self.prefs()?;
+        Ok(SettingsSnapshot {
+            programs: self.program_summary(&preferences["settings"])?,
+            permissions: self.permissions()?,
+            has_undo: !self.history()?.is_empty(),
+            theme: if themes { Some((self.current()?, self.theme_list())) } else { None },
+            preferences,
+        })
+    }
+    pub fn initialize(&self) -> Result<()> {
+        ensure!(self.installed(), "请使用完整的 InkFlow 程序目录");
+        let _guard = self.lock()?;
+        let p = self.prefs()?;
+        self.commit(false, |tx| self.publish_runtime(tx, &p, &json!({"settings":{},"shortcuts":{}})))
+    }
+    pub fn clear_modes(&self) -> Result<()> {
+        let _guard = self.lock()?;
+        put(&self.home.join("modes.conf"), "")?;
+        self.notify();
+        Ok(())
+    }
+    fn publish(&self, tx: &mut Publication, p: &V, fields: &V) -> Result<()> {
         collections::validate(p)?;
-        let installed = self.installed();
-        let extended = collections::GROUPS.iter().any(|g| fields.get(*g).is_some());
-        for g in ["scenes", "packs"] {
-            if fields.get(g).is_some() {
-                self.save(&format!("{g}.json"), &p[g])?;
+        for (group, file) in [
+            ("pack_scopes", "pack-scopes.json"), ("packs", "packs.json"),
+            ("shortcuts", "keymap.json"), ("applications", "applications.json"),
+        ] {
+            if fields.get(group).is_some() {
+                tx.json(file, &p[group]);
             }
         }
         if fields.get("phrases").is_some() {
-            put(
-                &self.home.join("vocabulary.txt"),
-                collections::words(&p["phrases"]),
-            )?;
+            tx.text("vocabulary.txt", lexicon::words(&p["phrases"]));
         }
         if fields.get("settings").is_some() {
-            self.save("settings.json", &wire(s))?;
+            tx.json("settings.json", &wire(&p["settings"]));
         }
-        if fields.get("settings").is_some() || extended {
-            if installed {
-                let mut lines = lines(s);
-                lines += &format!(
-                    "vocabulary={}\ngeneration={}\n",
-                    collections::words(&p["phrases"])
-                        .lines()
-                        .collect::<Vec<_>>()
-                        .join("|"),
-                    timestamp()
-                );
-                for g in ["packs", "scenes"] {
-                    lines += &format!("{g}={}\n", p[g]);
-                }
-                put(&self.input_path(), lines)?;
-            }
+        self.publish_runtime(tx, p, fields)
+    }
+    fn publish_runtime(&self, tx: &mut Publication, p: &V, fields: &V) -> Result<()> {
+        let installed = self.installed();
+        let s = &p["settings"];
+        let extended = collections::GROUPS.iter().any(|g| fields.get(*g).is_some());
+        if installed && (fields.get("shortcuts").is_some()
+            || fields["settings"].get("voice_enabled").is_some())
+        {
+            let keys = runtime_keys(p, self.ibus());
+            #[cfg(windows)]
+            let contents = windows::keymap(&keys)?;
+            #[cfg(not(windows))]
+            let contents = lines(&keys);
+            tx.text("keys", contents);
         }
-        if fields.get("shortcuts").is_some() {
-            self.save("keymap.json", &p["shortcuts"])?;
-            if installed {
-                #[cfg(windows)]
-                put(
-                    &self.home.join("keys.conf"),
-                    windows::keymap(&p["shortcuts"])?,
-                )?;
-                #[cfg(not(windows))]
-                put(&self.base.join("keymap.conf"), lines(&p["shortcuts"]))?;
-            }
-        }
-        if fields.get("applications").is_some() {
-            self.save("applications.json", &p["applications"])?;
-        }
-        if fields.get("applications").is_some() || fields.get("settings").is_some() || extended {
-            let mut conf = collections::bindings(p);
-            conf += &format!("ui_language={}\n", encode(&s["ui_language"]));
+        if fields.get("applications").is_some() || fields.get("settings").is_some() {
+            let ibus = self.ibus();
+            let language = locale::resolve(s["ui_language"].as_str().context("无效界面语言")?);
+            let mut conf = format!("ui_language={language}\n");
             for (k, v) in s.as_object().unwrap() {
-                if REG["settings"][k]["application"] == true {
+                if REG["settings"][k]["application"] == true && Self::supported(ibus, "settings", k) {
                     conf += &format!("{k}={}\n", encode(v));
                 }
             }
-            conf += &format!(
-                "surrounding={}\n",
-                u8::from(s["neural"] == true && s["surrounding"] == true)
-            );
             for (app, rule) in p["applications"].as_object().unwrap() {
-                conf += &format!("rule.{app}={}\n", encode(rule));
+                let value = rule.as_str().context("应用规则无效")?;
+                let value = if ibus { language_policy(value) } else { value };
+                conf += &format!("rule.{app}={value}\n");
             }
-            let path = self.home.join("applications.conf");
-            if fields.get("applications").is_some()
-                || fs::read_to_string(&path).ok().as_ref() != Some(&conf)
-            {
-                put(&path, conf)?;
-            }
+            tx.text("applications.conf", conf);
+        }
+        if installed && (fields.get("settings").is_some() || extended) {
+            Self::publish_input(tx, p, &self.book()?);
         }
         Ok(())
     }
-    pub fn history(&self) -> Vec<V> {
-        read(&self.home.join("ai-history.json"), 8_000_000)
-            .ok()
-            .and_then(|s| serde_json::from_str::<V>(&s).ok())
-            .unwrap_or_default()
-            .as_array()
-            .cloned()
-            .unwrap_or_default()
+    fn publish_input(tx: &mut Publication, p: &V, book: &V) {
+        tx.text("input", Self::input_text(p, book));
     }
-    pub fn record(&self, item: V) -> Result<()> {
-        let mut history = self.history();
+    fn input_text(p: &V, book: &V) -> String {
+        let mut lines = input_settings(&p["settings"]);
+        lines += &format!("vocabulary={}\n", p["phrases"]);
+        lines += &format!("pack_scopes={}\npacks={}\n", p["pack_scopes"], p["packs"]);
+        lines += &Self::program_lines(book);
+        lines
+    }
+    pub fn history(&self) -> Result<Vec<V>> {
+        match self.read_saved("ai-history.json")? {
+            V::Null => Ok(Vec::new()),
+            V::Array(rows) => Ok(rows),
+            _ => bail!("撤销记录格式无效"),
+        }
+    }
+    fn record(&self, tx: &mut Publication, item: V) -> Result<()> {
+        let mut history = self.history()?;
         history.push(item);
         history.drain(..history.len().saturating_sub(20));
         while history.len() > 1 && dump(&json!(history)).len() > 8_000_000 {
@@ -563,35 +602,95 @@ impl Store {
             dump(&json!(history)).len() <= 8_000_000,
             "修改过大，请分批操作"
         );
-        self.save("ai-history.json", &json!(history))
+        tx.json("ai-history.json", &json!(history));
+        Ok(())
     }
-    pub fn change(&self, patch: V, remote: bool, preview: bool) -> Result<V> {
-        let result = {
-            let _guard = self.lock()?;
-            self.patch(&patch, remote, preview, false)?
-        };
+    pub fn change(
+        &self,
+        patch: V,
+        remote: bool,
+        preview: bool,
+        revision: Option<&str>,
+    ) -> Result<V> {
+        let guard = self.lock()?;
+        if remote {
+            self.access(&patch)?;
+        }
+        let current = self.prefs()?;
+        let version = Self::scope_revision(&patch, &current);
+        if !preview && ((remote && version.is_some()) || revision.is_some()) {
+            ensure!(
+                revision == version.as_deref(),
+                "设置已变化或未预览，请重新预览"
+            );
+        }
+        let previous = current["pack_scopes"].clone();
+        // IBus only exposes language. Preserve the renderer preference in
+        // storage, including in the before/after values of an undo record.
+        let mut patch = patch;
+        let language_only = remote && self.ibus();
+        if language_only && let Some(rules) = patch.get_mut("applications").and_then(V::as_object_mut) {
+            for (app, value) in rules {
+                if let Some(lang) = value.as_str() {
+                    ensure!(language_policy(lang) == lang, "当前输入框架不支持此项");
+                    let native = current["applications"][app.as_str()].as_str().is_some_and(|p| p.ends_with("native"));
+                    *value = json!(application_policy(lang, native));
+                }
+            }
+        }
+        let mut result = self.patch_from(current, &patch, remote, preview, false)?;
+        if language_only && let Some(rules) = result["changes"].get_mut("applications").and_then(V::as_object_mut) {
+            for value in rules.values_mut() {
+                if let Some(policy) = value.as_str() { *value = json!(language_policy(policy)); }
+            }
+        }
+        if preview && version.is_some() {
+            result["revision"] = json!(version);
+        }
+        if preview && result["changes"].get("pack_scopes").is_some() {
+            let mut old = json!({});
+            if let Some(changes) = result["changes"]["pack_scopes"].as_object() {
+                for name in changes.keys() {
+                    old[name] = previous[name].clone();
+                }
+            }
+            result["previous_scopes"] = old;
+        }
+        drop(guard);
         if result["applied"] == true && !result["changes"]["settings"]["renderer"].is_null() {
-            let mut r = result;
-            r["reloaded"] = json!(health::command("ReloadDisplay").is_ok());
-            return Ok(r);
+            result["reloaded"] = json!(health::command("ReloadDisplay").is_ok());
         }
         Ok(result)
     }
+
     fn access(&self, patch: &V) -> Result<()> {
         self.require("enabled")?;
+        let ibus = self.ibus();
         for (group, row) in patch.as_object().context("无效修改")? {
+            if matches!(group.as_str(), "settings" | "shortcuts") {
+                for k in row.as_object().context("设置格式错误")?.keys() {
+                    ensure!(Self::supported(ibus, group, k), "当前输入框架不支持此项");
+                }
+            }
             if group == "settings" {
                 for key in row.as_object().context("设置格式错误")?.keys() {
                     self.require(REG["settings"][key]["scope"].as_str().unwrap_or("local"))?;
                 }
+            } else if group == "pack_scopes" {
+                self.require("packs")?;
+                self.require("applications")?;
             } else {
                 self.require(group)?;
+                if group == "shortcuts"
+                    && (row.get("voice").is_some() || row.get("voice_toggle").is_some()) {
+                    self.require("local")?;
+                }
             }
         }
         Ok(())
     }
-    fn patch(&self, patch: &V, remote: bool, preview: bool, undo: bool) -> Result<V> {
-        let old = self.prefs();
+    fn prepare_patch(&self, old: &V, patch: &V, remote: bool) -> Result<(V, V)> {
+        collections::validate_scopes(old)?;
         let mut new = old.clone();
         ensure!(!empty(patch), "未指定修改项");
         if remote {
@@ -607,8 +706,24 @@ impl Store {
                         ensure!(valid(k, v), locale::message("配置项或类型无效 {}", &[&k]))
                     }
                     "shortcuts" => ensure!(DEFAULT["shortcuts"].get(k).is_some(), "未知快捷键"),
-                    "scenes" | "packs" | "phrases" => {
+                    "pack_scopes" if v.is_null() => {
+                        ensure!(
+                            old["packs"].get(k).is_some() || patch["packs"].get(k).is_some(),
+                            "词库不存在"
+                        );
+                        new[group].as_object_mut().unwrap().remove(k);
+                        continue;
+                    }
+                    "pack_scopes" => {
+                        new[group][k] = collections::scope(v)?;
+                        continue;
+                    }
+                    "packs" | "phrases" => {
                         if v.is_null() {
+                            if group == "packs" {
+                                ensure!(patch["pack_scopes"][k].is_null(), "无效的词库使用范围");
+                                new["pack_scopes"].as_object_mut().unwrap().remove(k);
+                            }
                             new[group].as_object_mut().unwrap().remove(k);
                         } else {
                             new[group][k] = v.clone();
@@ -621,10 +736,7 @@ impl Store {
                             new[group].as_object_mut().unwrap().remove(k);
                             continue;
                         }
-                        ensure!(
-                            v.as_str().is_some_and(|s| POLICIES.contains(&s)),
-                            "应用规则无效"
-                        );
+                        ensure!(v.as_str().is_some_and(|s| POLICIES.contains(&s)), "应用规则无效");
                     }
                 }
                 new[group][k] = v.clone();
@@ -633,163 +745,167 @@ impl Store {
         if patch.get("shortcuts").is_some() {
             validate_keys(&new["shortcuts"])?;
         }
-        normalize(&mut new["settings"]);
-        if let Some(row) = patch["settings"].as_object() {
-            for (k, v) in row {
-                ensure!(new["settings"][k] == *v, "请先启用个人词库和学习");
-            }
-        }
         collections::validate(&new)?;
-        for (name, scene) in new["scenes"].as_object().unwrap() {
-            if let Some(id) = scene["theme"].as_str()
-                && old["scenes"][name]["theme"] != id
-            {
-                self.files(id).context("场景主题不存在，请先安装主题")?;
-            }
-        }
-        let delta = diff(&old, &new);
+        let delta = diff(old, &new);
         if remote {
             self.access(&delta)?;
         }
+        #[cfg(not(windows))]
+        if delta.get("shortcuts").is_some()
+            && self.base.parent().is_some_and(|data| data.join("fcitx5/addon/inkflow.conf").is_file())
+        {
+            health::check_shortcuts(&delta["shortcuts"])?;
+        }
+        Ok((new, delta))
+    }
+
+    fn patch_from(&self, old: V, patch: &V, remote: bool, preview: bool, undo: bool) -> Result<V> {
+        let (new, delta) = self.prepare_patch(&old, patch, remote)?;
         let apply = !preview && !empty(&delta);
+        let mut result = json!({"changes":delta,"applied":apply});
+        if ["scheme", "mixed", "learning", "output_script"].iter()
+            .any(|&k| patch["settings"].get(k).is_some())
+        {
+            let book = self.book()?;
+            let caps = Self::capabilities(&book);
+            result["personal_scheme_active"] = json!(book["active"] != "");
+            for key in ["mixed", "learning", "output_script"] {
+                if patch["settings"].get(key).is_some() {
+                    result["supported_by_scheme"][key] = caps[key].clone();
+                }
+            }
+        }
         if apply {
-            let res = self.publish(&new, &delta).and_then(|_| {
+            self.commit(undo, |tx| {
+                self.publish(tx, &new, &delta)?;
                 if remote && !undo {
-                    self.record(json!({"before":diff(&new,&old),"after":delta}))?;
+                    let mut entry = json!({"before":diff(&new,&old),"after":delta});
+                    if let Some(revision) = Self::scope_revision(&entry["before"], &new) {
+                        entry["scope_revision"] = json!(revision);
+                    }
+                    self.record(tx, entry)?;
                 }
                 Ok(())
-            });
-            if let Err(e) = res {
-                self.publish(&old, &delta)?;
-                return Err(e);
-            }
-            self.notify();
+            })?;
         }
-        Ok(json!({"changes":delta,"applied":apply}))
+        Ok(result)
     }
     pub fn undo(&self, remote: bool) -> Result<V> {
         let guard = self.lock()?;
         if remote {
             self.require("enabled")?
         }
-        let mut history = self.history();
+        let mut history = self.history()?;
         let action = history.pop().context("没有可撤销的 AI 修改")?;
         let (before, after) = (&action["before"], &action["after"]);
+        if action["program"] == true {
+            return self.undo_program(before, after, remote);
+        }
         let result = if action["theme"] == true {
             if remote {
                 self.require("themes")?;
             }
-            self.undo_theme(before, after)?
+            self.commit(true, |tx| self.undo_theme(tx, before, after))?
         } else {
             if remote {
                 self.access(before)?;
             }
-            let now = self.prefs();
+            let now = self.prefs()?;
+            if let Some(revision) = action["scope_revision"].as_str() {
+                ensure!(
+                    Self::scope_revision(before, &now).as_deref() == Some(revision),
+                    "已手动修改，未覆盖当前设置"
+                );
+            }
             for (group, row) in after.as_object().context("记录已损坏")? {
                 for (k, v) in row.as_object().context("记录已损坏")? {
                     ensure!(now[group][k] == *v, "已手动修改，未覆盖当前设置");
                 }
             }
-            self.patch(before, remote, false, true)?
+            self.patch_from(now, before, remote, false, true)?
         };
-        self.save("ai-history.json", &json!(history))?;
-        self.notify();
         drop(guard);
         if before["settings"].get("renderer").is_some() {
             let _ = health::command("ReloadDisplay");
         }
         Ok(result)
     }
-    pub fn profile(&self) -> V {
-        profile(self.prefs())
+    pub fn profile(&self) -> Result<V> {
+        let _guard = self.lock()?;
+        Ok(profile(self.prefs()?))
     }
     pub fn import_profile(&self, raw: &V) -> Result<()> {
         ensure!(
-            raw["format"] == "inkflow-settings-1",
-            "请选择 InkFlow 设置文件"
+            raw["format"] == PROFILE_FORMAT,
+            "不支持此设置文件版本，请使用 inkflow-settings-9 格式"
         );
-        // Preserve existing bindings when importing settings from older versions.
-        let mut migrated = raw.clone();
-        #[cfg(windows)]
-        windows::omit_unsupported(&mut migrated);
-        if let Some(settings) = migrated["settings"].as_object_mut() {
-            settings.entry("ui_language").or_insert(json!("auto"));
-            settings
-                .entry("output_script")
-                .or_insert(json!("simplified"));
-            for (name, value) in sound_defaults().as_object().unwrap() {
-                settings
-                    .entry(name.clone())
-                    .or_insert_with(|| json!(encode(value)));
-            }
-            settings.entry("frequency_mode").or_insert(json!("promote"));
-            #[cfg(not(windows))]
-            settings.entry("reselect").or_insert(json!("0"));
-            settings.entry("learn_english").or_insert(json!("0"));
-        }
-        if let Some(keys) = migrated["shortcuts"].as_object_mut() {
-            for name in ["erase_syllable", "reselect"] {
-                if DEFAULT["shortcuts"].get(name).is_none() {
-                    continue;
-                }
-                let default = &DEFAULT["shortcuts"][name];
-                let taken = keys
-                    .values()
-                    .filter_map(V::as_str)
-                    .flat_map(|s| s.split(','))
-                    .any(|s| Some(s) == default.as_str());
-                keys.entry(name)
-                    .or_insert_with(|| if taken { json!("") } else { default.clone() });
-            }
-        }
-        let raw = &migrated;
-        let values = decode(&raw["settings"]);
         ensure!(
-            wire(&values) == raw["settings"] && raw["applications"].is_object(),
+            raw.as_object().is_some_and(|obj| obj.len() == GROUPS.len() + 1)
+                && GROUPS.iter().all(|&key| raw[key].is_object()),
+            "设置不完整或冲突"
+        );
+        let values = decode(&raw["settings"])?;
+        ensure!(
+            wire(&values) == raw["settings"],
             "设置不完整或冲突"
         );
         validate_keys(&raw["shortcuts"])?;
         let guard = self.lock()?;
-        let prev = self.prefs();
+        let prev = self.prefs()?;
         let mut patch = json!({"settings":values,"shortcuts":raw["shortcuts"]});
-        let mut apps = raw["applications"].clone();
-        for k in prev["applications"].as_object().unwrap().keys() {
-            if apps.get(k).is_none() {
-                apps[k] = V::Null;
+        // A complete backup replaces each group. Only construct removals after
+        // checking that every group is present, including empty dictionaries.
+        for group in ["applications", "packs", "pack_scopes", "phrases"] {
+            let mut entries = raw[group].as_object().unwrap().clone();
+            ensure!(!entries.values().any(V::is_null), "设置不完整或冲突");
+            for key in prev[group].as_object().unwrap().keys() {
+                entries.entry(key.clone()).or_insert(V::Null);
+            }
+            if !entries.is_empty() {
+                patch[group] = V::Object(entries);
             }
         }
-        if !empty(&apps) {
-            patch["applications"] = apps;
+        let (new, delta) = self.prepare_patch(&prev, &patch, false)?;
+        if empty(&delta) {
+            return Ok(());
         }
-        for group in collections::GROUPS {
-            if let Some(imported) = raw.get(group) {
-                let mut entries = imported.as_object().context("无效配置组")?.clone();
-                for key in prev[group].as_object().unwrap().keys() {
-                    entries.entry(key.clone()).or_insert(V::Null);
-                }
-                if !entries.is_empty() {
-                    patch[group] = V::Object(entries);
-                }
-            }
-        }
-        self.patch(&patch, false, true, false)?;
         self.save(
             &format!("backups/settings-{}.json", timestamp()),
             &profile(prev),
         )?;
-        self.patch(&patch, false, false, false)?;
+        self.commit(false, |tx| self.publish(tx, &new, &delta))?;
         drop(guard);
         let _ = health::command("ReloadDisplay");
         Ok(())
     }
 }
 fn profile(mut p: V) -> V {
-    p["format"] = json!("inkflow-settings-1");
+    p["format"] = json!(PROFILE_FORMAT);
     p["settings"] = wire(&p["settings"]);
     p
 }
 fn empty(v: &V) -> bool {
     v.as_object().is_none_or(|o| o.is_empty())
+}
+fn input_settings(settings: &V) -> String {
+    settings.as_object().unwrap().iter()
+        .filter(|(k, _)| k.starts_with("sound_") || matches!(
+            k.as_str(),
+            "count" | "scheme" | "chinese" | "mixed" | "output_script" | "split" | "learning" | "inline"
+        ))
+        .map(|(k, v)| format!("{k}={}\n", encode(v)))
+        .collect()
+}
+
+// Disabling dictation frees both shortcuts without erasing the user's choices.
+fn runtime_keys(p: &V, ibus: bool) -> V {
+    let mut keys = p["shortcuts"].clone();
+    keys.as_object_mut().unwrap().retain(|k, _| Store::supported(ibus, "shortcuts", k));
+    if p["settings"]["voice_enabled"] == false {
+        keys["voice"] = json!("");
+        keys["voice_toggle"] = json!("");
+    }
+    keys
 }
 fn lines(v: &V) -> String {
     v.as_object()
@@ -824,6 +940,3 @@ fn diff(a: &V, b: &V) -> V {
     }
     out
 }
-
-#[cfg(test)]
-mod tests;

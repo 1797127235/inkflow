@@ -1,4 +1,5 @@
 #!/usr/bin/python3
+import tomllib
 import os, re, sys, shutil, subprocess, platform, time, tempfile, fcntl
 from pathlib import Path
 from gi.repository import Gio
@@ -22,18 +23,22 @@ install = sys.argv[1] == "install"
 component = base / "ibus/inkflow.xml"
 environment = config / "environment.d/90-inkflow-ibus.conf"
 ibus = "--ibus" in sys.argv if install else component.is_file()
-ident = "InkFlow 0.18"
+release = tomllib.loads((root / "source/Cargo.toml").read_text("utf8"))["workspace"]["package"]["version"]
+ident = "InkFlow " + release.rsplit(".", 1)[0]
 desktop = data / "applications/io.github.inkflow.Studio.desktop"
 marker = "# " + ident + "\n"
 
 
+# This helper does not open the user's store or require installation.
+try:
+    language = subprocess.check_output([root / "lib/inkflow-config", "--language"],
+                                       text=True, stderr=subprocess.DEVNULL).strip()
+except (OSError, subprocess.CalledProcessError):
+    language = "en"
+
+
 def tr(cn, tw, en):
-    locale = next((os.environ[k] for k in ("LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG")
-                   if os.getenv(k)), "en")
-    code = re.split(r"[:.@]", locale)[0].replace("_", "-").lower()
-    if code.startswith("zh-hant") or code in ("zh-tw", "zh-hk", "zh-mo"):
-        return tw
-    return cn if code == "zh" or code.startswith("zh-") else en
+    return cn if language == "zh-CN" else tw if language == "zh-TW" else en
 
 
 def require(c, reason):
@@ -157,7 +162,7 @@ def register_ibus():
   <name>org.freedesktop.IBus.InkFlow</name>
   <description>InkFlow Pinyin</description>
   <exec>{escape(quote(str(base / "lib/inkflow-ibus")))}</exec>
-  <version>0.18.0</version>
+  <version>{release}</version>
   <license>Unspecified</license>
   <author>InkFlow</author>
   <homepage>https://github.com/1797127235/inkflow</homepage>
@@ -196,23 +201,15 @@ def installed_version():
     """Only replace complete sets of files from a known InkFlow installation."""
     if not any(p.exists() or p.is_symlink() for p in managed):
         return None
-    version = None
     for p in managed:
         stamp = p / ".managed" if p in (base, ext) else p
         require(
             not p.is_symlink() and not stamp.is_symlink() and stamp.is_file(),
             tr(f"安装不完整或含有链接，未更改 {p}。", f"安裝不完整或含有連結，未更改 {p}。", f"Incomplete installation or links found. Left {p} unchanged."),
         )
-        first = stamp.read_text().partition("\n")[0]
-        if version is None:
-            version = first
-            require(
-                version in ("InkFlow 0.10", "InkFlow 0.11", "InkFlow 0.12", "InkFlow 0.13", "InkFlow 0.14", "InkFlow 0.15", "InkFlow 0.16", "InkFlow 0.17", ident),
-                tr("仅支持从 InkFlow 0.10、0.11、0.12、0.13、0.14、0.15、0.16、0.17 升级或重装当前版本。", "僅支援從 InkFlow 0.10、0.11、0.12、0.13、0.14、0.15、0.16、0.17 升級或重灌當前版本。", "Only upgrades from InkFlow 0.10 through 0.17 and reinstalls of the current version are supported."),
-            )
         require(
-            first == (version if p in (base, ext) else "# " + version),
-            tr(f"版本或归属不一致，未更改 {p}。", f"版本或歸屬不一致，未更改 {p}。", f"Version or ownership mismatch. Left {p} unchanged."),
+            stamp.read_text().partition("\n")[0] == (ident if p in (base, ext) else "# " + ident),
+            tr(f"版本或归属不一致，未更改 {p}。请先备份并卸载原版本。", f"版本或歸屬不一致，未更改 {p}。請先備份並卸載原版本。", f"Version or ownership mismatch. Left {p} unchanged. Back up and uninstall the previous version first."),
         )
     themes = base / "themes"
     require(
@@ -222,18 +219,19 @@ def installed_version():
         and not (base / "active").is_symlink(),
         tr("主题目录异常，请先备份并检查。", "主題目錄異常，請先備份並檢查。", "Unexpected themes directory. Back it up and check it first."),
     )
-    return version
+    return ident
 
 
-def migrate(old):
-    # Studio data and the user dictionary live outside the replaced application.
-    # Refresh the runtime files, keeping the last applied themes, never drafts.
-    subprocess.run([base / "lib/inkflow-config", "--publish"], check=True)
-    shutil.copytree(old / "themes", base / "themes", dirs_exist_ok=True)
-    if (old / "active").is_file():
-        key = (old / "active").read_text().strip()
-        if re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", key) and (base / "themes" / key).is_dir():
-            atomic(base / "active", key)
+def preserve_themes(old):
+    # A stock ID may contain hand edits. Keep an intact backup before replacing
+    # any copy. Restore only user-owned directories without a name collision.
+    backup = data / ("inkflow-themes-" + str(time.time_ns()))
+    shutil.copytree(old / "themes", backup)
+    print(tr("主题备份", "主題備份", "Theme backup"), backup)
+    for theme in backup.iterdir():
+        dest = base / "themes" / theme.name
+        if theme.is_dir() and not dest.exists():
+            shutil.copytree(theme, dest)
 
 
 @contextmanager
@@ -243,7 +241,7 @@ def install_transaction(settings, upgrading):
         return
     files = [environment if ibus else profile] + [
         data / "inkflow-studio" / name
-        for name in ("settings.json", "keymap.json", "applications.conf")
+        for name in ("selection.json", "applications.conf")
     ]
     before = {}
     for path in files:
@@ -339,7 +337,7 @@ def main():
     if install:
         require(shutil.which("ldd"), "ldd is required")
         if version_before:
-            print(tr(f"正在从 {version_before} 更新至 {ident}，保留个人数据和主题。", f"正在從 {version_before} 更新至 {ident}，保留個人資料和主題。", f"Updating {version_before} to {ident}. Personal data and themes will be kept."))
+            print(tr(f"正在重新安装 {ident}，保留个人数据和主题。", f"正在重新安裝 {ident}，保留個人資料和主題。", f"Reinstalling {ident}. Personal data and themes will be kept."))
         if not ibus:
             require(shutil.which("gnome-shell"), "GNOME Shell is required")
             require(
@@ -379,8 +377,8 @@ def main():
             )
         require(
             shutil.disk_usage(next(p for p in (data, *data.parents) if p.is_dir())).free
-            > 300 * 1024**2,
-            tr("请至少留出 300 MiB 可用空间。", "請至少留出 300 MiB 可用空間。", "At least 300 MiB of free space is required."),
+            > 512 * 1024**2,
+            tr("请至少留出 512 MiB 可用空间。", "請至少留出 512 MiB 可用空間。", "At least 512 MiB of free space is required."),
         )
     else:
         require(
@@ -417,7 +415,10 @@ def main():
             base.mkdir(parents=True)
             atomic(base / ".managed", ident)
             for name in (
-                "resources",
+                "resources/rime",
+                "resources/voice",
+                "resources/licenses/voice",
+                "tasks",
                 "lib",
                 "licenses",
                 "themes",
@@ -435,10 +436,11 @@ def main():
             for name in ("start.sh", "theme.sh", "uninstall.sh", "mcp.sh"):
                 shutil.copy2(root / "scripts" / name, base / "scripts" / name)
                 shutil.copy2(root / name, base / name)
+            (base / "source").mkdir()
+            shutil.copy2(root / "source/Cargo.toml", base / "source/Cargo.toml")
             if previous_install:
-                migrate(previous_install)
-            else:
-                subprocess.run([base / "lib/inkflow-config", "--restore"], check=True)
+                preserve_themes(previous_install)
+            subprocess.run([base / "lib/inkflow-config", "--restore"], check=True)
             escaped = (
                 str(base)
                 .replace("%", "%%")
@@ -465,7 +467,7 @@ Terminal=false
 StartupNotify=true
 StartupWMClass=io.github.inkflow.Settings
 Categories=Utility;
-Keywords=InkFlow;Pinyin;水杉;拼音;输入法;
+Keywords=InkFlow;Pinyin;Rime;拼音;输入法;
 """,
             )
         if ibus:
@@ -490,7 +492,7 @@ Keywords=InkFlow;Pinyin;水杉;拼音;输入法;
                 + f"""[Addon]
 Name=InkFlow
 Category=InputMethod
-Version=0.18.0
+Version={release}
 Library={base}/lib/libinkflow
 Type=SharedLibrary
 OnDemand=True
@@ -501,9 +503,7 @@ Configurable=False
 1=dbus
 
 [Addon/OptionalDependencies]
-0=chttrans
-1=fullwidth
-2=emoji
+0=fullwidth
 """,
             )
             atomic(
@@ -542,7 +542,7 @@ Configurable=False
             if settings.get_boolean("disable-user-extensions"):
                 print(tr("请在 GNOME 扩展管理器里开启用户扩展。", "請在 GNOME 擴充套件管理器裡開啟使用者擴充套件。", "Enable user extensions in GNOME Extensions."))
     print(
-        tr("升级完成。请注销并登录以重新加载 GNOME 扩展。", "升級完成。請登出並登入以重新載入 GNOME 擴充套件。", "Updated. Sign out and sign back in to reload the GNOME extension.")
+        tr("重装完成。请注销并登录以重新加载 GNOME 扩展。", "重裝完成。請登出並登入以重新載入 GNOME 擴充套件。", "Reinstalled. Sign out and sign back in to reload the GNOME extension.")
         if version_before
         else tr("安装完成。请注销并登录，再从 Fcitx5 切换至“InkFlow”。", "安裝完成。請登出並登入，再從 Fcitx5 切換至“InkFlow”。", "Installed. Sign out and sign back in, then select InkFlow in Fcitx5.")
         if install

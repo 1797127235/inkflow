@@ -1,11 +1,12 @@
 #pragma once
+#include "../../bindings/generated/pipe.h"
 #include <array>
 #include <cstdint>
 #include <cstring>
 #include <vector>
 
 namespace inkflow {
-// IF03 is a byte stream. Read the exact header before requesting the body.
+// The input pipe is a byte stream. Read the exact header before requesting the body.
 // Only large replies need heap storage on the host application's UI thread.
 template<class Read, class Consume>
 bool readReply(Read read, Consume consume) {
@@ -20,7 +21,7 @@ bool readReply(Read read, Consume consume) {
     };
     uint32_t header[2]{};
     if (!exact(reinterpret_cast<unsigned char *>(header), sizeof(header)) ||
-        std::memcmp(header, "IF03", 4) || header[1] > 32768 - sizeof(header))
+        std::memcmp(header, INK_REPLY, 4) || header[1] > INK_MAX_BYTES - sizeof(header))
         return false;
     std::array<unsigned char, 1024> local;
     std::vector<unsigned char> large;

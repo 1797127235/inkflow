@@ -1,5 +1,6 @@
 #pragma once
 #include "../ipc/render.h"
+#include "../../bindings/generated/panel.h"
 #include <functional>
 
 class NativePanel {
@@ -10,12 +11,13 @@ class NativePanel {
     ~NativePanel() { hide(); }
     void hide();
     void show(HWND owner, RECT anchor, const Frame &page);
+    void showText(HWND owner, RECT anchor, std::wstring text);
 };
 
 class Panel {
   public:
     // Candidate indices occupy 0..8. The last two targets belong to the host.
-    static constexpr unsigned Previous = 9, Next = 10;
+    static constexpr unsigned Previous = PANEL_MAX_CANDIDATES, Next = Previous + 1;
     using Pick = std::function<void(uint64_t, unsigned)>;
     ~Panel() { hide(); }
     void hide();

@@ -1,6 +1,4 @@
 #include "preferences.h"
-#include <algorithm>
-#include <array>
 #include <cctype>
 #include <sstream>
 
@@ -35,27 +33,32 @@ Fields load(const std::wstring &path) {
     return result;
 }
 
-void put(const std::wstring &path, const std::string &data) {
+bool put(const std::wstring &path, const std::string &data) {
     auto tmp = path + L"." + std::to_wstring(GetCurrentProcessId()) + L"." +
         std::to_wstring(GetCurrentThreadId()) + L".tmp";
     HANDLE f = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE)
-        return;
+        return false;
     DWORD wrote{};
     BOOL ok = WriteFile(f, data.data(), DWORD(data.size()), &wrote, nullptr);
     CloseHandle(f);
     if (!ok || wrote != data.size() ||
-        !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING))
+        !MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
         DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
+}
 }
 
-unsigned modifier(WPARAM vk, LPARAM flags) {
+unsigned Preferences::modifier(WPARAM vk, LPARAM flags) {
     if (vk == VK_SHIFT)
         return MapVirtualKeyW((flags >> 16) & 255, MAPVK_VSC_TO_VK_EX);
     if (vk == VK_CONTROL)
         return (flags & (1 << 24)) ? VK_RCONTROL : VK_LCONTROL;
-    return vk >= VK_LSHIFT && vk <= VK_RCONTROL ? unsigned(vk) : 0;
-}
+    if (vk == VK_MENU)
+        return (flags & (1 << 24)) ? VK_RMENU : VK_LMENU;
+    return vk >= VK_LSHIFT && vk <= VK_RMENU ? unsigned(vk) : 0;
 }
 
 Preferences::Preferences() {
@@ -77,6 +80,7 @@ Preferences::Preferences() {
     }
     if (app.ends_with(".exe"))
         app.resize(app.size() - 4);
+    if (!validAppId(app)) app.clear();
 }
 
 std::string Preferences::uiLanguage() {
@@ -92,11 +96,7 @@ std::string Preferences::uiLanguage() {
             if (uiCode == "zh-CN" || uiCode == "zh-TW" || uiCode == "en") return uiCode;
         }
     }
-    switch (GetUserDefaultUILanguage()) {
-    case 0x0404: case 0x0c04: case 0x1404: case 0x7c04: return "zh-TW";
-    case 0x0804: case 0x1004: case 0x0004: return "zh-CN";
-    default: return "en";
-    }
+    return "en";
 }
 
 void Preferences::refresh(bool &chinese) {
@@ -106,64 +106,38 @@ void Preferences::refresh(bool &chinese) {
     checkAt = now + 350;
     auto studio = root + L"studio\\";
     shortcuts = load(studio + L"keys.conf");
-    if (shortcuts.count("pending"))
-        pending = shortcuts.at("pending");
+    pending = shortcuts.count("pending") ? shortcuts.at("pending") : "raw";
     auto conf = load(studio + L"applications.conf");
-    auto perApp = [&](const std::string &prefix) {
-        auto value = conf.find(prefix + app);
-        return value != conf.end() ? value->second : conf[prefix + app + ".exe"];
-    };
-    scene = conf["manual"].empty() ? perApp("scene.") : conf["manual"];
-    if (scene.size() > 48)
-        scene.clear();
-    theme = conf["theme." + scene];
-    if (theme.size() > 48)
-        theme.clear();
-    auto policy = perApp("rule.");
-    native = conf["renderer"] == "native" || policy == "native" || policy.ends_with("-native");
-    if (policy.ends_with("-native"))
-        policy.resize(policy.size() - 7);
-    auto lang = conf["language." + scene];
-    if (!lang.empty() && lang != "default")
-        policy = lang;
+    auto rule = conf.find("rule." + app);
+    auto policy = rule != conf.end() ? rule->second : std::string{};
+    const LanguageRule pref(policy, conf["remember"] != "0", conf["english"] == "1");
+    native = conf["renderer"] == "native" || pref.native;
     soundEnabled = conf["sound_enabled"] == "1";
     smart = conf["smart"] != "0";
-    paired = (conf.contains("paired." + scene) ? conf["paired." + scene] : conf["paired"]) != "0";
-    remember = !app.empty() && policy != "zh" && policy != "en" &&
-               (policy == "remember" || conf["remember"] != "0");
-    auto next = policy + "/" + conf["english"] + "/" + conf["remember"] + "/" + scene;
-    if (!initialized || language != next) {
+    paired = conf["paired"] != "0";
+    remember = !app.empty() && pref.remember;
+    auto next = policy + "/" + conf["english"] + "/" + conf["remember"];
+    bool changed = memory.reload(studio + L"modes.conf");
+    if (!initialized || language != next || (remember && changed)) {
         initialized = true;
         language = next;
-        auto mode = remember ? load(studio + L"modes.conf")[app] : policy;
-        chinese = mode == "zh" || (mode != "en" && conf["english"] != "1");
+        chinese = !(remember ? memory.preferred(pref, app) : pref.english);
     }
 }
 
-void Preferences::saveMode(bool chinese) const {
+void Preferences::saveMode(bool chinese) {
     if (!remember || root.empty())
         return;
     auto path = root + L"studio\\modes.conf";
-    auto modes = load(path);
-    if (modes.size() >= 256 && !modes.contains(app))
-        modes.erase(modes.begin());
-    modes[app] = chinese ? "zh" : "en";
-    std::string text;
-    for (auto &[name, value] : modes)
-        text += name + "=" + value + "\n";
-    put(path, text);
+    memory.save(path, app, !chinese, [&](const std::string &text) { return put(path, text); });
 }
 
-void Preferences::cycle() const {
-    if (root.empty())
-        return;
-    constexpr std::array stock{"nocturne","jade","paper","lilac","blossom","brass","tide","apricot",
-        "bamboo","terminal","dusk","minimal","glass","cyber","orbit","fan","whale","moonrise"};
-    auto current = read(root + L"active");
-    auto it = std::find(stock.begin(), stock.end(), current.empty() ? "nocturne" : current);
-    auto next = it == stock.end() || ++it == stock.end() ? stock.front() : *it;
-    put(root + L"active", next);
-    put(root + L"studio\\settings.changed", next);
+unsigned Preferences::voiceAction(unsigned key) const {
+    auto it = shortcuts.find(std::to_string(key));
+    if (it == shortcuts.end()) return 0;
+    if (it->second == "voice") return startVoice;
+    if (it->second == "voice_toggle") return toggleVoice;
+    return 0;
 }
 
 void Preferences::track(WPARAM vk, LPARAM flags) {
@@ -184,53 +158,64 @@ bool Preferences::released(WPARAM vk, LPARAM flags, bool consume) {
     return ok;
 }
 
-unsigned Preferences::key(WPARAM vk, bool active, bool chinese, unsigned mods, bool caps) const {
-    if (vk >= VK_LSHIFT && vk <= VK_RCONTROL)
+unsigned Preferences::key(WPARAM vk, const ShortcutState &state, bool chinese, unsigned mods, bool caps) const {
+    const bool active = state.composing;
+    if (vk >= VK_LSHIFT && vk <= VK_RMENU)
         return 0;
     auto found = shortcuts.find(std::to_string(unsigned(vk) | (mods << 8)));
-    if (found != shortcuts.end()) {
+    if (found != shortcuts.end() && !(state.url && !mods)) {
         const auto &action = found->second;
         if (action == "switch") return toggleMode;
         if (action == "private") return togglePrivate;
-        if (action == "theme") return cycleTheme;
+        if (!active && action == "voice") return startVoice;
+        if (!active && action == "voice_toggle") return toggleVoice;
         if (chinese && action == "punct") return INK_PUNCT;
-        static const std::map<std::string, unsigned> tools{
-            {"quick",INK_QUICK}, {"calc",INK_EXPRESSION}, {"date",INK_DATE},
-            {"unicode",INK_UNICODE}, {"symbol",INK_SYMBOL}, {"chaizi",INK_CHAIZI}};
-        static const std::map<std::string, unsigned> edit{
-            {"prev",INK_PREV}, {"next",INK_NEXT}, {"first",INK_FIRST}, {"last",INK_LAST},
-            {"second",'2'}, {"third",'3'}, {"expand",INK_EXPAND}, {"reading",INK_READING},
-            {"edit",INK_EDIT_LEFT}, {"edit_right",INK_EDIT_RIGHT}, {"pin",INK_PIN},
-            {"fix",INK_FIX_1}, {"unfix",INK_UNFIX}, {"remove",INK_REMOVE},
-            {"syllable_left",INK_SYLLABLE_LEFT}, {"syllable_right",INK_SYLLABLE_RIGHT},
-            {"erase_syllable",INK_ERASE_SYLLABLE}};
-        const auto &bindings = active ? edit : tools;
-        if (chinese && bindings.contains(action))
-            return bindings.at(action);
-    }
-    if (!shortcuts.empty() && ((mods & 1) || vk == VK_PRIOR || vk == VK_NEXT))
-        return 0;
-    if (chinese && !(mods & 7)) {
-        bool shift = mods & 8;
-        if (shift && vk >= '0' && vk <= '9')
-            return ")!@#$%^&*("[vk-'0'];
-        if (shift && active && vk >= 'A' && vk <= 'Z')
-            return unsigned(vk);
-        if (vk == VK_RETURN && active)
-            return INK_ENTER;
-        switch (vk) {
-        case VK_OEM_MINUS: if (shortcuts.empty() && active && !shift) return INK_PREV; return shift ? '_' : '-';
-        case VK_OEM_PLUS: if (shortcuts.empty() && active && !shift) return INK_NEXT; return shift ? '+' : '=';
-        case VK_OEM_1: return shift ? ':' : ';';
-        case VK_OEM_2: return shift ? '?' : '/';
-        case VK_OEM_3: return shift ? '~' : '`';
-        case VK_OEM_4: return shift ? '{' : '[';
-        case VK_OEM_5: return shift ? '|' : '\\';
-        case VK_OEM_6: return shift ? '}' : ']';
-        case VK_OEM_7: return shift ? '"' : '\'';
-        case VK_OEM_COMMA: return shift ? '<' : ',';
-        case VK_OEM_PERIOD: return shift ? '>' : '.';
+        if (chinese) {
+            if (auto code = state.action(action, vk == VK_OEM_MINUS && !mods))
+                return code;
         }
     }
-    return translate(vk, active, chinese, mods & 1, mods & 8, mods & 2, mods & 4, caps);
+    if (!chinese || (mods & 7))
+        return 0;
+    const bool shift = mods & 8;
+    if (active && vk == VK_RETURN)
+        return INK_ENTER;
+    if (shift && vk >= '0' && vk <= '9')
+        return ")!@#$%^&*("[vk-'0'];
+    if (shift && active && vk >= 'A' && vk <= 'Z')
+        return unsigned(vk);
+    switch (vk) {
+    case VK_OEM_MINUS: return shift ? '_' : '-';
+    case VK_OEM_PLUS: return shift ? '+' : '=';
+    case VK_OEM_1: return shift ? ':' : ';';
+    case VK_OEM_2: return shift ? '?' : '/';
+    case VK_OEM_3: return shift ? '~' : '`';
+    case VK_OEM_4: return shift ? '{' : '[';
+    case VK_OEM_5: return shift ? '|' : '\\';
+    case VK_OEM_6: return shift ? '}' : ']';
+    case VK_OEM_7: return shift ? '"' : '\'';
+    case VK_OEM_COMMA: return shift ? '<' : ',';
+    case VK_OEM_PERIOD: return shift ? '>' : '.';
+    }
+    if (shift || caps)
+        return 0;
+    if (vk >= 'A' && vk <= 'Z')
+        return unsigned(vk - 'A' + 'a');
+    if (!active)
+        return 0;
+    if (vk >= '0' && vk <= '9')
+        return unsigned(vk);
+    switch (vk) {
+    case VK_SPACE: return ' ';
+    case VK_BACK: return INK_BACK;
+    case VK_DELETE: return INK_DELETE;
+    case VK_ESCAPE: return INK_ESC;
+    case VK_LEFT: return INK_LEFT;
+    case VK_RIGHT: return INK_RIGHT;
+    case VK_UP: return INK_UP;
+    case VK_DOWN: return INK_DOWN;
+    case VK_HOME: return INK_HOME;
+    case VK_END: return INK_END;
+    default: return 0;
+    }
 }

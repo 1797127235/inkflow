@@ -3,6 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 # shellcheck source=source/linux/cache.sh
 source ./cache.sh
+source ./artifacts.sh
 mode=${1:-both}
 case "$mode" in
   plugin|ui|both) ;;
@@ -10,6 +11,9 @@ case "$mode" in
 esac
 inkflow_lock_cache
 inkflow_prepare
+if [[ $mode == both ]]; then
+    /usr/bin/python3 -B ../engine.py
+fi
 mkdir -p build
 staged=$(mktemp -d "$PWD/build/staged.XXXXXXXX")
 trap 'rm -rf -- "$staged"' EXIT
@@ -26,13 +30,19 @@ inkflow_stage() {
         mv "$staged/output" "build/$name"
     fi
 }
-cargo_build=(cargo +1.99.1 build --locked -j "${INKFLOW_JOBS:-6}")
+cargo_build=(cargo build --locked -j "${INKFLOW_JOBS:-6}")
 if [[ $mode != ui ]]; then
-    "${cargo_build[@]}" -p inkflow-core --release
-    inkflow_stage "$CARGO_TARGET_DIR/release/inkflow-dict" inkflow-dict
-    inkflow_stage "$CARGO_TARGET_DIR/release/libinkflow_core.so" libinkflow_core.so
+    if [[ ! -f ../build/voice/linux/c-api.h || ! -f ../build/voice/linux/libonnxruntime.so ||
+          ! -f ../build/voice/linux/libsherpa-onnx-c-api.so ]]; then
+        (cd .. && /usr/bin/python3 -B -c 'import engine; engine.prepare_voice("linux")')
+    fi
+    "${cargo_build[@]}" -p inkflow-core -p inkflow-voice --release
+    mkdir -p build/voice
+    for name in "${core_outputs[@]}"; do
+        inkflow_stage "$CARGO_TARGET_DIR/release/${name##*/}" "$name"
+    done
+    cp "${voice_libraries[@]/#/../build/voice/linux/}" build/voice/
     # glibc selects this build only on compatible CPUs. Keep host tools portable.
-    caps=glibc-hwcaps/x86-64-v3
     mkdir -p "build/$caps"
     RUSTFLAGS="-Ctarget-cpu=x86-64-v3" "${cargo_build[@]}" -p inkflow-core \
         --target x86_64-unknown-linux-gnu --lib --release
@@ -41,7 +51,7 @@ if [[ $mode != ui ]]; then
 fi
 if [[ $mode != plugin ]]; then
     "${cargo_build[@]}" --profile prototype -p inkflow-panel -p inkflow-desktop
-    for name in inkflow-panel inkflow-config inkflow-settings inkflow-mcp; do
+    for name in "${desktop_tools[@]}"; do
         inkflow_stage "$CARGO_TARGET_DIR/prototype/$name" "$name"
     done
 fi

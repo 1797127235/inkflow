@@ -1,6 +1,6 @@
 //! C ABI for native frontends. Safety contract in input.h: handles are owned, single-threaded.
 //! The host copies a frame before invoking any reentrant UI calls.
-use crate::{config::Runtime, session::Session};
+use crate::{config::Runtime, session::{MAX_CANDIDATES, Session}};
 use std::{
     ffi::{CStr, c_char},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -13,7 +13,6 @@ use std::{
 pub struct Frame {
     token: u64,
     handled: u32,
-    diagnostic: u32,
     caret: u32,
     focus_end: u32,
     offset: u32,
@@ -23,13 +22,13 @@ pub struct Frame {
     commit: *const c_char,
     raw: *const c_char,
     display: *const c_char,
-    words: [*const c_char; 9],
-    actions: [u32; 9],
+    words: [*const c_char; MAX_CANDIDATES],
+    actions: [u32; MAX_CANDIDATES],
     chinese: u32,
     url: u32,
-    prediction: u32,
     tool: u32,
     has_next: u32,
+    closing: *const c_char,
 }
 pub struct Handle {
     session: Session,
@@ -68,12 +67,6 @@ pub unsafe extern "C" fn ink_prepare(rt: *const Rc<Runtime>, personal_allowed: u
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ink_finish_preparation(rt: *const Rc<Runtime>) {
-    if let Some(rt) = unsafe { rt.as_ref() } {
-        let _ = catch_unwind(AssertUnwindSafe(|| rt.finish()));
-    }
-}
-#[unsafe(no_mangle)]
 pub unsafe extern "C" fn ink_session_new(rt: *const Rc<Runtime>) -> *mut Handle {
     if rt.is_null() {
         return ptr::null_mut();
@@ -96,23 +89,18 @@ pub unsafe extern "C" fn ink_runtime_free(rt: *mut Rc<Runtime>) {
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ink_scene(s: *mut Handle, name: *const c_char) {
-    if s.is_null() || name.is_null() {
+pub unsafe extern "C" fn ink_focus(s: *mut Handle, app: *const c_char, bytes: u32) {
+    let Some(s) = (unsafe { s.as_mut() }) else {
         return;
-    }
-    let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
-        (*s).session
-            .set_scene(CStr::from_ptr(name).to_str().unwrap_or_default());
-    }));
-}
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn ink_preceding(s: *mut Handle, text: *const c_char) {
-    if s.is_null() || text.is_null() {
-        return;
-    }
-    let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
-        (*s).session
-            .preceding(CStr::from_ptr(text).to_str().unwrap_or_default());
+    };
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let id = if app.is_null() || bytes > 128 {
+            ""
+        } else {
+            let raw = unsafe { std::slice::from_raw_parts(app.cast::<u8>(), bytes as usize) };
+            std::str::from_utf8(raw).unwrap_or_default()
+        };
+        s.session.focus(id);
     }));
 }
 #[unsafe(no_mangle)]
@@ -144,10 +132,6 @@ pub unsafe extern "C" fn ink_clear(s: *mut Handle) {
         let _ = catch_unwind(AssertUnwindSafe(|| h.session.clear()));
         h.strings = Default::default()
     }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn ink_shutdown() -> i32 {
-    catch_unwind(msime_engine::shutdown).map_or(7, |_| 0)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ink_text_press(rt: *const Rc<Runtime>, kind: u32) {
@@ -209,7 +193,7 @@ unsafe fn process(
         } else {
             Session::key
         };
-        let (r, diagnostic) = match dispatch(&mut h.session, key, shift != 0, token, row) {
+        let r = match dispatch(&mut h.session, key, shift != 0, token, row) {
             Ok(r) => r,
             Err(e) => return e,
         };
@@ -224,7 +208,7 @@ unsafe fn process(
             buf.push(0);
             buf.as_ptr().cast()
         };
-        let mut words = [ptr::null(); 9];
+        let mut words = [ptr::null(); MAX_CANDIDATES];
         for (i, w) in p.words.iter().enumerate() {
             words[i] = save(3 + i, w)
         }
@@ -232,7 +216,6 @@ unsafe fn process(
             *out = Frame {
                 token: p.token,
                 handled: r.handled as u32,
-                diagnostic,
                 caret: p.caret as u32,
                 focus_end: p.focus_end as u32,
                 offset: p.offset,
@@ -246,9 +229,10 @@ unsafe fn process(
                 actions: p.actions,
                 chinese: p.chinese as u32,
                 url: p.url as u32,
-                prediction: p.prediction as u32,
                 tool: p.tool,
                 has_next: p.has_next as u32,
+                closing: h.session.closing(key, &r)
+                    .unwrap_or(c"").as_ptr(),
             }
         };
         0

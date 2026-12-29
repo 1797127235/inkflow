@@ -7,11 +7,13 @@ import Mtk from 'gi://Mtk';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import {W as maxWidth,H as maxHeight,SLOT_PADDING,SLOTS,BANDS,MAX_CANDIDATES,
+    COMMIT_BYTES,COMMIT_SIDE,COMMIT_FRAMES,CAN_EDGE,CAN_REMOVE,FIRST,LAST,REMOVE} from './bounds.js';
 import {place,stageRect} from './placement.js';
 const iface='org.gnome.Shell.Extensions.InkFlow';
 const path='/org/gnome/Shell/Extensions/InkFlow';
 const fx='org.fcitx.Fcitx5';
-const slotSize=1152*384*4+4096;
+const slotSize=maxWidth*maxHeight*4+SLOT_PADDING;
 const pagerWidth=62,pagerHeight=32,pagerGap=5;
 const trace=GLib.getenv('INKFLOW_PRIVATE_TEST')==='yes';
 const debug=s=>{if(trace)console.log('InkFlowPanel '+s);};
@@ -72,12 +74,12 @@ export default class InkFlowExtension extends Extension {
                     code=/^ui_language=(zh-CN|zh-TW|en)$/m.exec(new TextDecoder().decode(bytes))?.[1];
                 } catch {}
                 if(!this._alive||serial!==this._localeSerial)return;
-                this._language=code||this._systemLanguage();
+                this._language=code||'en';
                 this._arrows[0].accessible_name=this._tr('上一页','上一頁','Previous page');
                 this._arrows[1].accessible_name=this._tr('下一页','下一頁','Next page');
             });
         };
-        this._language=this._systemLanguage();
+        this._language='en';
         this._localeSerial=this._localeSerial??0;
         try {
             this._localeMonitor=settings.monitor_file(Gio.FileMonitorFlags.NONE,null);
@@ -124,11 +126,6 @@ export default class InkFlowExtension extends Extension {
             (bus,name,owner)=>{this._reset();this._owner=owner;this._send('Available');},
             ()=>{this._owner=null;this._reset();});
         debug('enabled');
-    }
-    _systemLanguage(){
-        const code=GLib.get_language_names()[0].toLowerCase().replaceAll('_','-').split(/[.@]/)[0];
-        if(/^zh-(hant|tw|hk|mo)(-|$)/.test(code))return 'zh-TW';
-        return /^zh(-|$)/.test(code)?'zh-CN':'en';
     }
     _tr(cn,tw,en){return this._language==='zh-CN'?cn:this._language==='zh-TW'?tw:en;}
     _on(a,s,cb){this._signals.push([a,a.connect(s,cb)]);}
@@ -203,14 +200,8 @@ export default class InkFlowExtension extends Extension {
             });
             menu.add_child(b);
         };
-        // Operation codes from core/input.h. Fixed slots use 274..278.
-        if(flags&1){
-            button(this._tr('置顶候选','置頂候選','Pin to top'),271);
-            if(flags&4)button(this._tr('取消固定','取消固定','Unpin'),273);
-            else if(row<5)button(this._tr('固定在第 ','固定在第 ','Pin at position ')+(row+1)+this._tr(' 位',' 位',''),274+row);
-        }
-        if(flags&8){button(this._tr('只取首字','只取首字','First character'),279);button(this._tr('只取末字','只取末字','Last character'),280);}
-        if(flags&2)button(this._tr('移除候选','移除候選','Remove candidate'),272,true);
+        if(flags&CAN_EDGE){button(this._tr('只取首字','只取首字','First character'),FIRST);button(this._tr('只取末字','只取末字','Last character'),LAST);}
+        if(flags&CAN_REMOVE)button(this._tr('移除候选','移除候選','Remove candidate'),REMOVE,true);
         button(this._tr('关闭','關閉','Close'),0);
         Main.layoutManager.addChrome(menu,{affectsStruts:false,trackFullscreen:false});
         const width=this._language==='en'?215:178;
@@ -231,7 +222,7 @@ export default class InkFlowExtension extends Extension {
         if(!frames?.length)return;
         const panel=this._panel;
         panel.set_position(x,y);
-        panel.set_size(64,64);
+        panel.set_size(COMMIT_SIDE,COMMIT_SIDE);
         panel.set_content(frames[0]);
         panel.show();
         const start=GLib.get_monotonic_time();
@@ -341,7 +332,7 @@ export default class InkFlowExtension extends Extension {
                 const fd=list.get(0);
                 try{this._input=Gio.File.new_for_path('/proc/self/fd/'+fd).read(null);}
                 finally{GLib.close(fd);}
-                guard(this._input.can_seek()&&this._input.query_info('standard::size',null).get_size()===slotSize*3,'pool size');
+                guard(this._input.can_seek()&&this._input.query_info('standard::size',null).get_size()===slotSize*SLOTS,'pool size');
                 this._cancel=new Gio.Cancellable();this._pool={};debug('bind');done();return;
             }
             if(m==='Release'){this._reset();done();return;}
@@ -356,23 +347,23 @@ export default class InkFlowExtension extends Extension {
                 done();return;
             }
             const [seq,slot,width,body,...anchor]=a;
-            guard(m==='Present'&&!this._pending&&slot<3&&width>0&&width<=1152&&body.length<31000,'bad frame');
+            guard(m==='Present'&&!this._pending&&slot<SLOTS&&width>0&&width<=maxWidth&&body.length<31000,'bad frame');
             if(this._finishTimer)this._hide();
             this._window();this._anchor=anchor;
             const {bands,h:H,center,actions,paging=0,finish}=JSON.parse(body);
             guard(Number.isInteger(paging)&&paging>=0&&paging<=3,'paging');
-            guard(Number.isInteger(H)&&H>=32&&H<=384&&typeof center==='boolean','size');
-            guard(Array.isArray(bands)&&bands.length<=1200&&bands.length,'bands');
+            guard(Number.isInteger(H)&&H>=32&&H<=maxHeight&&typeof center==='boolean','size');
+            guard(Array.isArray(bands)&&bands.length<=BANDS&&bands.length,'bands');
             const boxes=bands.map(([l,t,r,b,id])=>{
-                guard([l,t,r,b,id].every(Number.isInteger)&&id>=0&&id<9&&l>=0&&t>=0&&r>l&&b>t&&r<=width&&b<=H,'bounds');
+                guard([l,t,r,b,id].every(Number.isInteger)&&id>=0&&id<MAX_CANDIDATES&&l>=0&&t>=0&&r>l&&b>t&&r<=width&&b<=H,'bounds');
                 return Clutter.ActorBox.new(l,t,r,b);
             });
             const epoch=this._serial,pool=this._pool;
-            const bytes=width*H*4,frameBytes=64*64*4;
+            const bytes=width*H*4,frameBytes=COMMIT_BYTES;
             let extra=0;
             if(finish){
                 guard(Array.isArray(finish)&&finish.length===2&&finish.every(Number.isSafeInteger)&&
-                    finish[0]>=0&&finish[1]>=1&&finish[1]<=8&&bytes+4+finish[1]*frameBytes<=slotSize,'finish');
+                    finish[0]>=0&&finish[1]>=1&&finish[1]<=COMMIT_FRAMES&&bytes+4+finish[1]*frameBytes<=slotSize,'finish');
                 if(pool.generation!==finish[0]||pool.frames?.length!==finish[1])extra=finish[1]*frameBytes;
             }
             // Animation may move a tile between press and release. A changed
@@ -393,14 +384,14 @@ export default class InkFlowExtension extends Extension {
                     if(extra){
                         const frames=[];
                         for(let offset=0;offset<extra;offset+=frameBytes){
-                            const content=St.ImageContent.new_with_preferred_size(64,64);
+                            const content=St.ImageContent.new_with_preferred_size(COMMIT_SIDE,COMMIT_SIDE);
                             const rgba=GLib.Bytes.new_from_bytes(data,bytes+4+offset,frameBytes);
-                            guard(content.set_bytes(gpu,rgba,Cogl.PixelFormat.RGBA_8888_PRE,64,64,256),'finish upload');
+                            guard(content.set_bytes(gpu,rgba,Cogl.PixelFormat.RGBA_8888_PRE,COMMIT_SIDE,COMMIT_SIDE,COMMIT_SIDE*4),'finish upload');
                             frames.push(content);
                         }
                         pool.frames=frames;pool.generation=finish[0];
                     }
-                    this._finishFrames=finish&&width>=74&&H>=64?pool.frames:null;
+                    this._finishFrames=finish&&width>=74&&H>=COMMIT_SIDE?pool.frames:null;
                     this._height=H; this._center=center; this._body=body;
                     if(this._paging!==paging){
                         this._paging=paging;

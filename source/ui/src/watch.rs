@@ -12,7 +12,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn subscribe(root: &Path, scene: &str) -> Option<File> {
+fn active(root: &Path) -> String {
+    crate::theme::read(&root.join("active"), 96)
+        .unwrap_or_default()
+        .trim()
+        .to_owned()
+}
+
+fn subscribe(root: &Path) -> Option<(File, String)> {
     let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
     if fd < 0 {
         return None;
@@ -34,31 +41,35 @@ fn subscribe(root: &Path, scene: &str) -> Option<File> {
     add(root)?;
     let themes = root.join("themes");
     add(&themes)?;
-    let name = crate::theme::read(&root.join("active"), 96).unwrap_or_default();
-    let name = if scene.is_empty() { &name } else { scene };
-    if crate::theme::safe_name(name.trim()) {
-        let theme = themes.join(name.trim());
+    // Watch the parent before reading the selection so a concurrent switch is visible.
+    let id = active(root);
+    if crate::theme::safe_name(&id) {
+        let theme = themes.join(&id);
         add(&theme)?;
         let assets = theme.join("assets");
         if assets.is_dir() {
             add(&assets)?;
         }
     }
-    Some(file)
+    Some((file, id))
 }
 
 pub struct Watch {
     events: Option<File>,
+    pub id: String,
     pub due: Option<Instant>,
 }
 impl Watch {
-    pub fn new(root: &Path, scene: &str) -> Self {
-        let events = subscribe(root, scene);
+    pub fn new(root: &Path) -> Self {
+        let (events, id) = match subscribe(root) {
+            Some((file, id)) => (Some(file), id),
+            None => (None, active(root)),
+        };
         // Keep live editing available when the user's inotify quota is full.
         let due = events
             .is_none()
             .then(|| Instant::now() + Duration::from_secs(1));
-        Self { events, due }
+        Self { events, id, due }
     }
     pub fn wait(&mut self, sock: &UnixDatagram, due: Option<Instant>) -> io::Result<bool> {
         let pollfd = |fd| libc::pollfd {

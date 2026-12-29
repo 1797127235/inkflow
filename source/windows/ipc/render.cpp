@@ -1,3 +1,4 @@
+#include "../../bindings/generated/panel.h"
 #include "render.h"
 #include <cstring>
 
@@ -22,16 +23,14 @@ RenderPipe::Result RenderPipe::poll(HMODULE module, const Frame &page) {
     if (stage == Idle) {
         if (pipe == INVALID_HANDLE_VALUE)
             pipe = openPipe(module, true);
-        if (pipe == INVALID_HANDLE_VALUE || page.visual.empty() || page.theme.size() > 48 || page.visual.size() + page.theme.size() + 1 > 32768)
+        if (pipe == INVALID_HANDLE_VALUE || page.visual.empty() || page.visual.size() > 32768)
             return Failed;
         token = page.token;
         stage = Write;
-        length = DWORD(1 + page.theme.size() + page.visual.size());
+        length = DWORD(page.visual.size());
         request.resize(4 + length);
         std::memcpy(request.data(), &length, 4);
-        request[4] = static_cast<unsigned char>(page.theme.size());
-        std::memcpy(request.data() + 5, page.theme.data(), page.theme.size());
-        std::memcpy(request.data() + 5 + page.theme.size(), page.visual.data(), page.visual.size());
+        std::memcpy(request.data() + 4, page.visual.data(), page.visual.size());
         deadline = GetTickCount64() + 1500;
     }
     if (GetTickCount64() >= deadline)
@@ -69,7 +68,7 @@ RenderPipe::Result RenderPipe::poll(HMODULE module, const Frame &page) {
                 stage = Idle;
                 return Unchanged;
             }
-            if (length < 12 || length > 12 + 1200 * 10 + 1152 * 384 * 4)
+            if (length < 12 || length > 12 + PANEL_BANDS * 10 + PANEL_W * PANEL_H * 4)
                 return Failed;
             output.resize(length);
             stage = Pixels;

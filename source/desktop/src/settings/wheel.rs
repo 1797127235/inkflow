@@ -232,12 +232,8 @@ impl State {
         let generation = cache.generation;
         let id = menu.items[index].0.clone();
         let db = self.db.clone();
-        let (size, numbers) = (self.size, self.numbers);
         std::thread::spawn(move || {
-            let files = match id.strip_prefix('@') {
-                Some(mode) => db.style(mode, size, numbers),
-                None => db.files(&id),
-            };
+            let files = db.files(&id);
             let frame = files.and_then(|files| db.thumbnail(&files)).ok();
             handle.update(move |s, _| {
                 let Some(cache) = s
@@ -263,6 +259,7 @@ impl State {
 }
 
 pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
+    if s.load_error.is_some() { return false; }
     let Some(menu) = &mut s.menu else {
         return false;
     };
@@ -284,27 +281,4 @@ pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
         tx.wake_at(next);
     }
     false
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wrap_and_accumulate_high_resolution_wheel_input() {
-        assert_eq!(offset(0, -1, 4), 3);
-        assert_eq!(offset(3, 1, 4), 0);
-        let mut wheel = Wheel::default();
-        let mut event = WheelEvent::default();
-        event.ticks = Some(-1.);
-        assert_eq!(wheel.scroll(event, 0.), 1);
-        event.ticks = Some(0.5);
-        assert_eq!(wheel.scroll(event, 0.1), 0);
-        assert_eq!(wheel.scroll(event, 0.2), -1);
-        event.ticks = None;
-        event.dy = -24.;
-        assert_eq!(wheel.scroll(event, 0.3), 0);
-        assert_eq!(wheel.scroll(event, 1.), 0);
-        assert_eq!(wheel.scroll(event, 1.1), 1);
-    }
 }

@@ -15,6 +15,95 @@ const MAX_BYTES: usize = 512 * 1024;
 pub const PREFIX: &str = "assets/";
 pub const PACKAGE_LIMIT: u64 = 2_000_000;
 
+pub fn safe_name(s: &str) -> bool {
+    (1..=48).contains(&s.len())
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c))
+}
+pub fn module(s: &str) -> bool {
+    s.rsplit_once('.')
+        .is_some_and(|(stem, ext)| safe_name(stem) && matches!(ext, "ts" | "tsx"))
+}
+pub const MAX_MODULES: usize = 24;
+pub const MODULE_BYTES: usize = 65536;
+pub const TOTAL_BYTES: usize = 196608;
+pub const MANIFEST_BYTES: usize = 4096;
+
+pub fn read(p: &Path, limit: u64) -> Result<String, String> {
+    let m = p.symlink_metadata().map_err(|_| "E_MISSING")?;
+    if !m.is_file() || m.len() > limit {
+        return Err("E_FILE".into());
+    }
+    let mut text = String::new();
+    fs::File::open(p)
+        .map_err(|_| "E_OPEN")?
+        .take(limit + 1)
+        .read_to_string(&mut text)
+        .map_err(|_| "E_UTF8")?;
+    if text.len() as u64 > limit {
+        return Err("E_SIZE".into());
+    }
+    Ok(text)
+}
+fn validate_sources(files: &Value) -> Result<Value, &'static str> {
+    let map = files.as_object().ok_or("E_PACKAGE")?;
+    let raw = files["manifest.json"].as_str().filter(|s| s.len() <= MANIFEST_BYTES)
+        .ok_or("E_MANIFEST")?;
+    let manifest: Value = serde_json::from_str(raw).map_err(|_| "E_JSON")?;
+    if !manifest["name"].as_str().is_some_and(|s| !s.trim().is_empty() && s.len() <= 96) {
+        return Err("E_NAME");
+    }
+    if !files["index.tsx"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+        return Err("E_ENTRY");
+    }
+    let mut count = 0;
+    let mut total = 0;
+    for (name, value) in map {
+        if name.starts_with(PREFIX) || name == "manifest.json" { continue; }
+        if !module(name) { return Err("E_MODULE_NAME"); }
+        let text = value.as_str().ok_or("E_FILE")?;
+        count += 1;
+        total += text.len();
+        if count > MAX_MODULES || text.len() > MODULE_BYTES || total > TOTAL_BYTES {
+            return Err("E_PACKAGE_SIZE");
+        }
+    }
+    Ok(manifest)
+}
+
+pub fn sources(files: &Value) -> Result<(Value, Images), &'static str> {
+    let manifest = validate_sources(files)?;
+    let images = from_files(files, &manifest)?;
+    Ok((manifest, images))
+}
+
+pub fn directory(dir: &Path, previous: Option<&Images>) -> Result<(Value, Value, Images), String> {
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err("E_THEME_DIR".into());
+    }
+    let mut files = serde_json::Map::new();
+    let mut remaining = TOTAL_BYTES;
+    for item in fs::read_dir(dir).map_err(|_| "E_DIR")? {
+        let item = item.map_err(|_| "E_DIR")?;
+        let name = item.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name.ends_with(".d.ts")
+            || !(name.ends_with(".ts") || name.ends_with(".tsx")) {
+            continue;
+        }
+        // Bound disk IO before constructing the snapshot.
+        if files.len() >= MAX_MODULES { return Err("E_PACKAGE_SIZE".into()); }
+        let text = read(&item.path(), MODULE_BYTES.min(remaining) as u64)?;
+        remaining -= text.len();
+        files.insert(name, Value::String(text));
+    }
+    let raw = read(&dir.join("manifest.json"), MANIFEST_BYTES as u64)?;
+    files.insert("manifest.json".into(), Value::String(raw));
+    let files = Value::Object(files);
+    let manifest = validate_sources(&files)?;
+    let images = load(dir, &manifest, previous)?;
+    Ok((files, manifest, images))
+}
+
 fn names(manifest: &Value) -> Result<Vec<&str>, &'static str> {
     let Some(list) = manifest.get("assets") else {
         return Ok(Vec::new());

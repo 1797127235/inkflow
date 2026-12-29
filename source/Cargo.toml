@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "desktop", "ui", "sound"]
+members = ["core", "rime", "desktop", "ui", "sound", "voice"]
 exclude = ["rune", "psychoscript", "bindings/tools"]
 resolver = "3"
 

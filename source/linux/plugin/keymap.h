@@ -21,10 +21,12 @@ template <typename Key> class Keymap {
         auto time = std::filesystem::last_write_time(file, ec);
         if (loaded && stamp == time)
             return;
-        std::ifstream stream(ec ? base + "/app/shortcuts.conf" : file);
+        std::ifstream stream(file);
+        keys.clear();
+        pending = "raw";
+        loaded = false;
         if (!stream)
             return;
-        keys.clear();
         stamp = time;
         loaded = true;
         std::string line;

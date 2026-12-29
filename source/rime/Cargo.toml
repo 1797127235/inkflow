@@ -1,0 +1,17 @@
+[package]
+name = "inkflow-schema"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lib]
+path = "schema.rs"
+
+[[bin]]
+name = "inkflow-variants"
+path = "variants.rs"
+
+[dependencies]
+anyhow = "1"
+serde_json.workspace = true
+yaml-rust2 = { version = "=0.10.4", default-features = false }

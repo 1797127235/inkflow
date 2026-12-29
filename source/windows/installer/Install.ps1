@@ -3,7 +3,8 @@ $ErrorActionPreference = 'Stop'
 if ([IntPtr]::Size -ne 8 -or $env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Use x64 PowerShell.' }
 $dest = Join-Path $env:ProgramFiles 'InkFlow-Preview'
 if (Test-Path -LiteralPath $dest) { throw "Uninstall the previous preview first. Directory already exists at $dest" }
-$files = @('InkFlow.exe', 'InkFlow-TIP.dll', 'Check-Apps.ps1', 'Check-Browser.html', 'InkFlow-Host.exe', 'InkFlow-Panel.exe', 'InkFlow-Settings.exe', 'InkFlow-MCP.exe', 'InkFlow-Dict.exe', 'Settings.ps1', 'sdk', 'app', 'source', 'Theme.ps1', 'examples', 'themes', 'resources', 'licenses', 'README.md', 'Start.ps1', 'Uninstall.ps1')
+$files = @() # PACKAGE_FILES
+if (!$files.Count) { throw 'Use the packaged installer.' }
 foreach ($item in $files) {
     if (!(Test-Path -LiteralPath (Join-Path $PSScriptRoot $item))) { throw "Missing $item" }
 }
@@ -11,7 +12,9 @@ $createdMenu = $false
 New-Item -ItemType Directory -Path $dest | Out-Null
 try {
     foreach ($item in $files) {
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $item) -Destination $dest -Recurse
+        $target = Join-Path $dest $item
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot $item) -Destination $target
     }
     Set-Content -LiteralPath "$dest/.inkflow-preview" -Value 'InkFlow-TIP-x64-v1' -Encoding Ascii
     $shell = New-Object -ComObject WScript.Shell

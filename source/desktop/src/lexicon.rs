@@ -1,13 +1,16 @@
-//! The dictionary remains owned by the native water-sequoia engine.
 use super::*;
-use std::{
-    collections::HashSet,
-    process::{Command, Stdio},
-};
+use std::process::{Command, Stdio};
 
-pub fn vocabulary(text: &str) -> Result<String> {
-    let mut out = String::new();
-    let mut seen = HashSet::new();
+pub fn words(v: &V) -> String {
+    v.as_object()
+        .unwrap()
+        .iter()
+        .map(|(key, value)| format!("{key} {}\n", value.as_str().unwrap_or_default()))
+        .collect()
+}
+
+fn vocabulary(text: &str) -> Result<V> {
+    let mut out = serde_json::Map::new();
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -19,44 +22,33 @@ pub fn vocabulary(text: &str) -> Result<String> {
             .context(err.clone())?;
         let v = v.trim();
         ensure!(
-            (1..=32).contains(&k.len())
-                && k.bytes().all(|c| c.is_ascii_lowercase())
-                && seen.insert(k)
-                && seen.len() <= 500
-                && !v.is_empty()
-                && v.len() <= 160
-                && !v.contains('|')
-                && !v.chars().any(char::is_control),
+            collections::valid_phrase(k, v)
+                && !out.contains_key(k)
+                && out.len() < collections::MAX_PHRASES,
             "{err}"
         );
-        out += &format!("{k} {v}\n");
+        out.insert(k.to_owned(), json!(v));
     }
-    Ok(out)
+    Ok(V::Object(out))
 }
 fn kind(v: &V) -> &str {
     v["kind"].as_str().unwrap_or("")
-}
-fn identity(row: &V) -> (String, String, String) {
-    (
-        kind(row).to_owned(),
-        row["key"]
-            .as_str()
-            .unwrap_or("")
-            .to_lowercase()
-            .replace('\'', " ")
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join("'"),
-        row["value"].as_str().unwrap_or("").to_owned(),
-    )
 }
 fn parse_row(line: &str) -> V {
     let cells: Vec<_> = line.split('\t').map(str::trim).collect();
     if !(2..=3).contains(&cells.len()) {
         return V::Null;
     }
-    if cells.len() == 3 && matches!(cells[0], "quick" | "pinyin" | "english") {
+    if cells.len() == 3 && matches!(cells[0], "pinyin" | "english") {
         return json!({"kind":cells[0],"key":cells[1],"value":cells[2]});
+    }
+    // Accept numeric dictionary weights without treating other three-column
+    // records as direct-output entries. Ranking belongs to Rime.
+    if cells.len() == 3 {
+        let weight = cells[2].strip_suffix('%').unwrap_or(cells[2]);
+        if cells[0] == "quick" || !weight.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.) {
+            return V::Null;
+        }
     }
     let (mut word, mut code) = (cells[0], cells[1]);
     if code.chars().all(|c| ('㐀'..='鿿').contains(&c)) {
@@ -75,13 +67,10 @@ fn parse_row(line: &str) -> V {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let mut row = json!({"kind":"pinyin","key":key,"value":word});
-    if let Some(w) = cells.get(2).and_then(|s| s.parse::<u32>().ok()) {
-        row["weight"] = json!(w.clamp(1, 100_000_000));
-    }
-    row
+    // An explicit direct-output pack stores code and text only.
+    json!({"kind":"pinyin","key":key,"value":word})
 }
-pub fn import(path: &Path, existing: &[V]) -> Result<(Vec<V>, usize)> {
+pub(super) fn import_rows(path: &Path) -> Result<Vec<V>> {
     let raw = read(path, 8 * 1024 * 1024)?;
     let mut text = raw.trim_start_matches('\u{feff}').trim_start();
     let rows: Vec<V> = if text.starts_with('[') {
@@ -96,37 +85,28 @@ pub fn import(path: &Path, existing: &[V]) -> Result<(Vec<V>, usize)> {
             .map(parse_row)
             .collect()
     };
-    let n = rows.len();
-    ensure!(n <= 10000, "每次最多导入 10000 条");
-    let mut seen: HashSet<_> = existing.iter().map(identity).collect();
-    let result: Vec<_> = rows
-        .into_iter()
-        .filter(|r| {
-            let key = identity(r);
-            matches!(kind(r), "pinyin" | "english" | "quick")
-                && !key.1.is_empty()
-                && !key.2.trim().is_empty()
-                && seen.insert(key)
-        })
-        .map(|mut r| {
-            r.as_object_mut()
-                .unwrap()
-                .retain(|k, _| matches!(k.as_str(), "kind" | "key" | "value" | "weight"));
-            r
-        })
-        .collect();
-    let skipped = n - result.len();
-    Ok((result, skipped))
+    ensure!(
+        rows.len() <= collections::MAX_ENTRIES,
+        "每次最多导入 10000 条"
+    );
+    Ok(rows)
 }
+
+pub(super) fn supported(row: &V) -> bool {
+    matches!(kind(row), "pinyin" | "english")
+}
+
 impl Store {
-    pub fn vocabulary(&self) -> String {
-        read(&self.home.join("vocabulary.txt"), 256000)
-            .ok()
-            .and_then(|s| vocabulary(&s).ok())
-            .unwrap_or_default()
+    pub(super) fn vocabulary(&self) -> Result<V> {
+        let path = self.home.join("vocabulary.txt");
+        if !path.try_exists()? {
+            return Ok(json!({}));
+        }
+        vocabulary(&read(&path, 256_000).context("无法读取 vocabulary.txt")?).context("vocabulary.txt 格式无效")
     }
+
     pub fn save_vocab(&self, before: &V, text: &str) -> Result<()> {
-        self.save_phrases(before, &collections::phrase_map(&vocabulary(text)?))
+        self.save_phrases(before, &vocabulary(text)?)
     }
 
     // Both maps cover the same edit scope (the whole table or one row).
@@ -138,7 +118,7 @@ impl Store {
             return Ok(());
         }
         let _guard = self.lock()?;
-        let current = self.prefs();
+        let current = self.prefs()?;
         for (key, desired) in delta.as_object().unwrap() {
             let actual = &current["phrases"][key];
             ensure!(
@@ -146,10 +126,10 @@ impl Store {
                 locale::message("短语 {} 已在别处修改，请保留草稿并重新打开", &[&key])
             );
         }
-        self.patch(&json!({"phrases":delta}), false, false, false)?;
+        self.patch_from(current, &json!({"phrases":delta}), false, false, false)?;
         Ok(())
     }
-    pub fn dictionary(&self, request: V) -> Result<V> {
+    pub(super) fn run_dictionary(&self, request: V, profile: &Path) -> Result<V> {
         let root = self.active_root();
         #[cfg(windows)]
         let mut command = {
@@ -157,7 +137,7 @@ impl Store {
             let mut cmd = Command::new(root.join("InkFlow-Dict.exe"));
             cmd.creation_flags(0x08000000)
                 .arg(root.join("resources"))
-                .arg(self.base.join("user"));
+                .arg(profile);
             cmd
         };
         #[cfg(not(windows))]
@@ -166,7 +146,7 @@ impl Store {
             cmd.arg("30")
                 .arg(root.join("lib/inkflow-dict"))
                 .arg(root.join("resources"))
-                .arg(self.base.with_file_name("inkflow-user"));
+                .arg(profile);
             cmd
         };
         let mut proc = command
@@ -185,78 +165,4 @@ impl Store {
         );
         Ok(serde_json::from_slice(&out.stdout)?)
     }
-    pub fn edit_dict(&self, req: V) -> Result<()> {
-        self.dictionary(req)?;
-        self.refresh_dict()
-    }
-    pub fn batch(&self, rows: &[V], remove: bool) -> Result<u64> {
-        if remove {
-            self.save(&format!("backups/words-{}.json", timestamp()), &json!(rows))?;
-        }
-        let mut n = 0;
-        for part in rows.chunks(500) {
-            n += self
-                .dictionary(json!({"action":if remove{"prune"}else{"import"},"rows":part}))?
-                .as_u64()
-                .unwrap_or(0);
-        }
-        self.refresh_dict()?;
-        Ok(n)
-    }
-    pub fn restore_weights(&self, rows: &[V]) -> Result<u64> {
-        let current = self.dictionary(json!({"action":"learned"}))?;
-        self.save(
-            &format!("backups/weights-{}.json", timestamp()),
-            &weights_file(&current),
-        )?;
-        let mut done = 0;
-        for part in rows.chunks(100) {
-            let result = self.dictionary(json!({"action":"restore-weights","rows":part}));
-            // Also reload a partially applied batch on subprocess failure.
-            if result.is_err() {
-                self.refresh_dict()?;
-            }
-            done += result?.as_u64().context("词频响应无效")?;
-        }
-        self.refresh_dict()?;
-        Ok(done)
-    }
-    fn refresh_dict(&self) -> Result<()> {
-        let _guard = self.lock()?;
-        self.publish(&self.prefs(), &json!({"settings":{}}))
-    }
-}
-
-pub fn weights_file(rows: &V) -> V {
-    json!({"format":"inkflow-weights-1","rows":rows})
-}
-
-pub fn parse_weights(raw: &str) -> Result<V> {
-    let mut file: V = serde_json::from_str(raw)?;
-    ensure!(
-        file["format"] == "inkflow-weights-1",
-        "请选择 InkFlow 词频备份"
-    );
-    let rows = file["rows"].as_array().context("无效词频备份")?;
-    ensure!(
-        !rows.is_empty() && rows.len() <= 10000,
-        "每次可恢复 1 到 10000 条词频"
-    );
-    let mut seen = HashSet::new();
-    for r in rows {
-        let (_, k, v) = identity(r);
-        ensure!(
-            r["kind"] == "pinyin"
-                && !k.is_empty()
-                && k.len() <= 160
-                && v.chars().count() > 1
-                && v.len() <= 256
-                && seen.insert((k, v))
-                && r["weight"]
-                    .as_u64()
-                    .is_some_and(|n| (1..=100_000_000).contains(&n)),
-            "词频备份含无效或重复词条"
-        );
-    }
-    Ok(file["rows"].take())
 }

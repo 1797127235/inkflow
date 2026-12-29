@@ -1,5 +1,81 @@
 use super::*;
+use std::collections::HashMap;
 use zbus::blocking::{Connection, Proxy};
+use zbus::zvariant::OwnedValue;
+
+// The running controller includes Fcitx defaults omitted from its config file.
+// Match the global key lists checked by Shortcuts::reserved in the plugin.
+fn global_shortcuts() -> Result<Vec<String>> {
+    type Map = HashMap<String, OwnedValue>;
+    type ConfigType = (String, Vec<(String, String, String, OwnedValue, Map)>);
+    let conn = bus()?;
+    let proxy = Proxy::new(
+        &conn,
+        "org.fcitx.Fcitx5",
+        "/controller",
+        "org.fcitx.Fcitx.Controller1",
+    )?;
+    let (root, _): (OwnedValue, Vec<ConfigType>) =
+        proxy.call("GetConfig", &("fcitx://config/global",))?;
+    let mut config = Map::try_from(root)?;
+    let mut hotkeys = Map::try_from(config.remove("Hotkey").context("Hotkey")?)?;
+    let mut keys = Vec::new();
+    for name in [
+        "TriggerKeys",
+        "AltTriggerKeys",
+        "ActivateKeys",
+        "DeactivateKeys",
+        "EnumerateForwardKeys",
+        "EnumerateBackwardKeys",
+        "EnumerateGroupForwardKeys",
+        "EnumerateGroupBackwardKeys",
+        "TogglePreedit",
+    ] {
+        if let Some(value) = hotkeys.remove(name)
+            && let Ok(list) = Map::try_from(value)
+        {
+            keys.extend(list.into_values().filter_map(|v| String::try_from(v).ok()));
+        }
+    }
+    Ok(keys)
+}
+
+fn normalized_chord(chord: &str) -> String {
+    // Fcitx serializes Shift before Super. InkFlow uses the opposite order.
+    let lower = chord.to_ascii_lowercase();
+    let mut parts: Vec<_> = lower.split('+').collect();
+    parts.sort_unstable();
+    parts.join("+")
+}
+
+fn check_bindings(changes: &V, reserved: &[String]) -> Result<()> {
+    let reserved: Vec<_> = reserved.iter().map(|s| normalized_chord(s)).collect();
+    for (action, value) in changes.as_object().context("快捷键不完整")? {
+        let binding = value.as_str().context("快捷键不完整")?;
+        if action == "pending" || binding.is_empty() {
+            continue;
+        }
+        // The default language switch works when either Shift key is free.
+        if binding
+            .split(',')
+            .all(|chord| reserved.contains(&normalized_chord(chord)))
+        {
+            bail!(locale::message(
+                "Fcitx5 已占用 {}，请换一个按键或先修改 Fcitx5 全局快捷键",
+                &[&binding],
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_shortcuts(changes: &V) -> Result<()> {
+    // The settings center is also usable outside a running Fcitx session.
+    if let Ok(reserved) = global_shortcuts() {
+        check_bindings(changes, &reserved)?;
+    }
+    Ok(())
+}
 
 fn bus() -> Result<Connection> {
     let path = format!("/run/user/{}/bus", unsafe { libc::getuid() });

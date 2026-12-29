@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(inkflow_rime LANGUAGES CXX)
+add_executable(inkflow-rime main.cpp utf8.manifest)
+target_compile_features(inkflow-rime PRIVATE cxx_std_17)
+target_include_directories(inkflow-rime PRIVATE "${RIME_DIR}/include")
+target_link_libraries(inkflow-rime PRIVATE "${RIME_DIR}/lib/rime.lib")

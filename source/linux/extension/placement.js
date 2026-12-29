@@ -1,17 +1,3 @@
-// Pure functions, shared between a future GNOME Shell bridge and offline GJS checks.
-// Input kinds encode provenance; do not guess the coordinate basis from a desktop name.
-export function chooseRoute(c) {
-    if (!c.focused || c.locked || c.secret || c.empty) return 'hide';
-    if (!c.rendererReady || c.systemUi) return 'standard';
-    if (c.frontend === 'wayland_v2' && c.sameDisplay && c.popupReady)
-        return 'ime-popup-v2';
-    if (c.frontend === 'wayland' && c.sameDisplay && c.overlayReady)
-        return 'ime-overlay-v1';
-    if (c.shellReady && c.windowMatched && c.anchorTrusted) return 'gnome';
-    if (c.xClient && c.rootAnchorTrusted) return 'x11';
-    return 'standard';
-}
-
 function valid(r) {
     return r && [r.x,r.y,r.width,r.height].every(Number.isFinite) &&
         r.width >= 0 && r.height >= 0;

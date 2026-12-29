@@ -1,7 +1,7 @@
 // The editor uses a different process from the live compositor. Each request is one
 // JSON line. The reply is a JSON line followed by tightly packed premultiplied RGBA.
 use crate::theme::Bundle;
-use inkflow_panel::join::{Activity, Page, Panel, W};
+use inkflow_panel::join::{Activity, MAX_CANDIDATES, Page, Panel, W};
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -17,7 +17,7 @@ impl Studio {
     fn render(&mut self, v: &Value) -> Result<(Value, Vec<u8>), String> {
         let words = v["words"]
             .as_array()
-            .filter(|ws| (1..=9).contains(&ws.len()))
+            .filter(|ws| (1..=MAX_CANDIDATES).contains(&ws.len()))
             .ok_or("E_WORDS")?
             .iter()
             .map(|w| {

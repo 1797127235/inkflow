@@ -4,15 +4,14 @@ use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-// Match only known platform-specific fields when reading a Linux profile.
-// Leave unknown fields for the strict shared profile validator to reject.
+// Limit the Windows registry to the options supported by TSF.
 pub fn omit_unsupported(reg: &mut V) {
-    for key in ["reselect", "surrounding", "paths", "numbers"] {
+    for key in ["reselect", "paths", "numbers"] {
         if let Some(settings) = reg["settings"].as_object_mut() {
             settings.remove(key);
         }
     }
-    for key in ["traditional", "width", "emoji", "reselect"] {
+    for key in ["width", "reselect"] {
         if let Some(keys) = reg["shortcuts"].as_object_mut() {
             keys.remove(key);
         }
@@ -34,6 +33,8 @@ pub fn vk(key: &str) -> u32 {
         "Shift_R" => 0xa1,
         "Control_L" => 0xa2,
         "Control_R" => 0xa3,
+        "Alt_L" => 0xa4,
+        "Alt_R" => 0xa5,
         "space" => 32,
         "period" => 0xbe,
         "comma" => 0xbc,
@@ -91,28 +92,17 @@ pub fn keymap(keys: &V) -> Result<String> {
 }
 
 impl Store {
-    pub fn open() -> Result<Self> {
+    pub fn locate() -> Result<Self> {
         let root = env::current_exe()?
             .parent()
             .context("程序目录无效")?
             .to_owned();
-        let base = PathBuf::from(env::var_os("LOCALAPPDATA").context("未找到 LOCALAPPDATA")?)
-            .join("InkFlow");
-        ensure!(base.is_absolute(), "用户目录无效");
+        let base = preferences::data_dir().context("用户目录无效")?;
         Ok(Self {
             root,
-            home: base.join("studio"),
+            home: base.join(preferences::STUDIO),
             base,
         })
-    }
-    pub fn initialize(&self) -> Result<()> {
-        ensure!(self.installed(), "请使用完整的 InkFlow 程序目录");
-        let _guard = self.lock()?;
-        let path = self.home.join("keys.conf");
-        if !path.exists() {
-            put(&path, keymap(&self.prefs()["shortcuts"])?)?;
-        }
-        Ok(())
     }
     pub fn installed(&self) -> bool {
         self.root.join("InkFlow-Panel.exe").is_file()
@@ -130,6 +120,7 @@ impl Store {
             .write(true)
             .open(self.home.join("preferences.lock"))?;
         f.lock()?;
+        self.recover_publication()?;
         Ok(f)
     }
     pub fn mcp_path(&self) -> PathBuf {

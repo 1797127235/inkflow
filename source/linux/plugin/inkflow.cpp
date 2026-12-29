@@ -84,7 +84,7 @@ struct State final : InputContextProperty, DirectInput {
             return 0;
         return (offset ? 1u : 0u) | (hasNext ? 2u : 0u);
     }
-    bool custom = false, waiting = false, english = false, chinese = true;
+    bool custom = false, waiting = false, suspended = false, english = false, chinese = true;
     std::array<uint32_t, PANEL_MAX_CANDIDATES> actions{};
     KeySym tap = FcitxKey_None;
     uint64_t tapTime = 0;
@@ -149,7 +149,7 @@ struct State final : InputContextProperty, DirectInput {
         token = 0;
         offset = selected = view = caret = focusEnd = 0;
         hasNext = false;
-        custom = waiting = false;
+        custom = waiting = suspended = false;
         preeditOrigin = Rect();
     }
 };
@@ -255,6 +255,10 @@ class Engine final : public InputMethodEngineV3 {
     std::unique_ptr<EventSourceTime> deadline, idle, retry, startup, reap, resume, rebind;
     std::vector<pid_t> exiting;
     State *state(InputContext *ic) { return ic->propertyFor(&props); }
+    uint32_t nextView() {
+        if (++counter == 0) ++counter;
+        return counter;
+    }
     bool valid(InputContext *ic) {
         return ic && active.get() == ic && ic->hasFocus() && !secret(ic) &&
                inst->inputMethod(ic) == "inkflow";
@@ -280,7 +284,6 @@ class Engine final : public InputMethodEngineV3 {
         if (deadline)
             deadline->setEnabled(false);
         if (bound && !shell.empty()) {
-            // Keep Hide unconditional so older extensions also dismiss the page.
             if (committed && committed == feedbackView) {
                 auto finish = bus->createMethodCall(shell.c_str(), path, iface, "Commit");
                 finish << committed;
@@ -292,6 +295,21 @@ class Engine final : public InputMethodEngineV3 {
         }
         if (workerReady)
             writeWorker("H");
+    }
+    void suspendPanel(uint32_t view) {
+        auto *ic = active.get();
+        if (!view || !valid(ic)) return;
+        auto *s = state(ic);
+        if (!s->custom || s->view != view || s->rows.empty()) return;
+        // Invalidate queued frames and clicks, but leave the Rime page, token
+        // and client preedit intact. Do not expose a fallback list on movement.
+        s->suspended = true;
+        s->custom = s->waiting = false;
+        s->view = nextView();
+        s->preeditOrigin = Rect();
+        ic->inputPanel().setCustomInputPanelCallback(nullptr);
+        ic->inputPanel().setCandidateList(nullptr);
+        hide();
     }
     // Leave preedit strictly for the spelling. While Rune or the caret is
     // unavailable, Fcitx owns the candidate list. Reclaim only the latest
@@ -503,7 +521,7 @@ class Engine final : public InputMethodEngineV3 {
         auto next = std::move(pending);
         next->io.reset();
         auto *ic = active.get();
-        if (valid(ic) && !state(ic)->rows.empty() && !state(ic)->choice.nativePanel) {
+        if (valid(ic) && !state(ic)->suspended && !state(ic)->rows.empty() && !state(ic)->choice.nativePanel) {
             // After Bind, resumePanel will publish only the newest focused page.
             state(ic)->waiting = true;
             state(ic)->custom = false;
@@ -778,8 +796,7 @@ class Engine final : public InputMethodEngineV3 {
         panel.reset();
         auto *s = state(ic);
         if (pluginTask.custom() && canDraw(ic)) {
-            if (++counter == 0) ++counter;
-            s->view = counter;
+            s->view = nextView();
             s->custom = true;
             s->offset = s->selected = 0;
             s->panelData = "[" + pluginTask.details() + ",[],[]]";
@@ -889,9 +906,8 @@ class Engine final : public InputMethodEngineV3 {
         if (!valid(ic))
             return;
         State *s = state(ic);
-        if (++counter == 0)
-            ++counter;
-        s->view = counter;
+        s->view = nextView();
+        if (s->rows.empty()) s->suspended = false;
         auto &p = ic->inputPanel();
         p.reset();
         if (s->raw.empty())
@@ -919,7 +935,7 @@ class Engine final : public InputMethodEngineV3 {
             p.setClientPreedit(t);
         else
             p.setPreedit(t);
-        if (!s->rows.empty()) {
+        if (!s->rows.empty() && !s->suspended) {
             if (timedView)
                 ++health.skipped;
             const bool draw = canDraw(ic);
@@ -1153,6 +1169,9 @@ class Engine final : public InputMethodEngineV3 {
         const auto committed = !commit.empty() && !*frame.raw && s->custom && current == s->view
                                    ? current : 0;
         s->update(frame);
+        // A service reply may update the page while hidden. Only a new input
+        // action may reopen it, never a poll or a cursor notification.
+        if (key != INK_POLL && frame.handled) s->suspended = false;
         if (!commit.empty()) {
             s->numeric = std::isdigit(static_cast<unsigned char>(commit.back()));
             s->history = true;
@@ -1533,7 +1552,11 @@ class Engine final : public InputMethodEngineV3 {
             }
             if (m.interface() != iface || shell.empty() || m.sender() != shell)
                 return false;
-            if (m.member() == "Pointer" && m.signature() == "uudddd") {
+            if (m.member() == "Suspend" && m.signature() == "u") {
+                uint32_t id;
+                m >> id;
+                suspendPanel(id);
+            } else if (m.member() == "Pointer" && m.signature() == "uudddd") {
                 uint32_t id, kind;
                 double x,y,dx,dy;
                 m >> id >> kind >> x >> y >> dx >> dy;

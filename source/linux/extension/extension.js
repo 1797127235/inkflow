@@ -7,6 +7,7 @@ import Mtk from 'gi://Mtk';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
+import Meta from 'gi://Meta';
 import {W as maxWidth,H as maxHeight,SLOT_PADDING,SLOTS,BANDS,REGION,
     COMMIT_BYTES,COMMIT_SIDE,COMMIT_FRAMES,CAN_EDGE,CAN_REMOVE,FIRST,LAST,REMOVE} from './bounds.js';
 import {WindowRequests} from './windows.js';
@@ -36,6 +37,7 @@ export default class InkFlowExtension extends Extension {
     enable(){
         this._alive=true;
         this._serial=0;this._latest=0;this._shown=0;this._pending=0;
+        this._moving=null;this._suspended=0;
         this._owner=null;this._signals=[];this._windowSignals=[];
         this._panel=new Surface({reactive:true,visible:false,name:'inkflow-candidates'});
         this._panel.boxes=[];
@@ -93,6 +95,16 @@ export default class InkFlowExtension extends Extension {
                 return Clutter.EVENT_STOP;
             }
             return this._pointer(e,this._button===3?6:this._button===2?9:2);
+        });
+        this._on(global.display,'grab-op-begin',(display,win,op)=>{
+            if(!win||(win!==display.focus_window&&win!==this._win))return;
+            if(op!==Meta.GrabOp.MOVING&&op!==Meta.GrabOp.MOVING_UNCONSTRAINED&&
+               op!==Meta.GrabOp.KEYBOARD_MOVING)return;
+            this._moving=win;
+            this._suspend(this._latest);
+        });
+        this._on(global.display,'grab-op-end',(_,win)=>{
+            if(win===this._moving)this._moving=null;
         });
         this._on(global.display,'notify::focus-window',()=>this._hide());
         this._on(Main.overview,'showing',()=>this._hide());
@@ -223,6 +235,12 @@ export default class InkFlowExtension extends Extension {
             return GLib.SOURCE_CONTINUE;
         });
     }
+    _suspend(seq){
+        this._hide();
+        if(!seq||seq===this._suspended)return;
+        this._suspended=seq;
+        this._send('Suspend',new GLib.Variant('(u)',[seq]));
+    }
     _hide(){
         if(this._finishTimer){GLib.Source.remove(this._finishTimer);this._finishTimer=0;}
         this._commit=0;this._finishFrames=null;
@@ -235,6 +253,7 @@ export default class InkFlowExtension extends Extension {
     }
     _reset(){
         this._hide();
+        this._suspended=0;
         this._cancel?.cancel();this._cancel=null;
         if(this._input&&!this._input.has_pending())this._input.close(null);
         this._input=null;this._pending=0;this._pool=null;
@@ -325,6 +344,11 @@ export default class InkFlowExtension extends Extension {
             }
             const [seq,slot,width,body,...anchor]=a;
             guard(m==='Present'&&!this._pending&&slot<SLOTS&&width>0&&width<=maxWidth&&body.length<31000,'bad frame');
+            // A frame may already be on the bus when the grab starts or ends.
+            // Acknowledge it without uploading or triggering the native fallback.
+            if(this._moving&&this._moving===global.display.focus_window)this._suspend(seq);
+            if(seq===this._suspended){done();return;}
+            this._suspended=0;
             if(this._finishTimer)this._hide();
             this._window();this._anchor=anchor;
             const {bands,h:H,center,actions,paging=0,finish}=JSON.parse(body);
@@ -385,6 +409,7 @@ export default class InkFlowExtension extends Extension {
         }catch(e){this._hide();error(e);}
     }
     disable(){
+        this._moving=null;
         this._alive=false;this._send('Disconnected');this._reset();
         this._localeMonitor?.cancel();
         if(this._watch)Gio.bus_unwatch_name(this._watch);

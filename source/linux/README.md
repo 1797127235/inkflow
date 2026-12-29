@@ -76,7 +76,9 @@ Fcitx5 在同步提交返回后重新核对上下文和代次。IBus 在引擎�
 
 [独立窗口](../ui/src/window_wayland.rs)使用 Rune 的 Wayland 表面和 D-Bus 连接。[Shell 扩展](extension/windows.js)对 ConfigureWindow 单独核对总线发送进程、窗口 PID 与实例标识，按需调用 Mutter 的定位、置顶及窗口列表接口。只处理请求进程自己的窗口。这个入口不需要候选令牌，也没有候选提交权。桌面拒绝请求或尚未载入扩展时，查看 `window(surface,"state").desktop`。窗口可使用 Rune 的系统拖动区，Wayland 不保证交互时保持原焦点。
 
-[扩展清单](extension/metadata.json)的版本号与 [Rune 界面 API](../bindings/spec/protocol.json) 分别维护，本版分别为 7 和 4。[Fcitx5 插件](plugin/inkflow.cpp)通过 D-Bus 的 `Bind` 发送共享内存文件描述符，[扩展](extension/extension.js)按槽位大小和数量校验缓冲区。更新共享内存布局时，插件、面板和扩展必须一起更新。
+[扩展清单](extension/metadata.json)的版本号与 [Rune 界面 API](../bindings/spec/protocol.json) 分别维护，本版分别为 8 和 4。[Fcitx5 插件](plugin/inkflow.cpp)通过 D-Bus 的 `Bind` 发送共享内存文件描述符，[扩展](extension/extension.js)按槽位大小和数量校验缓冲区。更新共享内存布局时，插件、面板和扩展必须一起更新。
+
+移动当前窗口时，扩展通过 Mutter 的 `grab-op-begin` 隐藏候选窗，并将 `Suspend` 和视图序号发给 Fcitx5。插件核对发送方、焦点和视图，停掉该页动画，保留 Rime 会话和客户端预编辑。结束移动、光标更新和异步结果均不会重新显示候选。下一次有效输入按最新光标位置发布新视图。实际失焦仍按原规则清理会话。
 
 在 GNOME Shell 50.1 Wayland 上，替换磁盘文件后，当前会话可能继续运行旧扩展。按[使用指南](../../docs/GUIDE.md#确认-gnome-扩展已更新)核对加载版本，并在注销重登后检查 `ready` 和 `bound`。渲染进程可以先于扩展连接就绪。只有两项均为 1，才能确认候选窗链路已连接。[实机记录](../../docs/VERIFICATION.md#linux-桌面连接检查)
 

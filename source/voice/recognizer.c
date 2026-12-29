@@ -5,17 +5,17 @@
 typedef const SherpaOnnxOnlineRecognizer Model;
 typedef const SherpaOnnxOnlineStream Stream;
 
-Model *voice_model(void) {
+Model *voice_model(const char *const *paths) {
     SherpaOnnxOnlineRecognizerConfig c = {0};
     c.feat_config.sample_rate = 16000;
     c.feat_config.feature_dim = 80;
-    c.model_config.transducer.encoder = "encoder.int8.onnx";
-    c.model_config.transducer.decoder = "decoder.onnx";
-    c.model_config.transducer.joiner = "joiner.int8.onnx";
-    c.model_config.tokens = "tokens.txt";
+    c.model_config.transducer.encoder = paths[0];
+    c.model_config.transducer.decoder = paths[1];
+    c.model_config.transducer.joiner = paths[2];
+    c.model_config.tokens = paths[3];
     c.model_config.model_type = "zipformer2";
     c.model_config.modeling_unit = "bpe";
-    c.model_config.bpe_vocab = "bpe.vocab";
+    c.model_config.bpe_vocab = paths[4];
     c.model_config.provider = "cpu";
     c.model_config.num_threads = 4;
     c.decoding_method = "modified_beam_search";

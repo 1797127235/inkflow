@@ -114,7 +114,7 @@ fn button(title: &str, primary: bool, cb: impl Fn(&mut State, &mut Tx) + 'static
 pub fn toggle(key: &str, enabled: bool, on: bool, act: impl Fn(&mut State) + 'static) -> El {
     let name = match key {
         "show" => "显示序号",
-        "enabled" => "MCP 服务",
+        "enabled" => "AI 管理（MCP 和 CLI）",
         _ => REG["settings"][key]["title"]
             .as_str()
             .or_else(|| REG["permissions"][key].as_str())

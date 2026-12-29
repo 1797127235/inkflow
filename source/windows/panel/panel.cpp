@@ -8,38 +8,11 @@
 
 namespace {
 constexpr unsigned frameBytes = PANEL_COMMIT_BYTES;
-constexpr int pagerWidth = 62, pagerHeight = 32, pagerGap = 5;
-// Paint outside the unmodified theme surface, in the same logical coordinates as hit().
-void paintPager(unsigned char *dst, SIZE size, int w, int h, const Frame &page) {
-    const double sx = double(w) / size.cx, sy = double(h) / size.cy;
-    const int left = w - pagerWidth, top = (h - pagerHeight) / 2;
-    for (int j = int(top / sy); j < size.cy && j * sy < top + pagerHeight; ++j) {
-        for (int i = int(left / sx); i < size.cx; ++i) {
-            double x = (i + .5) * sx - left, y = (j + .5) * sy - top;
-            double dx = std::max(0., std::abs(x - 31) - 19);
-            double dy = std::max(0., std::abs(y - 16) - 4);
-            double edge = std::sqrt(dx*dx + dy*dy) - 12;
-            if (edge >= .5) continue;
-            bool prev = x < 31;
-            double arrow = std::abs((prev ? 16-x : x-46) - 2.5 + std::abs(y-16));
-            double ink = std::clamp(1.9 - std::max(arrow, std::abs(y-16)-4.2), 0., 1.);
-            double alpha = std::clamp(.5-edge, 0., 1.);
-            double fg = (prev ? page.hasPrev : page.hasNext) ? 255 : 108;
-            double bg = 37 + 42 * std::clamp(edge+1.5, 0., 1.);
-            auto p = dst + (j * size.cx + i) * 4;
-            p[0] = static_cast<unsigned char>(((bg+5)*(1-ink)+fg*ink)*alpha);
-            p[1] = p[2] = static_cast<unsigned char>((bg*(1-ink)+fg*ink)*alpha);
-            p[3] = static_cast<unsigned char>(255*alpha);
-        }
-    }
-}
 // Render transparent pixels at the DPI of the editor, without changing its
 // process-wide awareness. Interpolate premultiplied components, including alpha.
-bool upload(HWND hwnd, POINT at, SIZE size, const unsigned char *pixels, int width, int h, const Frame &page) {
-    const bool pager = page.hasPrev || page.hasNext;
-    const int w = width - (pager ? pagerGap + pagerWidth : 0);
-    const int body = MulDiv(w, size.cx, width);
-    if (body < 1 || (pager && h < pagerHeight)) return false;
+bool upload(HWND hwnd, POINT at, SIZE size, const unsigned char *pixels, int w, int h) {
+    const int body = size.cx;
+    if (body < 1) return false;
     BITMAPINFO info{};
     auto &header = info.bmiHeader;
     header.biSize = sizeof(header);
@@ -58,17 +31,16 @@ bool upload(HWND hwnd, POINT at, SIZE size, const unsigned char *pixels, int wid
         return false;
     }
     auto dst = static_cast<unsigned char *>(bits);
-    if (pager) std::memset(bits, 0, size_t(size.cx) * size.cy * 4);
     if (body == w && size.cy == h) {
         for (int y = 0; y < h; ++y)
             std::memcpy(dst + y*size.cx*4, pixels + y*w*4, size_t(w)*4);
     } else {
         for (int y = 0; y < size.cy; ++y) {
             dst = static_cast<unsigned char *>(bits) + y*size.cx*4;
-            int sy = std::max(0, (2*y + 1)*h*128 / int(size.cy) - 128);
+            int sy = std::max(0, int((2LL*y + 1)*h*128 / size.cy) - 128);
             int top = sy >> 8, bottom = std::min(top + 1, h - 1), dy = sy & 255;
             for (int x = 0; x < body; ++x) {
-                int sx = std::max(0, (2*x + 1)*w*128 / body - 128);
+                int sx = std::max(0, int((2LL*x + 1)*w*128 / body) - 128);
                 int left = sx >> 8, right = std::min(left + 1, w - 1), dx = sx & 255;
                 for (int i = 0; i < 4; ++i) {
                     auto line = [&](int row) {
@@ -79,7 +51,6 @@ bool upload(HWND hwnd, POINT at, SIZE size, const unsigned char *pixels, int wid
             }
         }
     }
-    if (pager) paintPager(static_cast<unsigned char *>(bits), size, width, h, page);
     auto old = SelectObject(dc, image);
     POINT origin{};
     BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
@@ -95,6 +66,7 @@ void Panel::hide() {
     renderer.close();
     feedback.clear();
     celebrating = false;
+    reading.hide();
     fallback.hide();
     visible = pressed = 0;
     pressedIndex = -1;
@@ -115,8 +87,9 @@ void Panel::hide() {
 // The old candidate window becomes a click-through decoration. No script,
 // engine request or candidate text survives into the animation.
 void Panel::commit() {
+    reading.hide();
     RECT bounds{};
-    unsigned body = width - (page.hasPrev || page.hasNext ? pagerGap + pagerWidth : 0);
+    unsigned body = width;
     if (!window || !visible || visible != page.token || feedback.empty() ||
         body < 74 || height < PANEL_COMMIT_SIDE || !GetWindowRect(window, &bounds)) {
         hide();
@@ -139,7 +112,7 @@ void Panel::commit() {
 void Panel::advanceFeedback() {
     auto index = (GetTickCount64() - since) / 65;
     if (index >= feedback.size() / frameBytes || GetForegroundWindow() != owner ||
-        !upload(window, feedbackPos, feedbackSize, feedback.data() + index * frameBytes, PANEL_COMMIT_SIDE, PANEL_COMMIT_SIDE, page) ||
+        !upload(window, feedbackPos, feedbackSize, feedback.data() + index * frameBytes, PANEL_COMMIT_SIDE, PANEL_COMMIT_SIDE) ||
         !SetTimer(window, 1, 65, nullptr))
         hide();
 }
@@ -151,17 +124,17 @@ void Panel::basic() {
     }
     visible = pressed = 0;
     bands.clear();
+    reading.hide();
     fallback.show(owner, anchor, page);
 }
 
 void Panel::show(HWND parent, RECT rect, const Frame &input, HMODULE library, Pick action) {
-    if (!parent || input.words.empty()) {
+    if (!parent || (input.words.empty() && input.display.empty())) {
         hide();
         return;
     }
-    if (input.native) {
-        if (window)
-            hide();
+    if (input.native || (input.panelPreedit && input.words.empty())) {
+        if (window) hide();
         fallback.show(parent, rect, input);
         return;
     }
@@ -180,8 +153,10 @@ void Panel::show(HWND parent, RECT rect, const Frame &input, HMODULE library, Pi
         if (GetWindowRect(window, &bounds) &&
             position({bounds.right - bounds.left, bounds.bottom - bounds.top}, pos) &&
             SetWindowPos(window, nullptr, pos.x, pos.y, 0, 0,
-                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE))
+                         SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE)) {
+            if (GetWindowRect(window, &bounds)) reading.showReading(owner, bounds, input);
             return;
+        }
         action = std::move(pick);
     }
     module = library;
@@ -190,6 +165,7 @@ void Panel::show(HWND parent, RECT rect, const Frame &input, HMODULE library, Pi
         visible == input.token) visible = 0;
     anchor = rect;
     pick = std::move(action);
+    if (page.token != input.token) renderer.events.clear();
     page = input;
     page.commit.clear();
     pressed = 0;
@@ -219,9 +195,10 @@ bool Panel::position(SIZE size, POINT &pos) const {
         return false;
     LONG gap = MulDiv(3, ownerDpi ? int(ownerDpi) : 96, 96);
     LONG x = anchor.left - (centered ? size.cx / 2 : 0);
+    LONG extra = page.panelPreedit ? MulDiv(40, ownerDpi, 96) : 0;
     LONG y = anchor.bottom + gap;
-    if (y + size.cy > r.bottom)
-        y = anchor.top - gap - size.cy;
+    if (y + size.cy + extra > r.bottom)
+        y = anchor.top - gap - size.cy - extra;
     pos = {std::clamp(x, r.left, r.right - size.cx), std::clamp(y, r.top, r.bottom - size.cy)};
     return true;
 }
@@ -234,24 +211,17 @@ bool Panel::draw() {
     unsigned w = field(0), h = field(1), count = field(5);
     const unsigned frames = field(4) >> 8;
     if (frames > PANEL_COMMIT_FRAMES || (field(4) & 255) > 1 ||
-        !w || !h || w > PANEL_W || h > PANEL_H || field(2) > 24 || field(3) > 1 ||
-        !count || count > PANEL_BANDS || data.size() != 12 + count*10 + w*h*4 + frames*frameBytes)
+        !w || !h || w > PANEL_W || h > PANEL_H || field(2) > PANEL_MAX_FPS || field(3) > 1 ||
+        count > PANEL_BANDS || data.size() != 12 + count*10 + w*h*4 + frames*frameBytes)
         return false;
     std::vector<Band> regions;
     regions.reserve(count);
     for (unsigned i = 6; i < 6 + count*5; i += 5) {
         Band area{field(i), field(i+1), field(i+2), field(i+3), field(i+4)};
         if (area.left >= area.right || area.right > w || area.top >= area.bottom ||
-            area.bottom > h || area.index >= page.words.size())
+            area.bottom > h || (area.index >= page.words.size() && area.index != PANEL_REGION))
             return false;
         regions.push_back(area);
-    }
-    if (page.hasPrev || page.hasNext) {
-        if (h < pagerHeight) return false;
-        unsigned x = w + pagerGap, y = (h - pagerHeight) / 2;
-        regions.push_back({x, y, x+31, y+pagerHeight, Previous});
-        regions.push_back({x+31, y, x+pagerWidth, y+pagerHeight, Next});
-        w += pagerWidth + pagerGap;
     }
     MONITORINFO monitor{};
     monitor.cbSize = sizeof(monitor);
@@ -268,18 +238,21 @@ bool Panel::draw() {
     centered = field(3) != 0;
     POINT pos{};
     if (!position(size, pos)) return false;
-    if (!upload(window, pos, size, data.data()+12+count*10, int(w), int(h), page))
+    if (!upload(window, pos, size, data.data()+12+count*10, int(w), int(h)))
         return false;
     feedback.assign(data.end() - frames * frameBytes, data.end());
     width = w;
     height = h;
     fps = field(2);
     bands = std::move(regions);
+    bool newPage = visible != page.token;
     visible = page.token;
     fallback.hide();
     bool shown = IsWindowVisible(window);
     SetWindowPos(window, HWND_TOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    if (newPage)
+        reading.showReading(owner, {pos.x, pos.y, pos.x + size.cx, pos.y + size.cy}, page);
     NotifyWinEvent(shown ? EVENT_OBJECT_IME_CHANGE : EVENT_OBJECT_IME_SHOW,
                    window, OBJID_CLIENT, CHILDID_SELF);
     return true;
@@ -295,8 +268,16 @@ void Panel::tick() {
             renderer.token == page.token) {
             if (result == RenderPipe::Unchanged && visible == page.token)
                 delay = 350;
-            else if (draw())
-                delay = fps ? std::max(10u, 1000 / fps - 10) : 350;
+            else if (draw()) {
+                if (!renderer.command.empty() && pick) {
+                    auto callback = pick;
+                    auto command = std::move(renderer.command);
+                    SetTimer(window, 1, 16, nullptr);
+                    callback(visible, PANEL_REGION, std::move(command));
+                    return;
+                }
+                delay = fps ? std::max(4u, 1000 / fps) : 350;
+            }
             else
                 result = RenderPipe::Failed;
         }
@@ -312,6 +293,7 @@ void Panel::tick() {
         basic();
         delay = 500;
     }
+    if (!renderer.events.empty()) delay = 1;
     if (window && !SetTimer(window, 1, delay, nullptr))
         basic();
 }
@@ -327,6 +309,18 @@ int Panel::hit(POINT p) const {
     return -1;
 }
 
+void Panel::pointer(unsigned kind, POINT pt, float dx, float dy) {
+    RECT rc{};
+    if (!visible || visible != page.token || !GetClientRect(window,&rc) || !rc.right || !rc.bottom)
+        return;
+    RenderPipe::Event event{kind, (pt.x+0.5f)*width/rc.right, (pt.y+0.5f)*height/rc.bottom, dx,dy};
+    auto &queue = renderer.events;
+    if (!kind && !queue.empty() && !queue.back().kind) queue.back() = event;
+    else if (queue.size() < 64) queue.push_back(event);
+    else { queue.clear(); queue.push_back({7,0,0,0,0}); }
+    SetTimer(window,1,1,nullptr);
+}
+
 LRESULT CALLBACK Panel::events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref) {
     auto &self = *reinterpret_cast<Panel *>(ref);
     POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -340,9 +334,31 @@ LRESULT CALLBACK Panel::events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_P
     case WM_NCHITTEST:
         ScreenToClient(hwnd, &point);
         return self.hit(point) < 0 ? HTTRANSPARENT : HTCLIENT;
+    case WM_MOUSEMOVE: {
+        TRACKMOUSEEVENT track{sizeof(TRACKMOUSEEVENT), TME_LEAVE, hwnd, 0};
+        TrackMouseEvent(&track);
+        self.pointer(0, point);
+        return 0;
+    }
+    case WM_MOUSELEAVE: self.pointer(3,point); return 0;
+    case WM_RBUTTONDOWN: self.pointer(5,point); return 0;
+    case WM_RBUTTONUP: self.pointer(6,point); return 0;
+    case WM_MBUTTONDOWN: self.pointer(8,point); return 0;
+    case WM_MBUTTONUP: self.pointer(9,point); return 0;
+    case WM_CANCELMODE:
+    case WM_CAPTURECHANGED:
+        if (self.pressed) self.pointer(7,point);
+        self.pressed=0;
+        break;
+    case WM_MOUSEHWHEEL:
     case WM_MOUSEWHEEL: {
         ScreenToClient(hwnd, &point);
         if (self.hit(point) < 0 || !self.pick) break;
+        if (self.hit(point)==PANEL_REGION) {
+            const float amount=40.f*GET_WHEEL_DELTA_WPARAM(wp)/WHEEL_DELTA;
+            self.pointer(4,point,msg==WM_MOUSEHWHEEL ? amount : 0,msg==WM_MOUSEWHEEL ? -amount : 0);
+            return 0;
+        }
         self.pressed = 0;
         int delta = GET_WHEEL_DELTA_WPARAM(wp);
         if (delta * self.wheel < 0) self.wheel = 0;
@@ -352,7 +368,7 @@ LRESULT CALLBACK Panel::events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_P
             self.wheel %= WHEEL_DELTA;
             if (prev ? self.page.hasPrev : self.page.hasNext) {
                 auto callback = self.pick;
-                callback(self.visible, prev ? Previous : Next);
+                callback(self.visible, prev ? Previous : Next, {});
             }
         }
         return 0;
@@ -360,16 +376,19 @@ LRESULT CALLBACK Panel::events(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_P
     case WM_LBUTTONDOWN:
         self.pressedIndex = self.hit(point);
         self.pressed = self.visible;
+        if (self.pressedIndex >= 0 && self.pressedIndex < int(Previous)) {
+            SetCapture(hwnd);
+            self.pointer(1,point);
+        }
         return 0;
     case WM_LBUTTONUP: {
         int row = self.hit(point);
         auto token = self.pressed;
         self.pressed = 0;
-        if ((row == Previous && !self.page.hasPrev) || (row == Next && !self.page.hasNext))
+        if (GetCapture()==hwnd) ReleaseCapture();
+        if (self.pressedIndex >= 0 && self.pressedIndex < int(Previous)) {
+            self.pointer(token == self.visible && (self.pressedIndex == PANEL_REGION || row==self.pressedIndex) ? 2 : 7,point);
             return 0;
-        if (token && token == self.visible && row >= 0 && row == self.pressedIndex && self.pick) {
-            auto callback = self.pick; // the edit session can destroy the window
-            callback(token, unsigned(row));
         }
         return 0;
     }

@@ -8,8 +8,10 @@ use std::{
 fn vocabulary(raw: &str) -> Option<BTreeMap<String, String>> {
     serde_json::from_str::<BTreeMap<String, String>>(raw)
         .ok()
-        .filter(|m| m.len() <= crate::pack::MAX_PHRASES
-            && m.iter().all(|(k,v)| crate::pack::valid_phrase(k,v)))
+        .filter(|m| {
+            m.len() <= crate::pack::MAX_PHRASES
+                && m.iter().all(|(k, v)| crate::pack::valid_phrase(k, v))
+        })
 }
 type Result<T> = std::result::Result<T, i32>;
 
@@ -17,15 +19,19 @@ type Result<T> = std::result::Result<T, i32>;
 pub struct Options {
     pub(crate) packs: Rc<PackIndex>,
     pub scheme: String,
+    pub project: String,
     pub program: String,
+    pub(crate) routes: Rc<serde_json::Value>,
+    pub theme: String,
+    pub jobs: std::sync::Arc<serde_json::Value>,
     pub learning_id: String,
-    rime_script: bool,
+    pub custom_output: bool,
+    pub sources: u32,
     supports_mixed: bool,
     supports_learning: bool,
-    pub host_entries: bool,
+    pub use_entries: bool,
     pub traditional: bool,
     pub count: u32,
-    pub sound: inkflow_sound::Config,
     pub chinese: bool,
     pub inline: bool,
     pub vocabulary: Rc<BTreeMap<String, String>>,
@@ -37,16 +43,20 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             scheme: crate::schemes::SCHEMES[0]["id"].as_str().unwrap().into(),
+            project: String::new(),
             program: String::new(),
+            routes: Default::default(),
+            theme: String::new(),
+            jobs: Default::default(),
             learning_id: String::new(),
-            rime_script: false,
+            custom_output: false,
+            sources: 0,
             supports_mixed: true,
             supports_learning: true,
-            host_entries: true,
+            use_entries: true,
             traditional: false,
             packs: Rc::default(),
             count: 5,
-            sound: Default::default(),
             chinese: true,
             inline: true,
             vocabulary: Default::default(),
@@ -62,7 +72,9 @@ impl Options {
         let mut fields = HashMap::new();
         for line in input.lines() {
             let (key, value) = line.split_once('=')?;
-            if fields.insert(key, value).is_some() { return None; }
+            if fields.insert(key, value).is_some() {
+                return None;
+            }
         }
         let flag = |s: &str| match s {
             "1" => Some(true),
@@ -75,8 +87,11 @@ impl Options {
         o.scheme = scheme.to_owned();
         let count = fields.remove("count")?;
         o.count = count.parse().ok()?;
-        if !(3..=crate::session::MAX_CANDIDATES as u32).contains(&o.count)
-            || o.count.to_string() != count { return None; }
+        if !(1..=crate::session::MAX_CANDIDATES as u32).contains(&o.count)
+            || o.count.to_string() != count
+        {
+            return None;
+        }
         o.traditional = match fields.remove("output_script")? {
             "simplified" => false,
             "traditional" => true,
@@ -87,43 +102,61 @@ impl Options {
         o.split = flag(fields.remove("split")?)?;
         o.mixed = flag(fields.remove("mixed")?)?;
         o.learning = flag(fields.remove("learning")?)? && !preview;
-        if let Some(id) = fields.remove("rime_program") {
-            if preview { return None; }
-            let valid = |id: &str| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit());
-            let learning = fields.remove("rime_learning_id")?;
-            if !valid(id) || !valid(learning) { return None; }
-            o.program = id.to_owned();
-            o.learning_id = learning.to_owned();
-            o.supports_mixed = flag(fields.remove("rime_supports_mixed")?)?;
-            o.supports_learning = flag(fields.remove("rime_supports_learning")?)?;
-            o.rime_script = flag(fields.remove("rime_script")?)?;
-            o.host_entries = flag(fields.remove("rime_host_entries")?)?;
+        if let Some(routes) = fields.remove("rime_routes") {
+            if preview {
+                return None;
+            }
+            o.routes = Rc::new(serde_json::from_str(routes).ok()?);
         }
         o.vocabulary = Rc::new(vocabulary(fields.remove("vocabulary")?)?);
-        o.packs = Rc::new(PackIndex::parse(fields.remove("packs")?, fields.remove("pack_scopes")?)?);
-        for name in ["sound_enabled", "sound_pack", "sound_volume"].into_iter()
-            .chain(inkflow_sound::EVENTS.iter().flat_map(|&(_, flag, level)| [flag, level]))
-        {
-            if !o.sound.set(name, fields.remove(name)?) { return None; }
-        }
-        if preview { o.sound = Default::default(); }
+        o.packs = Rc::new(PackIndex::parse(
+            fields.remove("packs")?,
+            fields.remove("pack_scopes")?,
+        )?);
         fields.is_empty().then_some(o)
     }
-    pub(crate) fn host_traditional(&self) -> bool {
-        self.traditional && !self.rime_script
+    fn route(&mut self, app: &str) -> Result<()> {
+        let route = &self.routes["bindings"][app];
+        self.theme = route["theme"].as_str().unwrap_or_default().to_owned();
+        let id = route["scheme"]
+            .as_str()
+            .or_else(|| self.routes["active"].as_str())
+            .unwrap_or_default();
+        if id.is_empty() {
+            return Ok(());
+        }
+        if crate::schemes::find(id).is_some() {
+            self.scheme = id.into();
+            return Ok(());
+        }
+        let item = &self.routes["items"][id];
+        let digest = |v: &serde_json::Value| {
+            v.as_str()
+                .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                .map(str::to_owned)
+                .ok_or(2)
+        };
+        self.project = id.into();
+        self.program = digest(&item["version"])?;
+        self.learning_id = digest(&item["learning_id"])?;
+        self.jobs = std::sync::Arc::new(item["jobs"].clone());
+        self.supports_mixed = item["capabilities"]["mixed"].as_bool().ok_or(2)?;
+        self.supports_learning = item["capabilities"]["learning"].as_bool().ok_or(2)?;
+        self.custom_output = item["custom_output"].as_bool().ok_or(2)?;
+        self.use_entries = item["use_entries"].as_bool().ok_or(2)?;
+        Ok(())
     }
     fn for_input(mut self, personal_allowed: bool) -> Self {
-        // Key sounds are read from the current settings by Runtime::play.
-        // Volume changes must not invalidate an idle composition context.
-        self.sound = Default::default();
         if personal_allowed {
             self.mixed &= self.supports_mixed;
             self.learning &= self.supports_learning;
         } else {
+            self.project.clear();
             self.program.clear();
+            self.jobs = Default::default();
             self.learning_id.clear();
-            self.rime_script = false;
-            self.host_entries = false;
+            self.custom_output = false;
+            self.use_entries = false;
             self.learning = false;
             self.packs = Default::default();
             self.vocabulary = Default::default();
@@ -148,7 +181,9 @@ impl FileStamp {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(2),
         };
-        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 { return Err(2); }
+        if !meta.is_file() || meta.len() > 2 * 1024 * 1024 {
+            return Err(2);
+        }
         Ok(Some(Self {
             modified: meta.modified().map_err(|_| 2)?,
             size: meta.len(),
@@ -163,7 +198,7 @@ impl FileStamp {
 pub(crate) struct PackIndex {
     global: u32,
     by_app: HashMap<String, u32>,
-    pub words: HashMap<String, Vec<(u32, String)>>,
+    pub rows: Vec<(u32, String, String)>,
 }
 
 impl PackIndex {
@@ -181,12 +216,16 @@ impl PackIndex {
         let mut index = Self::default();
         let mut remaining = MAX_ENTRIES;
         for (n, (name, pack)) in packs.into_iter().enumerate() {
-            if !crate::pack::valid_name(&name) || pack.as_object()?.len() != 2 { return None; }
+            if !crate::pack::valid_name(&name) || pack.as_object()?.len() != 2 {
+                return None;
+            }
             let enabled = pack["enabled"].as_bool()?;
             let source = 1u32 << n;
             if let Some(scope) = scopes.get(&name) {
                 let apps = applications(scope)?;
-                if scope["applications"] != serde_json::json!(apps) { return None; }
+                if scope["applications"] != serde_json::json!(apps) {
+                    return None;
+                }
                 for app in apps {
                     *index.by_app.entry(app.to_owned()).or_default() |= source;
                 }
@@ -194,16 +233,21 @@ impl PackIndex {
                 index.global |= source;
             }
             let entries = pack["entries"].as_array()?;
-            if entries.is_empty() { return None; }
+            if entries.is_empty() {
+                return None;
+            }
             remaining = remaining.checked_sub(entries.len())?;
             let mut unique = HashSet::new();
             for pair in entries {
                 let (key, word) = (pair[0].as_str()?, pair[1].as_str()?);
-                if pair.as_array()?.len() != 2 || !valid_entry(key, word) || !unique.insert((key, word)) {
+                if pair.as_array()?.len() != 2
+                    || !valid_entry(key, word)
+                    || !unique.insert((key, word))
+                {
                     return None;
                 }
                 if enabled {
-                    index.words.entry(key.to_owned()).or_default().push((source, word.to_owned()));
+                    index.rows.push((source, key.to_owned(), word.to_owned()));
                 }
             }
         }
@@ -214,10 +258,11 @@ impl PackIndex {
 /// The platform provides paths. Base-only and preview sessions never open the personal journal.
 pub struct Runtime {
     resources: PathBuf,
-    work: PathBuf,
+    pub(crate) work: PathBuf,
     personal: Option<PathBuf>,
     settings: RefCell<Option<(FileStamp, Options)>>,
-    player: RefCell<inkflow_sound::Player>,
+    events: Option<crate::events::Events>,
+    app: RefCell<String>,
     prepared: RefCell<Option<(Options, crate::rime::Context)>>,
     plain: crate::rime::Pool,
     learned: crate::rime::Pool,
@@ -232,11 +277,12 @@ impl Runtime {
             return Err(2);
         }
         Ok(Self {
+            events:personal.as_ref().and_then(|_|crate::events::Events::start(resources.clone(),work.clone())),
             resources,
             work,
             personal,
             settings: Default::default(),
-            player: Default::default(),
+            app:Default::default(),
             prepared: Default::default(),
             plain: Default::default(),
             learned: Default::default(),
@@ -264,31 +310,48 @@ impl Runtime {
         *cache = Some((stamp, options));
         Ok(next)
     }
-    pub(crate) fn play(&self, event: inkflow_sound::Event) {
-        if self.personal.is_some() && let Ok(sound) = self.with_options(|options| options.sound) {
-            self.player.borrow_mut().play(sound, event, false);
+    pub(crate) fn publish(&self,app:&str,event:crate::events::Event){
+        if let Some(bus)=&self.events{bus.publish(app,event);}
+    }
+    pub(crate) fn focus_events(&self,app:&str){
+        *self.app.borrow_mut()=app.to_owned();
+        self.publish(app,crate::events::Event::Focus);
+    }
+    pub(crate) fn notify(&self,event:crate::events::Event){
+        self.publish(&self.app.borrow(),event)
+    }
+    pub fn language_changed(&self,chinese:bool){
+        use crate::events::Event;
+        self.notify(if chinese{Event::Chinese}else{Event::English})
+    }
+    pub(crate) fn input_options(&self, personal_allowed: bool, app: &str) -> Result<Options> {
+        let mut opt = self.options()?;
+        if personal_allowed {
+            opt.route(app)?;
         }
-    }
-    pub fn language_changed(&self, chinese: bool) {
-        use inkflow_sound::Event;
-        self.play(if chinese {
-            Event::Chinese
-        } else {
-            Event::English
-        });
-    }
-    pub(crate) fn input_options(&self, personal_allowed: bool) -> Result<Options> {
-        let mut opt = self.options()?.for_input(personal_allowed);
-        if opt.learning && (self.learned.draining(&opt)
-            || self.busy_profile.borrow().as_ref().is_some_and(|(id, since)|
-                *id == opt.learning_id && since.elapsed() < std::time::Duration::from_secs(1)))
+        let mut opt = opt.for_input(personal_allowed);
+        if opt.use_entries {
+            opt.sources = opt.packs.mask(app);
+        }
+        if opt.learning
+            && (self.learned.draining(&opt)
+                || self
+                    .busy_profile
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|(id, since)| {
+                        *id == opt.learning_id
+                            && since.elapsed() < std::time::Duration::from_secs(1)
+                    }))
         {
             opt.learning = false;
         }
         Ok(opt)
     }
     pub fn prepare(&self, personal_allowed: bool) {
-        let Ok(mut opt) = self.input_options(personal_allowed) else { return; };
+        let Ok(mut opt) = self.input_options(personal_allowed, "") else {
+            return;
+        };
         if self
             .prepared
             .borrow()
@@ -303,13 +366,17 @@ impl Runtime {
     }
     pub(crate) fn open(&self, opt: &mut Options) -> Result<crate::rime::Context> {
         if let Some((ready, ctx)) = self.prepared.take()
-            && ready == *opt && ctx.is_open()
+            && ready == *opt
+            && ctx.is_open()
         {
             return Ok(ctx);
         }
         if opt.learning {
             let profile = self.personal.as_deref().ok_or(2)?;
-            match self.learned.open(&self.resources, &self.work, Some(profile), opt) {
+            match self
+                .learned
+                .open(&self.resources, &self.work, Some(profile), opt)
+            {
                 Ok(ctx) => {
                     self.busy_profile.take();
                     return Ok(ctx);
@@ -317,12 +384,15 @@ impl Runtime {
                 // Another frontend still holds the same learning directory.
                 // Do not change versions, share a writer, or retry per key.
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                    self.busy_profile.replace(Some((opt.learning_id.clone(), std::time::Instant::now())));
+                    self.busy_profile
+                        .replace(Some((opt.learning_id.clone(), std::time::Instant::now())));
                     opt.learning = false;
                 }
                 Err(_) => return Err(2),
             }
         }
-        self.plain.open(&self.resources, &self.work, None, opt).map_err(|_| 2)
+        self.plain
+            .open(&self.resources, &self.work, None, opt)
+            .map_err(|_| 2)
     }
 }

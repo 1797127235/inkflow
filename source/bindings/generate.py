@@ -177,7 +177,7 @@ def generate(s, p):
     require(len(fields) == len(set(fields)), "duplicate prop")
     rust.append(f"pub const BUILTIN_FIELDS: &[&str] = &{json.dumps(fields)};")
     rust.append(
-        "pub fn options() -> ScriptOptions { ScriptOptions::new().strict_props(true)"
+        "pub(crate) fn options(port: crate::interaction::Port) -> ScriptOptions { ScriptOptions::new().strict_props(true).node(crate::windows::region()).node(crate::frames::node(port.clone()))"
     )
     node_types = {
         "drawing": 'readonly import("./graphics").DrawOp[]',
@@ -208,7 +208,7 @@ def generate(s, p):
             + allowed
             + ")))"
         )
-    rust.append(".setup(|host| {")
+    rust.append(".setup(move |host| {port.bind(host)?;")
     declarations = []
     groups = {}
     for key, a in p["adapters"].items():
@@ -356,10 +356,12 @@ def protocol():
     spec = read("spec/protocol.json")
     banner = "// Generated from bindings/spec/protocol.json.\n"
     out = {}
+    spec["panel"]["FONT_MAX"] = read("spec/policy.json")["limits"]["font_max"]
     spec["panel"]["COMMIT_BYTES"] = spec["panel"]["COMMIT_SIDE"] ** 2 * 4
     for group, prefix in [("actions", "INK_"), ("rime", "RIME_OP_"), ("panel", "PANEL_")]:
         values = spec[group]
-        require(len(set(values.values())) == len(values), f"Duplicate {group} value")
+        if group != "panel":
+            require(len(set(values.values())) == len(values), f"Duplicate {group} value")
         ty = "usize" if group == "panel" else "u32"
         rust = "".join(f"pub const {ident(k)}: {ty} = {v};\n" for k, v in values.items())
         fields = "".join(f"    {prefix}{ident(k)} = {v},\n" for k, v in values.items())

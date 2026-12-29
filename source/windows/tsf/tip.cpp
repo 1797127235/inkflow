@@ -1,6 +1,7 @@
-#include "com.h"
+#include "candidates.h"
 #include <commctrl.h>
-#include "../../voice/client.h"
+#include <climits>
+#include "../../plugins/client.h"
 #include "../ipc/status.h"
 #include "preferences.h"
 #include "../panel/panel.h"
@@ -134,67 +135,171 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     DeleteConfirmation removal;
     Client engine;
     Panel panel;
+    ComPtr<ITfUIElementMgr> ui;
+    ComPtr<Candidates> candidates;
+    DWORD elementId{};
+    bool uiOnly{};
+
+    bool localPanel() const {
+        return candidates ? candidates->local() : !uiOnly;
+    }
+
+    void endCandidates() {
+        auto old = std::move(candidates);
+        if (!old) return;
+        auto id = std::exchange(elementId, 0);
+        auto mgr = ui;
+        old->disconnect();
+        if (mgr) mgr->EndUIElement(id);
+    }
+
+    void publishCandidates(ITfContext *ctx, const Frame &page) {
+        if (page.words.empty()) {
+            endCandidates();
+            return;
+        }
+        auto mgr = ui;
+        if (!mgr) return;
+        auto current = candidates;
+        if (!current) {
+            auto before = revision;
+            ComPtr<ITfDocumentMgr> doc;
+            if (FAILED(ctx->GetDocumentMgr(doc.GetAddressOf())) || !doc ||
+                before != revision || context.Get() != ctx) return;
+            current.Attach(new Candidates(doc.Get()));
+            current->snapshot(page);
+            BOOL show = TRUE;
+            DWORD id{};
+            // Begin/Update may synchronously change focus or terminate composition.
+            if (FAILED(mgr->BeginUIElement(current.Get(), &show, &id))) {
+                current->disconnect();
+                return;
+            }
+            if (before != revision || context.Get() != ctx || !composition || ui.Get() != mgr.Get()) {
+                current->disconnect();
+                mgr->EndUIElement(id);
+                return;
+            }
+            candidates = current;
+            elementId = id;
+            current->bind(show, [this](bool visible) {
+                ComPtr<Tip> keep(this);
+                if (!visible) panel.hide();
+                else if (context && !editing)
+                    OnLayoutChange(context.Get(), TF_LC_CHANGE, nullptr);
+            });
+        } else {
+            current->snapshot(page);
+        }
+        if (!current->local()) panel.hide();
+        if (candidates.Get() == current.Get()) mgr->UpdateUIElement(elementId);
+    }
 
     DWORD editSink = TF_INVALID_COOKIE, layoutSink = TF_INVALID_COOKIE;
     Frame lastPage;
     ULONGLONG announced{};
     status::Mode lastMode = status::Idle;
 
-    Dictation voice;
-    NativePanel voicePanel;
-    HWND speechTimer{}, speechOwner{};
-    ComPtr<ITfRange> speechCaret;
+    EditTask pluginTask;
+    uint64_t taskFrame{};
+    HWND taskTimer{}, taskOwner{};
+    ComPtr<ITfRange> taskCaret;
     ComPtr<ITfContext> waitingModifier;
-    VoiceGesture gesture;
-    RECT speechAnchor{};
+    ActionGesture gesture;
+    RECT taskAnchor{};
 
-    void stopVoice() {
+    void stopTask() {
         waitingModifier.Reset();
         gesture.reset();
-        if (voice.active()) voice.cancel();
-        speechCaret.Reset();
-        voicePanel.hide();
-        if (speechTimer) {
-            KillTimer(speechTimer, 1);
-            RemoveWindowSubclass(speechTimer, voiceEvents, 1);
-            DestroyWindow(std::exchange(speechTimer, nullptr));
+        if (pluginTask.active()) pluginTask.cancel();
+        taskCaret.Reset();
+        if (taskTimer) panel.hide();
+        if (taskTimer) {
+            KillTimer(taskTimer, 1);
+            RemoveWindowSubclass(taskTimer, taskEvents, 1);
+            DestroyWindow(std::exchange(taskTimer, nullptr));
         }
     }
 
-    static LRESULT CALLBACK voiceEvents(HWND w, UINT msg, WPARAM key, LPARAM data,
+    static LRESULT CALLBACK taskEvents(HWND w, UINT msg, WPARAM key, LPARAM data,
                                         UINT_PTR, DWORD_PTR ptr) {
-        if (msg != WM_TIMER || key != 1)
+        if (msg != WM_TIMER || (key != 1 && key != 2))
             return DefSubclassProc(w, msg, key, data);
         ComPtr<Tip> tip(reinterpret_cast<Tip *>(ptr));
-        try { tip->pollVoice(); } catch (...) { tip->cancel(); }
+        try {
+            if (key == 2) {
+                KillTimer(w, 2);
+                if (tip->lastPage.pending && tip->composition)
+                    tip->pick(tip->revision, tip->lastPage.token, UINT_MAX);
+            } else tip->pollTask();
+        } catch (...) { tip->cancel(); }
         return 0;
     }
 
-    bool voiceFocused(ITfContext *ctx) {
+    bool taskFocused(ITfContext *ctx) {
         ComPtr<ITfDocumentMgr> doc;
         ComPtr<ITfContext> top;
         return ctx && manager && !engine.privateMode && !restricted(ctx) &&
-            GetFocus() == speechOwner && manager->GetFocus(doc.GetAddressOf()) == S_OK && doc &&
+            GetFocus() == taskOwner && manager->GetFocus(doc.GetAddressOf()) == S_OK && doc &&
             doc->GetTop(top.GetAddressOf()) == S_OK && top.Get() == ctx;
     }
 
-    void showVoice(std::wstring text) {
-        if (text.size() > 38) {
+    static std::string utf8Text(const std::wstring &s) {
+        int n = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, s.data(), int(s.size()), nullptr, 0, nullptr, nullptr);
+        std::string out(n, 0);
+        if (n) WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, s.data(), int(s.size()), out.data(), n, nullptr, nullptr);
+        return out;
+    }
+    bool reviewConversion(unsigned key) {
+        Frame frame;
+        if (!engine.key(module, key, frame, 0, 0, prefs.application())) {
+            cancel();
+            return true;
+        }
+        if (!frame.handled) return false;
+        pluginTask.converted(utf8Text(frame.commit),utf8Text(frame.display),unsigned(frame.words.size()),
+                        [&](unsigned i) {return utf8Text(frame.words[i]);});
+        return true;
+    }
+    void showTask(std::wstring text) {
+        if (!pluginTask.reviewing() && text.size() > 38) {
             size_t start = text.size() - 36;
             if (IS_LOW_SURROGATE(text[start])) ++start;
             text = L"…" + text.substr(start);
         }
-        voicePanel.showText(GetAncestor(speechOwner, GA_ROOT), speechAnchor, L"  " + text + L"  ");
+        Frame page;
+        page.token = ++taskFrame;
+        page.display = L"  " + text + L"  ";
+        page.native = !pluginTask.custom();
+        if (!page.native) {
+            auto json = pluginTask.details();
+            auto units = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, json.data(),
+                                             int(json.size()), nullptr, 0);
+            if (!units || units > 65535) { cancel(); return; }
+            // Existing panel wire format, page 1 with no candidate rows.
+            std::wstring packet{0, 0, 1, 0, wchar_t(units)};
+            packet.resize(5 + units);
+            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, json.data(), int(json.size()),
+                                packet.data()+5, units);
+            auto bytes = reinterpret_cast<const unsigned char *>(packet.data());
+            page.visual.assign(bytes, bytes + packet.size()*sizeof(wchar_t));
+        }
+        panel.show(GetAncestor(taskOwner, GA_ROOT), taskAnchor, page, module,
+            [this](uint64_t id, unsigned, std::string command) {
+                if (id != taskFrame || !pluginTask.active()) return;
+                if (command == "cancel:") cancel();
+                else if (command == "dispatch:confirm\n") pluginTask.edit(EditTask::Accept);
+            });
     }
 
-    bool armSpeech(UINT delay) {
-        if (!speechTimer) {
-            speechTimer = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
+    bool armTaskTimer(UINT delay, UINT_PTR timer = 1) {
+        if (!taskTimer) {
+            taskTimer = CreateWindowExW(0, L"STATIC", L"", 0, 0, 0, 0, 0, HWND_MESSAGE,
                                           nullptr, module, nullptr);
-            if (!speechTimer || !SetWindowSubclass(speechTimer, voiceEvents, 1, DWORD_PTR(this)))
+            if (!taskTimer || !SetWindowSubclass(taskTimer, taskEvents, 1, DWORD_PTR(this)))
                 return false;
         }
-        return SetTimer(speechTimer, 1, delay, nullptr) != 0;
+        return SetTimer(taskTimer, timer, delay, nullptr) != 0;
     }
 
     static bool otherModifierDown(unsigned key) {
@@ -203,9 +308,9 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         return false;
     }
 
-    HRESULT startListening(ITfContext *ctx, TfEditCookie ec, unsigned vk, bool toggle) {
-        speechOwner = GetFocus();
-        if (!speechOwner || !voiceFocused(ctx)) return S_FALSE;
+    HRESULT startEditTask(ITfContext *ctx, TfEditCookie ec, unsigned vk, bool toggle) {
+        taskOwner = GetFocus();
+        if (!taskOwner || !taskFocused(ctx)) return S_FALSE;
         TF_SELECTION sel{};
         ULONG found{};
         if (ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &found) != S_OK || !found)
@@ -218,90 +323,82 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         ComPtr<ITfContextView> view;
         BOOL clipped{};
         if (ctx->GetActiveView(view.GetAddressOf()) != S_OK || !view ||
-            view->GetTextExt(ec, caret.Get(), &speechAnchor, &clipped) != S_OK || clipped ||
-            speechAnchor.bottom <= speechAnchor.top) {
+            view->GetTextExt(ec, caret.Get(), &taskAnchor, &clipped) != S_OK || clipped ||
+            taskAnchor.bottom <= taskAnchor.top) {
             POINT p{};
-            if (!GetCaretPos(&p) || !ClientToScreen(speechOwner, &p)) GetCursorPos(&p);
-            speechAnchor = {p.x, p.y, p.x + 1, p.y + 18};
+            if (!GetCaretPos(&p) || !ClientToScreen(taskOwner, &p)) GetCursorPos(&p);
+            taskAnchor = {p.x, p.y, p.x + 1, p.y + 18};
         }
         wchar_t path[4096]{};
         DWORD n = GetModuleFileNameW(module, path, ARRAYSIZE(path));
         if (!n || n >= ARRAYSIZE(path)) return E_FAIL;
         std::wstring worker(path);
         worker.resize(worker.find_last_of(L'\\') + 1);
-        worker += L"voice\\InkFlow-Voice.exe";
-        if (!armSpeech(20) || !voice.start(worker, vk, toggle)) {
-            stopVoice();
+        worker += L"InkFlow-Plugins.exe";
+        if (!armTaskTimer(20) || !pluginTask.start(worker, vk, toggle,prefs.route)) {
+            stopTask();
             MessageBeep(MB_ICONWARNING);
             return E_FAIL;
         }
-        speechCaret = caret;
+        taskCaret = caret;
         context = ctx;
         observe();
-        auto language = prefs.uiLanguage();
-        showVoice(language == "en" ? L"Opening microphone…" :
-                  language == "zh-TW" ? L"正在開啟麥克風…" : L"正在打开麦克风…");
         return S_OK;
     }
 
-    void pollVoice() {
+    void pollTask() {
         if (auto holdKey = gesture.hold(); waitingModifier && holdKey) {
             auto ctx = std::move(waitingModifier);
             prefs.refresh(chinese);
-            if (editing || composition || !voiceFocused(ctx.Get()) || prefs.voiceAction(holdKey) != startVoice ||
+            if (editing || composition || !taskFocused(ctx.Get()) || prefs.pluginAction(holdKey) != startTask ||
                 !(GetKeyState(holdKey) & 0x8000) || otherModifierDown(holdKey)) {
-                stopVoice();
+                stopTask();
                 return;
             }
             auto hr = edit(ctx.Get(), client, TF_ES_READ | TF_ES_SYNC, [this, ctx, holdKey](TfEditCookie ec) {
-                return startListening(ctx.Get(), ec, holdKey, false);
+                return startEditTask(ctx.Get(), ec, holdKey, false);
             });
-            if (hr != S_OK) stopVoice();
+            if (hr != S_OK) stopTask();
             return;
         }
-        if (editing || !voice.active()) return;
+        if (editing || !pluginTask.active()) return;
         auto ctx = context;
-        if (!voiceFocused(ctx.Get())) { cancel(); return; }
+        if (!taskFocused(ctx.Get())) { cancel(); return; }
         std::string text;
-        auto event = voice.poll(text);
-        if (event == Dictation::None) return;
-        if (event == Dictation::Ready) {
-            auto language = prefs.uiLanguage();
-            showVoice(language == "en" ? L"Listening…" :
-                      language == "zh-TW" ? L"正在聽寫…" : L"正在听写…");
-            return;
-        }
-        wchar_t buffer[8192];
+        auto event = pluginTask.poll(text);
+        if (event == EditTask::None) return;
+        std::wstring buffer(text.size(), 0);
         int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), int(text.size()),
-                                    buffer, ARRAYSIZE(buffer));
-        if (event == Dictation::Failed || (!text.empty() && !n)) {
+                                    buffer.data(), int(buffer.size()));
+        if (event == EditTask::Failed || (!text.empty() && !n)) {
             cancel();
             MessageBeep(MB_ICONWARNING);
             return;
         }
-        std::wstring words(buffer, n);
-        if (event == Dictation::Preview) {
-            if (!words.empty()) showVoice(words);
+        buffer.resize(n);
+        std::wstring words = std::move(buffer);
+        if (event == EditTask::Preview) {
+            showTask(words);
             return;
         }
-        KillTimer(speechTimer, 1);
+        KillTimer(taskTimer, 1);
         if (words.empty()) { cancel(); return; }
         // A delayed lock may run after a focus change, cancellation or a new key.
         auto id = revision;
         ComPtr<Tip> keep(this);
         auto hr = edit(ctx.Get(), client, TF_ES_ASYNCDONTCARE,
             [this, keep, ctx, id, words = std::move(words)](TfEditCookie ec) -> HRESULT {
-                if (revision != id || !speechCaret || ctx.Get() != context.Get()) return S_FALSE;
+                if (revision != id || !taskCaret || ctx.Get() != context.Get()) return S_FALSE;
                 TF_SELECTION sel{};
                 ULONG found{};
-                if (!voiceFocused(ctx.Get()) || ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1,
+                if (!taskFocused(ctx.Get()) || ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1,
                     &sel, &found) != S_OK || !found) { cancel(); return S_FALSE; }
                 ComPtr<ITfRange> range;
                 range.Attach(sel.range);
                 LONG a{}, b{};
                 if (!range || sensitive(ctx.Get(), ec, range.Get(), false) ||
-                    range->CompareStart(ec, speechCaret.Get(), TF_ANCHOR_START, &a) != S_OK ||
-                    range->CompareEnd(ec, speechCaret.Get(), TF_ANCHOR_END, &b) != S_OK || a || b) {
+                    range->CompareStart(ec, taskCaret.Get(), TF_ANCHOR_START, &a) != S_OK ||
+                    range->CompareEnd(ec, taskCaret.Get(), TF_ANCHOR_END, &b) != S_OK || a || b) {
                     cancel();
                     return S_FALSE;
                 }
@@ -311,10 +408,19 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
                 auto result = insert->InsertTextAtSelection(ec, TF_IAS_NOQUERY, words.c_str(),
                                                              LONG(words.size()), nullptr);
                 editing = false;
+                if (result == S_OK) delivered(words);
                 reset();
                 return result;
             });
         if (FAILED(hr)) cancel();
+    }
+
+    void delivered(const std::wstring &value) {
+        if (value.empty() || engine.privateMode) return;
+        unsigned n=0;
+        for (auto c:value) if (c < 0xdc00 || c > 0xdfff) ++n;
+        Frame reply;
+        engine.key(module,INK_PIPE_COMMITTED,reply,0,n,prefs.application());
     }
 
     void announce(bool flash = false, bool play = false) {
@@ -336,7 +442,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             cancel();
             // TSF is loaded separately in each application. Don't retain a
             // second idle model when dictating in another application.
-            voice.cancel();
+            pluginTask.cancel();
         } else if (supported && manager) {
             try {
                 if (!composition) prefs.refresh(chinese);
@@ -361,6 +467,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         if (!deferHide) panel.hide();
         DWORD a = std::exchange(editSink, TF_INVALID_COOKIE);
         DWORD b = std::exchange(layoutSink, TF_INVALID_COOKIE);
+        endCandidates();
         ComPtr<ITfSource> src;
         if (old && SUCCEEDED(old.As(&src))) {
             if (a != TF_INVALID_COOKIE) src->UnadviseSink(a);
@@ -369,7 +476,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     }
 
     void reset() {
-        stopVoice();
+        stopTask();
         removal = {};
         prefs.released(0, 0, true);
         detach();
@@ -378,7 +485,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     void cancel(DWORD flags = TF_ES_ASYNCDONTCARE) {
         auto old = composition;
         auto ctx = context;
-        auto expected = std::move(lastPage.display);
+        auto expected = lastPage.panelPreedit ? std::wstring{} : std::move(lastPage.display);
         reset();
         // A delayed cancellation may touch only the detached composition.
         if (old && ctx)
@@ -387,7 +494,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             });
     }
     bool canPlay(ITfContext *ctx) {
-        return prefs.soundEnabled && !engine.privateMode && edit(ctx, client, TF_ES_READ | TF_ES_SYNC,
+        return !engine.privateMode && edit(ctx, client, TF_ES_READ | TF_ES_SYNC,
             [ctx](TfEditCookie ec) -> HRESULT {
                 TF_SELECTION sel{};
                 ULONG found{};
@@ -413,12 +520,16 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             const ShortcutState state{active, !lastPage.words.empty(), lastPage.tool,
                                       active && lastPage.url, lastPage.calculator};
             auto code = prefs.key(vk, state, chinese, mods, GetKeyState(VK_CAPITAL) & 1);
+            if (!code && !mods && active && vk >= VK_F1 && vk < VK_F1 + lastPage.buttons)
+                code = INK_F1 + unsigned(vk - VK_F1);
             // A passed-through key has no subsequent OnKeyDown. Send only a
             // feedback category, after checking the focused field read-only.
             if (test && !code && !(mods & 7) && textKey(vk) && canPlay(ctx))
                 status::press(vk == VK_RETURN ? status::Press::Enter :
                               vk == VK_BACK || vk == VK_DELETE ? status::Press::Erase : status::Press::Text);
-            return (code == startVoice || code == toggleVoice) && engine.privateMode ? 0 : code;
+            // Interactive jobs require their own view. Never start an invisible
+            // review or recording in a thread that only accepts TSF elements.
+            return (code == startTask || code == toggleTask) && (engine.privateMode || uiOnly) ? 0 : code;
         } catch (...) {
             return 0;
         }
@@ -455,28 +566,45 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             observe();
         }
         auto current = composition;
-        ComPtr<ITfRange> range;
-        if (FAILED(current->GetRange(range.GetAddressOf())) || !range ||
-            FAILED(range->SetText(ec, 0, text.c_str(), LONG(text.size()))))
-            return E_FAIL;
-
-        auto length = text.size();
         if (!finish) {
+            publishCandidates(ctx, page);
+            if (current.Get() != composition.Get() || ctx != context.Get()) return E_FAIL;
+            // A host drawing the candidates needs the reading in its own control.
+            page.panelPreedit = prefs.panelPreedit && localPanel();
+        }
+        ComPtr<ITfRange> range;
+        if (FAILED(current->GetRange(range.GetAddressOf())) || !range) return E_FAIL;
+
+        // In panel mode the TSF range is only an anchor. Do not overwrite an
+        // existing selection on a keystroke or when cancelling the reading.
+        const bool overlay = !finish && page.panelPreedit;
+        const bool hadInline = !lastPage.panelPreedit && !lastPage.display.empty();
+        if (finish && text.empty() && !hadInline) {
+            detach();
+            return current->EndComposition(ec);
+        }
+        const auto length = overlay ? 0 : text.size();
+        if ((!overlay || hadInline) &&
+            (FAILED(range->SetText(ec, 0, overlay ? L"" : text.c_str(), LONG(length))) ||
+             current.Get() != composition.Get())) return E_FAIL;
+        if (!finish) {
+            // Keep cancellation matched to what SetText just wrote, even if
+            // the application subsequently refuses to move the selection.
             lastPage = std::move(page);
             lastPage.commit.clear();
         }
-        LONG moved{};
-        if (FAILED(range->Collapse(ec, TF_ANCHOR_END)))
-            return E_FAIL;
-        if (caret < length) {
-            LONG delta = LONG(caret) - LONG(length);
-            if (FAILED(range->ShiftStart(ec, delta, &moved, nullptr)) || moved != delta ||
-                FAILED(range->Collapse(ec, TF_ANCHOR_START)))
+        if (!overlay) {
+            if (FAILED(range->Collapse(ec, TF_ANCHOR_END))) return E_FAIL;
+            if (caret < length) {
+                LONG delta = LONG(caret) - LONG(length), moved{};
+                if (FAILED(range->ShiftStart(ec, delta, &moved, nullptr)) || moved != delta ||
+                    FAILED(range->Collapse(ec, TF_ANCHOR_START)))
+                    return E_FAIL;
+            }
+            TF_SELECTION selection{range.Get(), {TF_AE_NONE, FALSE}};
+            if (FAILED(ctx->SetSelection(ec, 1, &selection)) || current.Get() != composition.Get())
                 return E_FAIL;
         }
-        TF_SELECTION selection{range.Get(), {TF_AE_NONE, FALSE}};
-        if (FAILED(ctx->SetSelection(ec, 1, &selection)) || current.Get() != composition.Get())
-            return E_FAIL;
         if (finish) {
             const bool committed = !text.empty() && page.display.empty() && !lastPage.words.empty();
             detach(committed);
@@ -494,6 +622,10 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     }
 
     void locate(ITfContext *ctx, TfEditCookie ec, ITfRange *caret) {
+        if (!localPanel() || (lastPage.words.empty() && !lastPage.panelPreedit)) {
+            panel.hide();
+            return;
+        }
         auto viewId = revision;
         HWND window{};
         RECT pos{};
@@ -523,16 +655,16 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             }
             // Without a reliable anchor, wait for the next TSF layout change.
         }
-        if (viewId != revision) return;
+        if (viewId != revision || !localPanel()) return;
         if (pos.bottom <= pos.top) {
             panel.hide();
             return;
         }
         panel.show(window ? GetAncestor(window, GA_ROOT) : nullptr, pos, lastPage, module,
-            [this, viewId](uint64_t token, unsigned row) { pick(viewId, token, row); });
+            [this, viewId](uint64_t token, unsigned row, std::string command) { pick(viewId, token, row, std::move(command)); });
     }
 
-    void pick(uint64_t viewId, uint64_t token, unsigned row) {
+    void pick(uint64_t viewId, uint64_t token, unsigned row, std::string command = {}) {
         if (editing || !composition || !context || viewId != revision)
             return;
         // Clicks may run after a key, focus change or deactivation. Hold the COM
@@ -540,8 +672,9 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         ComPtr<Tip> keep(this);
         auto ctx = context;
         edit(ctx.Get(), client, TF_ES_ASYNCDONTCARE,
-             [this, keep, ctx, viewId, token, row](TfEditCookie ec) -> HRESULT {
+             [this, keep, ctx, viewId, token, row, command = std::move(command)](TfEditCookie ec) -> HRESULT {
             if (viewId != revision || !manager || editing || !composition ||
+                (row != UINT_MAX && !localPanel()) || token != lastPage.token ||
                 ctx.Get() != context.Get() || restricted(ctx.Get()))
                 return S_FALSE;
             ComPtr<ITfDocumentMgr> doc;
@@ -552,7 +685,11 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             editing = true;
             HRESULT result = E_FAIL;
             try {
-                if (row == Panel::Previous || row == Panel::Next)
+                if (!command.empty())
+                    result = process(ctx.Get(), ec, INK_UI, token, 0, command);
+                else if (row == UINT_MAX)
+                    result = process(ctx.Get(), ec, INK_POLL, token);
+                else if (row == Panel::Previous || row == Panel::Next)
                     result = process(ctx.Get(), ec, row == Panel::Previous ? INK_PREV : INK_NEXT, token);
                 else
                     result = process(ctx.Get(), ec, INK_PICK, token, row);
@@ -565,7 +702,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     }
 
     HRESULT process(ITfContext *ctx, TfEditCookie ec, unsigned code,
-                    uint64_t token = 0, unsigned row = 0) {
+                    uint64_t token = 0, unsigned row = 0, std::string_view command = {}) {
         TF_SELECTION sel{};
         ULONG found{};
         if (ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &found) != S_OK || !found)
@@ -603,8 +740,10 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         engine.shift = code != INK_PICK && (GetKeyState(VK_SHIFT) & 0x8000);
         engine.paired = prefs.paired && !engine.privateMode;
         Frame page;
-        if (!engine.key(module, code, page, token, row, prefs.application()))
+        if (!engine.key(module, code, page, token, row, prefs.application(), command))
             return E_FAIL;
+        if (page.pending) armTaskTimer(40, 2);
+        else if (taskTimer) KillTimer(taskTimer, 2);
         if (!page.handled)
             return S_FALSE;
         page.native = prefs.native;
@@ -614,6 +753,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             auto hr = replace(ctx, ec, page.commit, unsigned(page.commit.size()) - page.trailing, true, page);
             if (FAILED(hr))
                 return hr;
+            if (hr==S_OK) delivered(page.commit);
         }
         if (!page.display.empty())
             return replace(ctx, ec, page.display, page.caret, false, page);
@@ -621,7 +761,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     }
 
   public:
-    ~Tip() { stopVoice(); }
+    ~Tip() { endCandidates(); stopTask(); }
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID id, void **out) override {
         return Object::QueryInterface(id == __uuidof(ITfTextInputProcessor)
                                       ? __uuidof(ITfTextInputProcessorEx) : id, out);
@@ -637,7 +777,10 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         if (FAILED(mgr->QueryInterface(IID_PPV_ARGS(keys.GetAddressOf()))) ||
             FAILED(mgr->QueryInterface(IID_PPV_ARGS(source.GetAddressOf()))))
             return E_NOINTERFACE;
-        supported = !(flags & (TF_TMF_SECUREMODE | TF_TMF_UIELEMENTENABLEDONLY | TF_TMF_IMMERSIVEMODE));
+        uiOnly = (flags & TF_TMF_UIELEMENTENABLEDONLY) != 0;
+        supported = !(flags & (TF_TMF_SECUREMODE | TF_TMF_IMMERSIVEMODE));
+        if (supported && FAILED(mgr->QueryInterface(IID_PPV_ARGS(ui.GetAddressOf()))) && uiOnly)
+            return E_NOINTERFACE;
         manager = mgr;
         client = id;
         auto hr = source->AdviseSink(__uuidof(ITfThreadMgrEventSink),
@@ -670,6 +813,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             }
             threadCookie = TF_INVALID_COOKIE;
             cookie = TF_INVALID_COOKIE;
+            ui.Reset();
             manager.Reset();
         }
         return S_OK;
@@ -680,19 +824,20 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         // the timer here and let the application receive both modifier edges.
         const auto mod = Preferences::modifier(vk, flags);
         const auto edge = gesture.event(mod, false);
-        if (edge == VoiceGesture::Repeat) { *eat = FALSE; return S_OK; }
-        if (edge == VoiceGesture::CancelTap) waitingModifier.Reset();
-        if (edge == VoiceGesture::CancelHold) {
-            if (waitingModifier) stopVoice();
+        if (edge == ActionGesture::Repeat) { *eat = FALSE; return S_OK; }
+        if (edge == ActionGesture::CancelTap) waitingModifier.Reset();
+        if (edge == ActionGesture::CancelHold) {
+            if (waitingModifier) stopTask();
             else if (vk != VK_ESCAPE) cancel();
         }
-        if (speechCaret) {
-            if (mod && voice.toggled() && voice.held(mod) && !otherModifierDown(mod)) {
+        if (taskCaret) {
+            if (pluginTask.reviewing() && !mod) { *eat = TRUE; return S_OK; }
+            if (mod && pluginTask.toggled() && pluginTask.held(mod) && !otherModifierDown(mod)) {
                 gesture.arm(mod, true);
                 *eat = FALSE;
                 return S_OK;
             }
-            if ((!mod && voice.held(unsigned(vk))) || vk == VK_ESCAPE) { *eat = TRUE; return S_OK; }
+            if ((!mod && pluginTask.held(unsigned(vk))) || vk == VK_ESCAPE) { *eat = TRUE; return S_OK; }
             if (vk == VK_CONTROL || vk == VK_MENU || vk == VK_SHIFT ||
                 vk == VK_LWIN || vk == VK_RWIN || (vk >= VK_LSHIFT && vk <= VK_RMENU)) {
                 *eat = FALSE;
@@ -703,15 +848,15 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         *eat = key(ctx, vk, true) != 0;
         if (supported && manager && !editing) {
             prefs.track(vk, flags);
-            if (mod && !(flags & (1L << 30)) && !composition && !engine.privateMode &&
+            if (mod && !(flags & (1L << 30)) && !composition && !engine.privateMode && !uiOnly &&
                 !restricted(ctx) && !otherModifierDown(mod)) {
-                auto action = prefs.voiceAction(mod);
+                auto action = prefs.pluginAction(mod);
                 if (action) {
                     *eat = FALSE;
                     waitingModifier = ctx;
-                    speechOwner = GetFocus();
-                    gesture.arm(mod, action == toggleVoice);
-                    if (!speechOwner || (gesture.hold() && !armSpeech(VoiceGesture::holdMs))) stopVoice();
+                    taskOwner = GetFocus();
+                    gesture.arm(mod, action == toggleTask);
+                    if (!taskOwner || (gesture.hold() && !armTaskTimer(ActionGesture::holdMs))) stopTask();
                 }
             }
         }
@@ -723,11 +868,43 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             return S_OK;
         if (context && context.Get() != ctx)
             cancel();
-        if (speechCaret) {
-            if (voice.held(unsigned(vk))) {
-                if (voice.toggled() && !(flags & (1L << 30))) {
-                    if (key(ctx, vk) == toggleVoice) {
-                        voice.finish();
+        if (taskCaret) {
+            if (pluginTask.reviewing()) {
+                *eat = TRUE;
+                if (pluginTask.converting()) {
+                    if (vk == VK_BACK && reviewConversion(INK_BACK)) return S_OK;
+                    if (vk == VK_RETURN && reviewConversion(INK_ENTER)) return S_OK;
+                    if (vk == VK_PRIOR && reviewConversion(INK_PREV)) return S_OK;
+                    if (vk == VK_NEXT && reviewConversion(INK_NEXT)) return S_OK;
+                }
+                switch (vk) {
+                case VK_ESCAPE: cancel(); break;
+                case VK_RETURN: pluginTask.edit(EditTask::Accept); break;
+                case VK_BACK: pluginTask.edit(EditTask::Back); break;
+                case VK_DELETE: pluginTask.edit(EditTask::Remove); break;
+                case VK_LEFT: pluginTask.edit(EditTask::Left); break;
+                case VK_RIGHT: pluginTask.edit(EditTask::Right); break;
+                case VK_HOME: pluginTask.edit(EditTask::Home); break;
+                case VK_END: pluginTask.edit(EditTask::End); break;
+                default: {
+                    BYTE state[256];
+                    WCHAR chars[8];
+                    char bytes[32];
+                    if (!GetKeyboardState(state)) break;
+                    int n = ToUnicode(UINT(vk), (flags >> 16) & 255, state, chars, 8, 4);
+                    if (n <= 0 || chars[0] < 32) break;
+                    int len = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, chars, n, bytes, 32, nullptr, nullptr);
+                    if (len == 1 && (pluginTask.converting() || (chinese && bytes[0] >= 'a' && bytes[0] <= 'z'))
+                        && reviewConversion(unsigned(bytes[0]))) return S_OK;
+                    if (len > 0) pluginTask.edit(EditTask::Letter, std::string(bytes, len));
+                }
+                }
+                return S_OK;
+            }
+            if (pluginTask.held(unsigned(vk))) {
+                if (pluginTask.toggled() && !(flags & (1L << 30))) {
+                    if (key(ctx, vk) == toggleTask && pluginTask.matchesRoute(prefs.route)) {
+                        pluginTask.finish();
                         *eat = TRUE;
                         return S_OK;
                     }
@@ -740,10 +917,10 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             if (vk == VK_ESCAPE) { *eat = TRUE; return S_OK; }
         }
         auto code = key(ctx, vk);
-        if (code == startVoice || code == toggleVoice) {
+        if (code == startTask || code == toggleTask) {
             if (flags & (1L << 30)) { *eat = TRUE; return S_OK; }
             auto result = edit(ctx, client, TF_ES_READ | TF_ES_SYNC, [this, ctx, vk, code](TfEditCookie ec) {
-                return startListening(ctx, ec, unsigned(vk), code == toggleVoice);
+                return startEditTask(ctx, ec, unsigned(vk), code == toggleTask);
             });
             if (FAILED(result)) cancel();
             *eat = result == S_OK;
@@ -784,40 +961,40 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
     HRESULT STDMETHODCALLTYPE OnTestKeyUp(ITfContext *ctx, WPARAM vk, LPARAM flags, BOOL *eat) override {
         const auto mod = Preferences::modifier(vk, flags);
         const auto edge = gesture.event(mod, true);
-        if (edge == VoiceGesture::Toggle) {
+        if (edge == ActionGesture::Toggle) {
             auto pending = std::move(waitingModifier);
             *eat = FALSE;
-            if (editing || !voiceFocused(ctx)) return S_OK;
-            if (voice.toggled() && ctx == context.Get()) {
-                voice.finish();
-            } else if (pending.Get() == ctx && !composition && !voice.active()) {
+            if (editing || !taskFocused(ctx)) return S_OK;
+            if (pluginTask.toggled() && pluginTask.held(mod) && ctx == context.Get()) {
+                pluginTask.finish();
+            } else if (pending.Get() == ctx && !composition && !pluginTask.active()) {
                 try {
                     prefs.refresh(chinese);
-                    if (prefs.voiceAction(mod) != toggleVoice) return S_OK;
+                    if (prefs.pluginAction(mod) != toggleTask) return S_OK;
                 } catch (...) { return S_OK; }
                 auto hr = edit(ctx, client, TF_ES_READ | TF_ES_SYNC, [this, ctx, mod](TfEditCookie ec) {
-                    return startListening(ctx, ec, mod, true);
+                    return startEditTask(ctx, ec, mod, true);
                 });
-                if (hr != S_OK) stopVoice();
+                if (hr != S_OK) stopTask();
             }
             return S_OK;
         }
-        if (edge == VoiceGesture::Release) {
-            if (waitingModifier) stopVoice();
-            else if (ctx == context.Get() && voiceFocused(ctx)) {
-                voice.release();
+        if (edge == ActionGesture::Release) {
+            if (waitingModifier) stopTask();
+            else if (ctx == context.Get() && taskFocused(ctx)) {
+                pluginTask.release();
             } else cancel();
             *eat = FALSE;
             return S_OK;
         }
-        if (!mod && voice.held(unsigned(vk))) { *eat = TRUE; return S_OK; }
+        if (!mod && pluginTask.held(unsigned(vk))) { *eat = TRUE; return S_OK; }
         *eat = supported && manager && !editing && prefs.released(vk, flags, false) && !restricted(ctx);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnKeyUp(ITfContext *ctx, WPARAM vk, LPARAM flags, BOOL *eat) override {
         *eat = FALSE;
-        if (voice.held(unsigned(vk))) {
-            if (ctx == context.Get() && voiceFocused(ctx)) voice.release();
+        if (pluginTask.held(unsigned(vk))) {
+            if (ctx == context.Get() && taskFocused(ctx)) pluginTask.release();
             else cancel();
             *eat = TRUE;
             return S_OK;
@@ -840,7 +1017,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE OnEndEdit(ITfContext *ctx, TfEditCookie ec, ITfEditRecord *) override {
-        if (!editing && speechCaret && ctx == context.Get()) { cancel(); return S_OK; }
+        if (!editing && taskCaret && ctx == context.Get()) { cancel(); return S_OK; }
         if (editing || !composition || ctx != context.Get()) return S_OK;
         // This is a read-only lock. Never edit a new selection on behalf of
         // the old composition, even when the application moved the caret.
@@ -862,6 +1039,7 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
         if (code == TF_LC_DESTROY) {
             ++revision;
             panel.hide();
+            endCandidates();
             return S_OK;
         }
         auto id = revision;
@@ -877,6 +1055,8 @@ class Tip final : public Object<ITfTextInputProcessorEx, ITfKeyEventSink, ITfThr
             if (ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &n) == S_OK && n && sel.range) {
                 ComPtr<ITfRange> caret;
                 caret.Attach(sel.range);
+                if (id == revision && !candidates && !lastPage.words.empty())
+                    publishCandidates(ctx, lastPage);
                 if (id == revision) locate(ctx, ec, caret.Get());
             }
             return S_OK;

@@ -5,14 +5,23 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+inkflow-services = { path = "../services" }
 rune-codecs = { path = "../rune/crates/rune-codecs" }
 base64 = "=0.22.1"
 libc.workspace = true
 rune-staging = {path="../rune/crates/rune-staging"}
 memmap2 = "0.9.12"
 serde_json.workspace = true
-rune.workspace = true
+serde = { version = "1", features = ["derive"] }
+rune-window = { path = "../rune/crates/rune-window" }
+rune = { workspace = true, features = ["layer-effects", "wgsl-compiler", "native-surface"] }
+rune-wgsl = { path = "../rune/crates/rune-wgsl", default-features = false }
 rune-psychoscript = {path="../rune/crates/rune-psychoscript"}
 # Noto Color Emoji stores its glyphs as embedded PNGs.
 rune-text = {path="../rune/crates/rune-text",default-features=false,features=["png"]}
 rune-shape = { path="../rune/crates/rune-shape" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+rustix = {version="1",features=["net"]}
+rune-dbus = { path = "../rune/crates/rune-dbus" }
+rune-wayland = { path = "../rune/crates/rune-wayland", features = ["wayland"] }

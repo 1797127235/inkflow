@@ -1,4 +1,4 @@
-//! Settings file contract shared by Studio and local dictation.
+//! Settings file contract shared by Studio.
 use serde_json::{Value as V, json};
 use std::path::PathBuf;
 
@@ -11,12 +11,7 @@ pub fn data_dir() -> Option<PathBuf> {
 }
 pub const STUDIO: &str = if cfg!(windows) { "studio" } else { "inkflow-studio" };
 
-pub fn valid(spec: &V, name: &str, value: &V) -> bool {
-    if name == "voice_device" {
-        return value.as_str().is_some_and(|s| {
-            s == "auto" || (s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        });
-    }
+pub fn valid(spec: &V, _name: &str, value: &V) -> bool {
     match spec["type"].as_str() {
         Some("boolean") => value.is_boolean(),
         Some("integer") if spec.get("minimum").is_some() => {
@@ -29,7 +24,7 @@ pub fn valid(spec: &V, name: &str, value: &V) -> bool {
 }
 
 // Missing keys inherit defaults. A present value must match its wire type
-// and the registry, including when only dictation preferences are requested.
+// and the registry.
 pub fn decode(specs: &V, raw: &V, prefix: &str) -> Option<V> {
     if !raw.is_null() && raw.as_object()?.keys().any(|k|
         k.starts_with(prefix) && specs.get(k).is_none()) {

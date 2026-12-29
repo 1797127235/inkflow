@@ -29,6 +29,10 @@
     "ERASE_SYLLABLE": 294,
     "REPLACE": 295,
     "COMMIT_RAW": 296,
+    "POLL": 297,
+    "F1": 298,
+    "F8": 305,
+    "UI": 306,
     "CAN_REMOVE": 2,
     "CAN_EDGE": 8
   },
@@ -40,41 +44,51 @@
     "CLEAR": 4,
     "CARET": 5,
     "ASCII_PUNCT": 6,
-    "READ": 7,
+    "HIGHLIGHT": 7,
     "DELETE": 8,
     "COMMIT": 9,
-    "TOOL": 10
+    "TOOL": 10,
+    "RESULT": 11,
+    "DISPATCH": 12,
+    "PAGE": 13
   },
   "rime_wire": {
     "REQUEST_WORDS": 5,
-    "MAX_CANDIDATES": 4096,
     "MAX_SCHEMA_BYTES": 64,
     "MAX_FIELD_BYTES": 65536,
     "PROFILE_BUSY": 0,
-    "READY": 1
+    "READY": 2
   },
   "panel": {
-    "W": 1152,
-    "H": 384,
+    "THEME_API": 4,
+    "MAX_FPS": 240,
+    "SERVICE_BYTES": 8000,
+    "IBUS_PAGE_LIMIT": 16,
+    "W": 4096,
+    "H": 2160,
     "BANDS": 1200,
     "SLOT_PADDING": 4096,
     "SLOTS": 3,
-    "MAX_CANDIDATES": 9,
+    "MAX_CANDIDATES": 32,
+    "MAX_SHORTCUTS": 8,
+    "REGION": 65535,
+    "COMMAND_BYTES": 8192,
     "COMMIT_SIDE": 64,
     "COMMIT_FRAMES": 8
   },
   "windows": {
-    "version": 7,
-    "panel_version": 4,
-    "max_bytes": 32768,
+    "version": 9,
+    "panel_version": 6,
+    "max_bytes": 131072,
     "request_bytes": 21,
     "notifications": {
       "MODE_ZH": 65536,
       "MODE_EN": 65537,
       "TEXT_PRESS": 65538,
       "DELETE_PRESS": 65539,
-      "ENTER_PRESS": 65540
+      "ENTER_PRESS": 65540,
+      "COMMITTED": 65541
     },
-    "reply_bits": ["HANDLED", "TRAILING", "HAS_NEXT", "TOOL", "URL", "CALCULATOR"]
+    "reply_bits": ["HANDLED", "TRAILING", "HAS_NEXT", "TOOL", "URL", "CALCULATOR", "PENDING"]
   }
 }

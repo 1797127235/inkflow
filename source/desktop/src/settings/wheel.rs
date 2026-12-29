@@ -9,7 +9,6 @@ pub(super) struct Wheel {
     position: i64,
     fraction: f32,
     last_scroll: f64,
-    audition: Option<(f64, u8)>,
     previews: Option<Previews>,
 }
 
@@ -27,7 +26,6 @@ fn offset(index: usize, distance: i64, len: usize) -> usize {
 impl Wheel {
     pub(super) fn for_setting(key: &str) -> Option<Self> {
         match key {
-            "sound_pack" => Some(Self::default()),
             "style" => Some(Self {
                 previews: Some(Previews {
                     generation: timestamp(),
@@ -202,9 +200,6 @@ impl State {
         menu.cursor = next;
         w.position += delta;
         tx.animated();
-        if w.previews.is_none() {
-            w.audition = Some((tx.clock() + 0.12, 3));
-        }
         self.load_preview();
     }
 
@@ -256,29 +251,4 @@ impl State {
             });
         });
     }
-}
-
-pub(super) fn poll(s: &mut State, now: f64, tx: &mut Tx) -> bool {
-    if s.load_error.is_some() { return false; }
-    let Some(menu) = &mut s.menu else {
-        return false;
-    };
-    let Some(wheel) = menu.wheel.as_mut() else {
-        return false;
-    };
-    let Some((due, left)) = wheel.audition else {
-        return false;
-    };
-    if now < due {
-        tx.wake_at(due);
-        return false;
-    }
-    let mut sound = inkflow_desktop::sound_config(&s.p["settings"]);
-    sound.set("sound_pack", &menu.items[menu.cursor].0);
-    s.player.play(sound, inkflow_sound::Event::Typing, true);
-    wheel.audition = (left > 1).then_some((now + 0.115, left - 1));
-    if let Some((next, _)) = wheel.audition {
-        tx.wake_at(next);
-    }
-    false
 }

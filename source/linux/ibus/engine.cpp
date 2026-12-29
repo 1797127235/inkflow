@@ -1,6 +1,6 @@
 // Native IBus host. The daemon can move one engine between multiple input contexts.
 #include "keys.h"
-#include "../../voice/client.h"
+#include "../../plugins/client.h"
 #include "../plugin/applications.h"
 #include <memory>
 #include <optional>
@@ -36,23 +36,25 @@ Field inputField(guint purpose, guint hints) {
 
 struct Engine : DirectInput {
     IBusEngine *bus;
-    Dictation voice;
+    EditTask pluginTask;
     std::optional<guint> cursor;
     bool selectedText = false;
-    guint speech = 0, voiceKey = 0, errorTimer = 0, holdTimer = 0;
-    VoiceGesture gesture;
+    guint serviceTimer = 0, speech = 0, taskKey = 0, errorTimer = 0, holdTimer = 0;
+    ActionGesture gesture;
     std::unique_ptr<InkSession, decltype(&ink_session_free)> session{
-        ink_session_new(runtime), ink_session_free};
+        ink_session_new(runtime, PANEL_IBUS_PAGE_LIMIT), ink_session_free};
     Applications::Choice choice;
     string context, program;
     bool enabled = false, english = false, composing = false, url = false;
     bool history = false;
+    guint buttons=0;
     guint tap = 0, tool = 0, count = 0, selected = 0, idle = 0;
     gint64 pressed = 0;
     uint64_t token = 0;
 
     explicit Engine(IBusEngine *engine) : bus(engine) {}
     ~Engine() {
+        if (serviceTimer) g_source_remove(serviceTimer);
         cancelHold();
         if (errorTimer) g_source_remove(errorTimer);
         if (speech) g_source_remove(speech);
@@ -74,28 +76,33 @@ struct Engine : DirectInput {
         ibus_engine_update_preedit_text_with_mode(bus, ibus_text_new_from_string(text),
             g_utf8_strlen(text, -1), *text != 0, IBUS_ENGINE_PREEDIT_CLEAR);
     }
-    gboolean pollVoice() {
+    gboolean pollTask() {
         if (!enabled || context.empty() || choice.field == Field::Private || privateMode) {
             speech = 0;
-            voice.cancel();
+            pluginTask.cancel();
             preview("");
+            ibus_engine_hide_auxiliary_text(bus);
             return G_SOURCE_REMOVE;
         }
         string text;
-        auto event = voice.poll(text);
-        if (event == Dictation::Commit || event == Dictation::Failed) {
+        auto event = pluginTask.poll(text);
+        if (event == EditTask::Commit || event == EditTask::Failed) {
             speech = 0;
+            ink_clear(session.get());
             preview("");
-            if (event == Dictation::Failed || !g_utf8_validate(text.c_str(), -1, nullptr))
-                voiceError();
-            else if (!text.empty())
+            ibus_engine_hide_auxiliary_text(bus);
+            if (event == EditTask::Failed || !g_utf8_validate(text.c_str(), -1, nullptr))
+                taskError();
+            else if (!text.empty()) {
                 ibus_engine_commit_text(bus, ibus_text_new_from_string(text.c_str()));
+                ink_committed(runtime,g_utf8_strlen(text.c_str(),-1));
+            }
             return G_SOURCE_REMOVE;
         }
-        if (event == Dictation::Ready)
-            preview(apps.tr("正在听写…", "正在聽寫…", "Listening…"));
-        if (event == Dictation::Preview && !text.empty() && g_utf8_validate(text.c_str(), -1, nullptr))
+        if (event == EditTask::Preview && g_utf8_validate(text.c_str(), -1, nullptr))
             preview(text.c_str());
+        if (pluginTask.reviewing() && !pluginTask.instruction().empty())
+            ibus_engine_update_auxiliary_text(bus,ibus_text_new_from_string(pluginTask.instruction().c_str()),TRUE);
         return G_SOURCE_CONTINUE;
     }
     void hideError() {
@@ -104,7 +111,7 @@ struct Engine : DirectInput {
         errorTimer = 0;
         ibus_engine_hide_auxiliary_text(bus);
     }
-    void voiceError() {
+    void taskError() {
         hideError();
         errorTimer = g_timeout_add_seconds(3, [](gpointer data) -> gboolean {
             auto *s = static_cast<Engine *>(data);
@@ -113,8 +120,7 @@ struct Engine : DirectInput {
             return G_SOURCE_REMOVE;
         }, this);
         ibus_engine_update_auxiliary_text(bus, ibus_text_new_from_string(apps.tr(
-            "语音输入不可用，请检查麦克风和模型", "語音輸入不可用，請檢查麥克風和模型",
-            "Dictation unavailable. Check microphone and model.")), TRUE);
+            "插件任务失败", "外掛任務失敗", "Plugin action failed.")), TRUE);
     }
     void cancelHold() {
         gesture.reset();
@@ -124,18 +130,24 @@ struct Engine : DirectInput {
     void clear() {
         cancelHold();
         hideError();
+        if (serviceTimer) {
+            g_source_remove(serviceTimer);
+            serviceTimer=0;
+        }
+        if (composing) ibus_engine_hide_auxiliary_text(bus);
         if (speech) {
             g_source_remove(speech);
             speech = 0;
-            voice.cancel();
+            pluginTask.cancel();
             preview("");
+            ibus_engine_hide_auxiliary_text(bus);
         }
         if (composing || count) {
             ibus_engine_update_preedit_text_with_mode(bus, ibus_text_new_from_string(""), 0,
                                                       FALSE, IBUS_ENGINE_PREEDIT_CLEAR);
             ibus_engine_hide_lookup_table(bus);
         }
-        tap = count = selected = tool = 0;
+        tap = count = selected = tool = buttons = 0;
         token = 0;
         composing = numeric = pathInput = tilde = history = url = false;
         ink_clear(session.get());
@@ -166,6 +178,7 @@ struct Engine : DirectInput {
         }
         apps.reload();
         choice = apps.choose(program, field);
+        shortcuts.app = choice.app;
         ink_focus(session.get(), choice.app.data(), choice.app.size());
         english = choice.english;
         ink_private(session.get(), privateMode || field == Field::Private);
@@ -173,7 +186,7 @@ struct Engine : DirectInput {
     }
     void focus(const char *id, std::string_view client) {
         if (context != id) {
-            voiceKey = 0;
+            taskKey = 0;
             cursor.reset();
             selectedText = false;
         }
@@ -186,7 +199,7 @@ struct Engine : DirectInput {
         apply(inputField(purpose, hints));
     }
     void blur() {
-        voiceKey = 0;
+        taskKey = 0;
         cursor.reset();
         selectedText = false;
         clear();
@@ -204,6 +217,16 @@ struct Engine : DirectInput {
             clear();
             return false;
         }
+        if (serviceTimer) g_source_remove(serviceTimer);
+        serviceTimer = 0;
+        if (frame.pending)
+            serviceTimer = g_timeout_add(40, [](gpointer data) -> gboolean {
+                auto *s = static_cast<Engine *>(data);
+                s->serviceTimer = 0;
+                if (s->enabled && s->composing && !s->context.empty()) s->dispatch(INK_POLL);
+                return G_SOURCE_REMOVE;
+            }, this);
+        if (key == INK_POLL && !frame.handled) return true;
         // IBus expects character indices. InkFrame supplies UTF-8 byte offsets.
         auto *preedit = ibus_text_new_from_string(frame.display);
         auto caret = g_utf8_strlen(frame.display, frame.caret);
@@ -214,28 +237,35 @@ struct Engine : DirectInput {
         if (end > caret)
             ibus_text_append_attribute(preedit, IBUS_ATTR_TYPE_UNDERLINE,
                                        IBUS_ATTR_UNDERLINE_DOUBLE, caret, end);
-        std::string_view commit(frame.commit);
+        const std::string commit(frame.commit);
         composing = *frame.raw;
         token = frame.token;
         tool = frame.tool;
         url = frame.url;
         selected = frame.selected;
         count = frame.count;
+        buttons=frame.button_count;
+        const std::string status(frame.status);
         IBusLookupTable *table = nullptr;
         if (count) {
             table = ibus_lookup_table_new(frame.page_size, 0, TRUE, FALSE);
             ibus_lookup_table_set_orientation(table, IBUS_ORIENTATION_HORIZONTAL);
-            for (guint i = 0; i < count; ++i)
-                ibus_lookup_table_append_candidate(table, ibus_text_new_from_string(frame.words[i]));
+            for (guint i = 0; i < count; ++i) {
+                std::string label(frame.words[i]);
+                if (*frame.annotations[i]) label += std::string("  ") + frame.annotations[i];
+                ibus_lookup_table_append_candidate(table, ibus_text_new_from_string(label.c_str()));
+            }
             ibus_lookup_table_set_cursor_pos(table, selected);
         }
         if (!commit.empty()) {
             history = true;
             numeric = g_ascii_isdigit(commit.back());
-            ibus_engine_commit_text(bus, ibus_text_new_from_string(frame.commit));
+            ibus_engine_commit_text(bus, ibus_text_new_from_string(commit.c_str()));
+            if (!privateMode) ink_committed(runtime,g_utf8_strlen(commit.c_str(),-1));
         }
         ibus_engine_update_preedit_text_with_mode(bus, preedit, caret, composing,
                                                   IBUS_ENGINE_PREEDIT_CLEAR);
+        ibus_engine_update_auxiliary_text(bus,ibus_text_new_from_string(status.c_str()),!status.empty());
         if (table)
             ibus_engine_update_lookup_table(bus, table, TRUE);
         else
@@ -294,6 +324,8 @@ struct Engine : DirectInput {
                 clear();
             return false;
         }
+        if (composing && !mods && sym >= IBUS_KEY_F1 && sym < IBUS_KEY_F1+buttons)
+            return dispatch(INK_F1 + sym - IBUS_KEY_F1);
         auto code = inputKey(sym);
         if (!code)
             return false;
@@ -301,32 +333,31 @@ struct Engine : DirectInput {
             return false;
         return dispatch(code, mods & IBUS_SHIFT_MASK);
     }
-    void startVoice(guint physical, bool toggle, bool modifier = false) {
+    void startTask(guint physical, bool toggle, bool modifier = false) {
         clear();
         // Consume repeats and key-up even if the selection prevents dictation.
-        if (!modifier) voiceKey = physical;
+        if (!modifier) taskKey = physical;
         if (selectedText) return;
         if (bus->client_capabilities & IBUS_CAP_SURROUNDING_TEXT)
             ibus_engine_get_surrounding_text(bus, nullptr, nullptr, nullptr);
         if (modifier && !toggle) gesture.arm(physical, false);
-        if (!voice.start(base + "/lib/voice/inkflow-voice", physical, toggle)) {
-            voiceError();
+        if (!pluginTask.start(base + "/lib/inkflow-plugins", physical, toggle, shortcuts.route)) {
+            taskError();
             return;
         }
-        preview(apps.tr("正在打开麦克风…", "正在開啟麥克風…", "Opening microphone…"));
         speech = g_timeout_add(20, [](gpointer self) {
-            return static_cast<Engine *>(self)->pollVoice();
+            return static_cast<Engine *>(self)->pollTask();
         }, this);
     }
     void waitForHold(guint sym) {
         gesture.arm(sym, false);
-        holdTimer = g_timeout_add(VoiceGesture::holdMs, [](gpointer self) -> gboolean {
+        holdTimer = g_timeout_add(ActionGesture::holdMs, [](gpointer self) -> gboolean {
             auto *s = static_cast<Engine *>(self);
             s->holdTimer = 0;
             auto trigger = s->gesture.hold();
             if (trigger && s->enabled && !s->context.empty() && s->choice.field != Field::Private &&
-                !privateMode && !s->composing && shortcuts.lookup(base, trigger, 0) == "voice")
-                s->startVoice(trigger, false, true);
+                !privateMode && !s->composing && shortcuts.lookup(base, trigger, 0) == "hold")
+                s->startTask(trigger, false, true);
             return G_SOURCE_REMOVE;
         }, this);
     }
@@ -337,39 +368,41 @@ struct Engine : DirectInput {
         if (flags & IBUS_MOD4_MASK)
             mods |= IBUS_SUPER_MASK;
         const auto edge = gesture.event(sym, flags & IBUS_RELEASE_MASK);
-        if (edge == VoiceGesture::Repeat) return false;
-        if (edge == VoiceGesture::Toggle) {
-            if (!privateMode && !composing && shortcuts.lookup(base, sym, 0) == "voice_toggle") {
-                if (voice.toggled()) voice.finish();
-                else if (!voice.active()) startVoice(sym, true, true);
+        if (edge == ActionGesture::Repeat) return false;
+        if (edge == ActionGesture::Toggle) {
+            if (!privateMode && !composing && shortcuts.lookup(base, sym, 0) == "toggle") {
+                if (pluginTask.toggled() && pluginTask.matchesRoute(shortcuts.route)) pluginTask.finish();
+                else if (!pluginTask.active()) startTask(sym, true, true);
             }
             return false;
         }
-        if (edge == VoiceGesture::Release || edge == VoiceGesture::CancelHold) {
+        if (edge == ActionGesture::Release || edge == ActionGesture::CancelHold) {
             cancelHold();
-            if (edge == VoiceGesture::Release) {
-                voice.release();
+            if (edge == ActionGesture::Release) {
+                pluginTask.release();
                 return false;
             }
-            if (voice.active()) {
+            if (pluginTask.active()) {
                 clear();
                 if (sym == IBUS_KEY_Escape) return true;
             }
         }
         // Keep consuming repeats after Escape or a device failure until key-up.
         const guint physical = code ? code : ibus_keyval_to_lower(sym);
-        if (voiceKey && physical == voiceKey) {
+        if (taskKey && physical == taskKey) {
             if (flags & IBUS_RELEASE_MASK) {
-                voiceKey = 0;
-                voice.release();
+                taskKey = 0;
+                pluginTask.release();
             }
             return true;
         }
-        if (voice.active()) {
+        if (pluginTask.active()) {
             if (!(flags & IBUS_RELEASE_MASK) && !(sym >= IBUS_KEY_Shift_L && sym <= IBUS_KEY_Hyper_R)) {
-                if (voice.toggled() && shortcuts.lookup(base, sym, mods) == "voice_toggle") {
-                    voiceKey = physical;
-                    voice.finish();
+                if (pluginTask.reviewKey(sym, session.get(), !english)) return true;
+                if (pluginTask.toggled() && shortcuts.lookup(base, sym, mods) == "toggle" &&
+                    pluginTask.matchesRoute(shortcuts.route)) {
+                    taskKey = physical;
+                    pluginTask.finish();
                     return true;
                 }
                 clear();
@@ -396,9 +429,9 @@ struct Engine : DirectInput {
             return false;
         auto op = url && !mods ? string{} : shortcuts.lookup(base, sym, mods);
         if (sym >= IBUS_KEY_Shift_L && sym <= IBUS_KEY_Hyper_R) {
-            if (op == "voice" && !privateMode && !composing && !voice.active()) {
+            if (op == "hold" && !privateMode && !composing && !pluginTask.active()) {
                 waitForHold(sym);
-            } else if (op == "voice_toggle" && !privateMode && !composing) {
+            } else if (op == "toggle" && !privateMode && !composing) {
                 gesture.arm(sym, true);
             } else if (op == "switch") {
                 tap = sym;
@@ -408,8 +441,8 @@ struct Engine : DirectInput {
         }
         if (flags & IBUS_LOCK_MASK && !mods && sym >= 'A' && sym <= 'Z')
             return false;
-        if ((op == "voice" || op == "voice_toggle") && !privateMode && !composing) {
-            startVoice(physical, op == "voice_toggle");
+        if ((op == "press" || op == "hold" || op == "toggle") && !privateMode && !composing) {
+            startTask(physical, op == "toggle");
             return true;
         }
         bool handled = handle(sym, mods, op);
@@ -472,7 +505,7 @@ IBusEngine *create(IBusFactory *factory, const char *name, gpointer) {
         bool moved = s->cursor && *s->cursor != cursor;
         s->cursor = cursor;
         s->selectedText = cursor != anchor;
-        if ((s->voice.active() || s->gesture.pending()) && (moved || s->selectedText))
+        if ((s->pluginTask.active() || s->gesture.pending()) && (moved || s->selectedText))
             s->clear();
     }), engine);
     g_signal_connect(bus, "set-content-type", G_CALLBACK(+[](IBusEngine *, guint purpose,

@@ -1,9 +1,10 @@
 {
-  "api": 2,
+  "api":4,"entry":"index.tsx",
   "name": "雪夜",
   "height": 64,
   "fontSize": 18,
   "weight": 500,
+  "layout": "row",
   "maxChars": 8,
   "maxTextWidth": 170,
   "longLead": true,

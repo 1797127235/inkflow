@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -12,15 +13,15 @@ typedef struct InkFrame {
     uint64_t token;
     uint32_t handled, caret, focus_end, offset, selected, page_size, count;
     const char *commit, *raw, *display, *words[PANEL_MAX_CANDIDATES];
-    uint32_t actions[PANEL_MAX_CANDIDATES], chinese, url, tool, has_next;
-    const char *closing;
+    uint32_t actions[PANEL_MAX_CANDIDATES], chinese, url, tool, has_next, pending, button_count;
+    const char *closing, *panel, *status, *annotations[PANEL_MAX_CANDIDATES];
 } InkFrame;
 // Single event-loop thread. Absolute UTF-8 paths. NULL profile forces read-only preview.
 InkRuntime *ink_runtime_new(const char *resources, const char *work, const char *profile);
 // Prepare the active Rime profile on activation.
 void ink_prepare(const InkRuntime *, uint32_t personal_allowed);
 void ink_runtime_free(InkRuntime *);
-InkSession *ink_session_new(const InkRuntime *);
+InkSession *ink_session_new(const InkRuntime *, uint32_t page_limit);
 void ink_session_free(InkSession *);
 void ink_clear(InkSession *);
 // Call once per focus/field change. Null, unknown or invalid IDs select global packs only.
@@ -37,9 +38,11 @@ void ink_pair_closed(InkSession *, uint32_t opening);
 int32_t ink_key(InkSession *, uint32_t key, uint32_t shift, uint64_t token, uint32_t row,
                 InkFrame *);
 // Live input only, after privacy checks. Synthetic replay uses ink_key.
+int32_t ink_ui_command(InkSession *, uint64_t token, const uint8_t *data, size_t len, InkFrame *);
 int32_t ink_live_key(InkSession *, uint32_t key, uint32_t shift, uint64_t token, uint32_t row,
                      InkFrame *);
 enum InkPress { INK_PRESS_TEXT, INK_PRESS_DELETE, INK_PRESS_ENTER };
+void ink_committed(const InkRuntime *, uint32_t count);
 void ink_text_press(const InkRuntime *, uint32_t kind);
 void ink_language_changed(const InkRuntime *, uint32_t chinese);
 #ifdef __cplusplus

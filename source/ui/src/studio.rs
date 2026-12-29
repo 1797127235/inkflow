@@ -1,7 +1,7 @@
 // The editor uses a different process from the live compositor. Each request is one
 // JSON line. The reply is a JSON line followed by tightly packed premultiplied RGBA.
 use crate::theme::Bundle;
-use inkflow_panel::join::{Activity, MAX_CANDIDATES, Page, Panel, W};
+use inkflow_panel::join::{Activity, MAX_CANDIDATES, Page, Panel};
 use rune::render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -9,7 +9,7 @@ use std::io::{self, BufRead, Write};
 struct Studio {
     activity: Activity,
     panel: Option<(Bundle, Panel)>,
-    target: Option<(usize, Offscreen)>,
+    target: Option<((usize, usize), Offscreen)>,
     renderer: Renderer,
     gpu: Gpu,
 }
@@ -29,6 +29,13 @@ impl Studio {
             .collect::<Result<Vec<_>, _>>()?;
         let mut page = Page {
             activity: "idle",
+            details: v["details"].clone(),
+            annotations: v["annotations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|note| note.as_str().unwrap_or_default().to_owned())
+                .collect(),
             words,
             selected: v["selected"].as_u64().unwrap_or(0) as usize,
             seq: 0,
@@ -49,14 +56,18 @@ impl Studio {
         page.activity = self.activity.observe(&page, now);
         let map = panel.present(&page, now)?;
         let (w, h) = (map.width, map.height);
-        if self.target.as_ref().is_none_or(|(prev, _)| *prev != h) {
-            self.target = Some((h, Offscreen::new(&self.gpu.device, W as u32, h as u32)));
+        let size = (panel.cfg.width, panel.cfg.height);
+        if self.target.as_ref().is_none_or(|(prev, _)| *prev != size) {
+            self.target = Some((
+                size,
+                Offscreen::new(&self.gpu.device, size.0 as u32, size.1 as u32),
+            ));
         }
         let target = &self.target.as_ref().unwrap().1;
         panel.draw(&self.gpu, &mut self.renderer, target);
         let mut pixels = target.read(&self.gpu.device);
         for y in 0..h {
-            pixels.copy_within(y * W * 4..(y * W + w) * 4, y * w * 4);
+            pixels.copy_within(y * size.0 * 4..(y * size.0 + w) * 4, y * w * 4);
         }
         pixels.truncate(w * h * 4);
         Ok((
@@ -67,7 +78,9 @@ impl Studio {
 }
 pub fn run() {
     let gpu = Gpu::headless();
-    let renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    let mut renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
+    // A single preview request must capture the finished effect.
+    renderer.set_sync_element_shaders(true);
     let mut studio = Studio {
         activity: Activity::default(),
         gpu,

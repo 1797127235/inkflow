@@ -1,6 +1,6 @@
 # InkFlow 源码与构建
 
-两个平台分别维护系统输入接口、窗口、构建和安装流程，使用同一份 Rust 输入核心、Rime 方案、Rune 渲染器和 TSX 主题。
+两个平台分别维护系统输入接口、窗口、构建和安装流程，共用 Rust 输入核心、Rime 方案、Rune 渲染器、PsychoScript 功能插件和桌面管理操作。
 
 | 平台 | 源码与说明 | 根目录构建入口 | 输入路径 |
 | --- | --- | --- | --- |
@@ -9,11 +9,12 @@
 
 ## 共用代码
 
-- [core/](core/src/session.rs) 管理输入上下文、快捷短语、独立词库、候选映射和上屏结果。Linux 通过 [C ABI](core/input.h) 调用，Windows 输入服务直接使用 Rust API。
-- [voice/](voice/README.md) 提供长按和免提两种离线听写方式。Fcitx5、IBus、Windows TSF 共用 [客户端](voice/client.h)，各自检查焦点和输入框状态。音频只在听写进程内处理，普通拼音输入无需启动它。
+- [core/](core/src/session.rs) 管理输入上下文、页令牌和上屏结果。Linux 通过 [C ABI](core/input.h) 调用，Windows 输入服务直接使用 Rust API。候选页、高亮、选词、词条和简繁转换由 Rime 处理。
+- [plugins/](plugins/src/main.rs) 按需启动订阅进程和私有编辑任务。PsychoScript 负责模块与脚本实例，[服务执行器](services/src/lib.rs) 执行异步请求。订阅不获得编辑权。独立窗口沿用 Rune，草稿补字沿用 Rime。参阅[项目协议](../plugins/README.md)。
+- [voice/](voice/README.md) 提供录音、可选本地解码、重采样和脚本音频数据访问。[官方项目](../plugins/dictation/)与用户项目共用同一 PsychoScript 入口。Fcitx5、IBus 和 Windows TSF 共用[任务客户端](plugins/client.h)，各自检查焦点和写入位置。普通拼音输入无需启动录音进程。
 - [build_paths.py](build_paths.py) 统一源码依赖和资源准备使用的路径及版本清单。[engine.py](engine.py) 按 [pins.json](pins.json) 准备 Rime 和语音资源。[rime/prepare.py](rime/prepare.py) 在目标平台编译 [Rime 进程](rime/main.cpp) 和六种拼音方案。[prepare.py](prepare.py) 负责 Rune 和 PsychoScript。
 - [Rime 客户端](core/src/rime.rs) 通过匿名管道传送按键和候选结果。日常输入不需要 MCP、网络或系统 Rime 服务。详见[架构方案](../tasks/plan.md)。
-- [ui/](ui/src/) 的库提供两端共用的 TSX 编译、布局、命中区域和 CPU/GPU 绘制。Linux 入口在 [ui/src/main.rs](ui/src/main.rs)，Windows 入口在 [windows/panel/main.rs](windows/panel/main.rs)。[desktop/](desktop/src/) 提供共用的 Rune 设置中心、配置和 MCP 工具。Windows 本地目录、快捷键和诊断适配位于 [windows/desktop/](windows/desktop/)。
+- [ui/](ui/src/) 的库提供两端共用的脚本编译、布局、命中区域和 CPU/GPU 绘制。[shader.rs](ui/src/shader.rs) 通过 PsychoScript 的 HostNode 把项目内的 WGSL 绑定到 Rune ElementShader。语义校验直接使用同一版本 Rune 的 rune-wgsl，GPU 管线编译与缓存由 Rune 管理。Linux 入口在 [ui/src/main.rs](ui/src/main.rs)，Windows 入口在 [windows/panel/main.rs](windows/panel/main.rs)。[desktop/](desktop/src/) 提供共用的 Rune 设置中心、配置、CLI 和 MCP 工具。Windows 本地目录、快捷键和诊断适配位于 [windows/desktop/](windows/desktop/)。
 - [主题](../themes/) 和 [SDK](../sdk/README.md) 与平台目录分开维护。
 
 Linux 安装包、安装器和应用版本取自 [Cargo.toml](Cargo.toml) 的工作区版本。Windows 独立发行，版本标签或 [version.json](windows/version.json) 经 [同一解析器](windows/release/version.py) 生成安装包版本及 PE 文件版本。构建、绑定生成和 CI 的 Rust 工具链均取自 [pins.json](pins.json)。
@@ -47,30 +48,48 @@ Choose **Input → Interface language** to change the UI. **Chinese output → T
 
 [界面语言解析](desktop/src/locale.rs)在发布时将跟随系统解析为具体语言，写入 `applications.conf`。Fcitx5、IBus、GNOME 和 TSF 读取这一结果。系统语言改变后重新打开设置中心即可刷新。Linux 安装器通过随包的 `inkflow-config --language` 查询系统语言，无需打开个人配置。
 
-[个人方案接管繁简转换](../docs/GUIDE.md#谁负责繁简转换)时跳过宿主转换。其他情况下，共享输入核心在展示和提交时用 `zhhz` 内嵌的 OpenCC S2T 词典离线转换，保留引擎内部的原始词条、学习键、拼音和选词下标。标准繁体转换不做港台地区词汇改写，简繁多义词仍可能出现歧义。两端打包时一并收录 Apache-2.0 许可和数据来源。
+[Rime 方案生成器](rime/schema.rs)配置 OpenCC 的 simplifier 过滤器。个人方案可[自行控制过滤链](../docs/GUIDE.md#谁负责繁简转换)。[Lua 译码器](rime/inkflow_entries.lua)负责词库范围匹配及短语模板，通过共享的 [Rime 查询](rime/inkflow_decode.lua)取得双拼读音。
+
+## 自动化与原生扩展
+
+[共享操作](desktop/src/operations.rs)接受 CLI 和 MCP 请求。Linux 安装目录的 inkflow 指向 lib/inkflow-cli，Windows 使用 InkFlow-CLI.exe。[原生程序管理](services/src/native.rs)由功能插件实例持有，外部画面通过 [Rune 接收端](ui/src/frames.rs) 进入所属视图。调用方式和平台差异见[插件 SDK](../plugins/README.md)。
+
+[CLI](desktop/src/bin/inkflow-cli.rs)解析参数、文件与标准输入，[MCP](desktop/src/bin/inkflow-mcp.rs)负责 stdio 工具协议。两者共用 `Operations` 的请求类型、检查和处理逻辑。设置中心本地操作直接使用 Store。AI 管理开关和细分范围控制自动化请求，不参与已安装插件的运行判断。
+
+插件 SDK 的 `authoring` 和 `examples` 通过 [plugin_sdk](desktop/src/plugins.rs) 及 [stock](plugins/project.rs) 嵌入程序。修改仓库中的 SDK 文档后，已安装的 CLI 和 MCP 仍返回原有内容。要更新返回值，需重新编译并替换相应程序，再让 MCP 客户端重连。
+
+## 功能插件
+
+[实时协作](plugins/src/channels.rs)在现有订阅进程中分发 JSON 通知、维护最新状态并匹配动作请求。常驻脚本复用插件队列，独立快捷动作进程通过[本地套接字](plugins/src/local.rs)接入持有应用范围锁的订阅进程。Linux 使用标准库，Windows 使用锁文件中已有的 uds_windows（MIT）提供相同的本地套接字接口，无需附带额外服务。
+
+[目录](plugins/project.rs)由设置中心、CLI 和 MCP 经 Store 发布。工作进程按当前应用解析依赖及事件。插件更新按业务逻辑和视图区分版本，具名调用固定逻辑版本。[项目包](desktop/src/packages.rs)复用 PsychoScript 标准库 compression 功能中的 ZIP，按内容摘要保存对象。项目、订阅状态、状态诊断、资源和交换文件分别存放在设置目录的 extensions.json、state、status、objects 和 exchange 下。
+
+[原生程序](services/src/native.rs)只按项目声明的当前平台入口启动。宿主在临时目录还原文件并校验内容，程序以当前用户身份执行。新安装、更新与重新编译都没有独立的批准流程。项目目录 `revision` 防止并发覆盖，`logicVersion` 用于依赖匹配，资源 SHA-256 用于文件完整性与去重。它们都不代表用户授权。
+
+PsychoScript 没有可直接用于服务的 WebSocket 客户端，Rune 的热更新连接仅供开发。持久连接使用 tokio-tungstenite 0.30（MIT）和 rustls，沿用 Tokio 运行时，在 Linux 和 Windows 使用同一份 Rust 实现，无需额外部署服务进程或动态库。HTTP 沿用现有服务执行器。普通 Rime 按键路径不创建连接。
 
 ## 打字音效
 
-[音效模块](sound/src/lib.rs) 通过 CPAL 0.18.2（Apache-2.0）连接 Linux ALSA 或 Windows WASAPI。Rune 设置中心和输入宿主共用编译时嵌入的[实录音效](sound/samples/KEYBOARDS.md)，播放时直接读取 PCM 样本并按设备采样率插值。`Session::live_key` 在解码前触发按键声，可能选词的按键根据上屏结果只播放一次。英文等直接交给应用的按键通过 `Runtime::text_press` 区分敲击和删除，音效模块不接收键值。预热、重选时的内部回放和词库预览沿用静音的 `Session::key`。Linux 插件和 Windows 输入服务各自复用后台播放器，最多混合三个声音，空闲四秒释放音频设备。设备不可用时继续接收按键。
+[音效模块](sound/src/lib.rs) 通过 CPAL 0.18.2（Apache-2.0）连接 Linux ALSA 或 Windows WASAPI。[打字音效插件](../plugins/sounds/)选择[随包实录样本](sound/samples/KEYBOARDS.md)，按操作类别控制启用情况和音量。输入核心只发送分类事件。播放器按需打开设备，空闲后释放。
 
 ## 配置与 MCP
 
-Rune 设置中心和 MCP 共用 `Store`。Linux 默认配置在 `${XDG_DATA_HOME:-$HOME/.local/share}/inkflow-studio/`。配置层将运行文件写入安装目录 `inkflow/` 和设置目录 `inkflow-studio/`。
+Rune 设置中心、CLI 和 MCP 共用 `Store`。Linux 默认配置在 `${XDG_DATA_HOME:-$HOME/.local/share}/inkflow-studio/`。配置层将运行文件写入安装目录 `inkflow/` 和设置目录 `inkflow-studio/`。
 
 | 数据 | 保存位置（相对于 `inkflow-studio/`） | 使用方式 |
 | --- | --- | --- |
-| 输入偏好、快捷键 | `settings.json`、`keymap.json` | 发布到安装目录的 `input.conf`、`keymap.conf` |
+| 输入偏好、快捷键 | `preferences.json`、`bindings.json` | 发布到安装目录的 `input.conf`、`keymap.conf` |
 | 应用规则与语言记忆 | `applications.json`、`modes.conf` | 规则和部分输入偏好写入 `inkflow-studio/applications.conf`，三个输入前端通过 [LanguageMemory](core/actions.h) 独立刷新和保存语言记忆 |
 | 独立词库 | `packs.json` | 由 [collections.rs](desktop/src/collections.rs) 校验，发布到 `input.conf` |
 | 快捷短语与模板 | `vocabulary.txt` | 只保存用户自定义的短语和写法，默认空表 |
-| MCP 授权、撤销记录 | `ai.json`、`ai-history.json` | 每次调用检查权限，最多保留最近 20 次 AI 修改，合计上限 8 MB |
+| AI 管理范围、撤销记录 | `ai.json`、`ai-history.json` | 每次调用检查权限，最多保留最近 20 次 AI 修改，合计上限 8 MB |
 
-配置读取区分缺失和损坏。设置、快捷键、短语、词库、范围、权限和撤销记录通过 Store 读取，读取失败会中止相关操作。离线听写与设置中心使用同一份[偏好解码规则](desktop/src/preferences.rs)。
+配置读取区分缺失和损坏。设置、快捷键、短语、词库、范围、权限和撤销记录通过 Store 读取，读取失败会中止相关操作。功能项目、开关、用户选项、动作和作用域存放在设置目录的 `extensions.json`，设置中心、CLI 和 MCP 共用[插件发布流程](desktop/src/plugins.rs)。
 
-设置中心只接受符合当前平台字段的完整 `inkflow-settings-9` 文件，导入时整组替换设置、快捷键、应用规则、独立词库、词库范围和短语。MCP 的 `config_apply` 按提供的字段合并，省略的规则保留。两条路径的差异见[备份与迁移](../docs/GUIDE.md#备份与迁移)。
+设置中心只接受符合当前平台字段的完整 `inkflow-settings-9` 文件，导入时整组替换设置、快捷键、应用规则、独立词库、词库范围和短语。MCP 的 `config_apply` 和 CLI 的 `config apply` 按提供的字段合并，省略的规则保留。两条路径的差异见[备份与迁移](../docs/GUIDE.md#备份与迁移)。
 
 - [registry.json](desktop/src/registry.json) 记录字段名、类型、默认值、取值范围及权限。设置 `application: true` 可向 applications.conf 发布。新字段编译后自动参与发现、校验、导出、修改和撤销。学习和隐私选项使用 `privacy` 权限，仅限本地的选项使用 `local`。输入引擎负责实现行为，界面按需增加控件。
-- [Store](desktop/src/lib.rs) 为 Rune 和 MCP 提供稀疏修改、冲突检查、权限校验、变更记录与重新加载。通过 `config_describe` 获取可用字段，`config_apply` 的 `preview=true` 不写入偏好。修改词库范围时需携带预览返回的版本标识。`config_export` 结果可传回 `config_apply` 合并，应用规则值为 null 时移除。仅同步授权字段，不复制用户词典。使用 `undo_last` 回退上次 AI 修改。
+- [Store](desktop/src/lib.rs) 为设置中心、CLI 和 MCP 提供稀疏修改、冲突检查、权限校验、变更记录与重新加载。通过 `config_describe` 获取可用字段，`config_apply` 的 `preview=true` 不写入偏好。修改词库范围时需携带预览返回的版本标识。`config_export` 结果可传回 `config_apply` 合并，应用规则值为 null 时移除。仅同步授权字段，不复制用户词典。使用 `undo_last` 回退上次 AI 修改。
 
 ### 发布与恢复
 
@@ -82,11 +101,13 @@ Rune 设置中心和 MCP 共用 `Store`。Linux 默认配置在 `${XDG_DATA_HOME
 
 [能力声明](../docs/GUIDE.md#方案支持哪些开关)来自最终合并的方案。混输组件名属于模板，通用变体生成器只读取声明。关闭学习时由宿主隔离目录，Rime 禁用主译码器和具名译码器的用户词典。空闲会话只持有弱引用，未完成组词保留进程。工作进程在初始化 librime 前独占用户目录，退出后释放。同一学习目录只允许一个写入进程。旧版仍在组词时，新组合使用所选新版的只读变体。旧组合结束后，新组合可恢复学习。若占用来自其他进程，至少间隔一秒再在新组合开始时尝试获取目录锁。只读期间的选择不补写。
 
-[Store](desktop/src/programs.rs) 管理 `rime.json` 目录和 `rime/<版本>/` 中的源码、索引及四种运行配置。新版本在临时目录、配置锁外编译。每个版本的 `artifacts.json` 记录源码、Lua、四份方案与编译索引的摘要。发布前持锁复核授权、目录、随包版本和产物，切换与撤销涉及启用已有版本时也检查产物。配置、撤销记录及 `input.conf` 共用中断恢复流程。工作进程按版本和学习状态分开，现有组词保留旧进程。学习目录为用户数据下的 `rime-learning/<learning_id>/`，按方案、模板、词典与拼写规则区分。目录内的固定入口按进程加载对应版本的 Lua。目录项必须包含 `learning_id`、`rime_script`、`host_entries` 和 `capabilities`，旧目录格式会被拒绝。个人脚本只在对应方案内加载，执行超时结束工作进程。参阅[授权、调用示例和限制](../docs/GUIDE.md#rime-个人方案)。
+[Store](desktop/src/programs.rs) 管理 `rime.json` 目录和 `rime/<版本>/` 中的源码、索引及四种运行配置。新版本在临时目录、配置锁外编译。每个版本的 `artifacts.json` 记录源码、Lua、四份方案与编译索引的摘要。发布前持锁复核授权、目录、随包版本和产物，切换与撤销涉及启用已有版本时也检查产物。配置、撤销记录及 `input.conf` 共用中断恢复流程。工作进程按版本和学习状态分开，现有组词保留旧进程。学习目录为用户数据下的 `rime-learning/<learning_id>/`，按方案、模板、词典与拼写规则区分。目录内的固定入口按进程加载对应版本的 Lua。目录项必须包含 `learning_id`、`custom_output`、`use_entries` 和 `capabilities`，旧目录格式会被拒绝。个人脚本只在对应方案内加载，执行超时结束工作进程。参阅[授权、调用示例和限制](../docs/GUIDE.md#rime-个人方案)。
+
+方案可在 [Rime SDK](rime/SDK.md) 声明服务。输入核心和 Rune 界面共用的 [inkflow-services](services/src/lib.rs) 在后台通过 Tokio 执行异步请求。Rune 仓库的阻塞式客户端需要另接 TLS，实现异步取消还要维护额外传输逻辑。这里统一使用 reqwest 0.12 的 rustls 后端和 futures-util 适配 PsychoScript 的 HttpBody。前两项采用 MIT 或 Apache-2.0，Tokio 采用 MIT。Linux 和 Windows 共用同一实现，HTTPS 和 PsychoScript 编译器会增加核心构建依赖和二进制体积。无需安装第二套脚本解释器。服务脚本与主题分别运行，按键线程只派发请求、取回结果。方案、主题和快捷键共用 Store 发布记录。
 
 桌面端使用 `yaml-rust2` 0.10.4（MIT 或 Apache-2.0，关闭默认编码功能）读取 YAML 事件。原有 JSON 解析器不能处理 Rime 的块语法。解析阶段检查重复键、指令和嵌套深度，保留原始标量，再生成交给 librime 的配置。该依赖编入 Linux 和 Windows 桌面端，不引入新的运行时动态库。[Lua 环境](desktop/src/program_loader.lua) 嵌入桌面程序，复用随包 librime-lua。
 
-[方案目录](rime/schemes.json)统一提供内置方案的标识、名称、模板及合成样例。内置方案和个人方案共用[变体生成器](rime/schema.rs)，由 librime 编译索引。生成、发布和打开方案时共用[混输与学习模式定义](rime/schemes.rs)。工作进程直接使用核心指定的完整方案 ID。双拼键位通过[个人方案](../docs/GUIDE.md#定制双拼)编辑。词库范围试打使用内置方案，不运行个人 Lua。个人方案通过 `rime_apply` 一次提交完整源码、目录版本和可选的启用开关。部署不启动输入会话。
+[方案目录](rime/schemes.json)统一提供内置方案的标识、名称、模板及合成样例。内置方案和个人方案共用[变体生成器](rime/schema.rs)，由 librime 编译索引。生成、发布和打开方案时共用[混输与学习模式定义](rime/schemes.rs)。工作进程直接使用核心指定的完整方案 ID。双拼键位通过[个人方案](../docs/GUIDE.md#定制双拼)编辑。词库范围试打使用内置方案，不运行个人 Lua。个人方案通过 `project_apply` 一次提交完整源码、目录版本和可选的启用开关。部署不启动输入会话。
 
 [发布事务](desktop/src/publication.rs)统一管理设置、方案目录、撤销记录和主题选择。新主题在隐藏目录中准备，写入恢复日志后才对外可见。恢复只撤回带有本次随机标记的新增目录。进程意外退出后可能留下不可枚举的 `.publish-*` 暂存目录。设置窗口在同一把锁下读取各组配置。读取失败时提供打开目录与重新加载入口。[协议定义](bindings/spec/protocol.json)通过现有绑定生成器同步输入动作、Rime 命令、候选窗尺寸和 Windows 输入管道常量。随包主题由 [themes.txt](themes.txt) 指定。
 
@@ -144,7 +165,7 @@ Fcitx5、IBus 和 Windows TSF 各自读取系统按键，再由[共享快捷键�
 
 确认后将同一 `config_apply` 补丁的 `preview` 设为 `false` 并传入上次预览返回的 `revision`。标识绑定补丁和涉及的词库、范围快照，其他设置独立变动不阻塞。发生冲突后重新预览。删除有限定范围的词库也要执行此流程。提交 `{"pack_scopes":{"项目":null},"preview":true}` 预览解除限制，试打恢复全局用 `"proposed":null`。未提及的范围维持原样。
 
-Store 在 `pack-scopes.json` 中按词库名保存范围，运行时和词条一起发布到 `input.conf`。多文件变更使用当前用户目录的 `scope-write.json` 恢复记录，提交成功移除。中断后下次打开 Store 或持锁操作先恢复。解析异常时拒绝发布，保留原文件。范围与已安装词库由同一套规则检查。
+Store 在 `pack-scopes.json` 中按词库名保存范围，运行时和词条一起发布到 `input.conf`。多文件变更共用设置目录里的 `publication.json` 恢复记录，提交成功移除。中断后下次打开 Store 或持锁操作先恢复。解析异常时拒绝发布，保留原文件。范围与已安装词库由同一套规则检查。
 
 ### 修改单项设置
 
@@ -155,4 +176,4 @@ Store 在 `pack-scopes.json` 中按词库名保存范围，运行时和词条一
 ```
 
 - `linux/installer/mcp.sh` 启动 [inkflow-mcp](desktop/src/bin/inkflow-mcp.rs)。它使用官方 [MCP Rust SDK](https://github.com/modelcontextprotocol/rust-sdk) 和 stdio 通信。客户端按需启动服务，每次调用检查本地授权。依赖版本记录在 Cargo.lock。
-- 主题接口支持 `theme_sdk`、`theme_list`、`theme_read`、`theme_apply`、`theme_select`。Linux 检查器只挂载系统运行库、字体、候选窗程序和临时主题目录，不挂载用户目录或继承宿主网络。授权诊断时，`diagnostics_read` 只提供汇总性能数据和渲染连接状态。
+- [项目工具](desktop/src/operations.rs)提供 `project_sdk`、`project_list`、`project_read`、`project_package`、`project_apply`、`project_select`、`project_bind`、`project_launch`、`project_remove`。详见[架构与源码去留](../tasks/plan.md)和 [Rune API 4](../sdk/README.md)。

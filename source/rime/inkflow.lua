@@ -13,21 +13,7 @@ function M.init(env)
     env.full = config:get_bool("inkflow/full")
 end
 
--- Query the active scheme, including its prism and read-only/learning policy.
--- Never splice a partial result into a candidate that consumes the entire input.
-local function decode(code, env)
-    if not env.script then
-        env.script = Component.Translator(env.engine, "translator", "script_translator")
-    end
-    local seg = Segment(0, #code)
-    seg.tags = Set{"abc"}
-    local result = env.script:query(code, seg)
-    if not result then return end
-    for c in result:iter() do
-        if c._end == #code then return c end
-        return
-    end
-end
+local decode = require("inkflow_decode")
 
 -- Prefer the longest known name at a boundary (Dockerfile before Docker).
 -- Two-letter acronyms require explicit capitals, so ai still means 爱.

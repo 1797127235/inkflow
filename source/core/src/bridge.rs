@@ -1,6 +1,9 @@
 //! C ABI for native frontends. Safety contract in input.h: handles are owned, single-threaded.
 //! The host copies a frame before invoking any reentrant UI calls.
-use crate::{config::Runtime, session::{MAX_CANDIDATES, Session}};
+use crate::{
+    config::Runtime,
+    session::{MAX_CANDIDATES, Session},
+};
 use std::{
     ffi::{CStr, c_char},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -28,11 +31,16 @@ pub struct Frame {
     url: u32,
     tool: u32,
     has_next: u32,
+    pending: u32,
+    button_count: u32,
     closing: *const c_char,
+    panel: *const c_char,
+    status: *const c_char,
+    annotations: [*const c_char; MAX_CANDIDATES],
 }
 pub struct Handle {
     session: Session,
-    strings: [Vec<u8>; 12],
+    strings: [Vec<u8>; 5 + MAX_CANDIDATES * 2],
 }
 unsafe fn path(p: *const c_char) -> Option<PathBuf> {
     if p.is_null() {
@@ -67,13 +75,15 @@ pub unsafe extern "C" fn ink_prepare(rt: *const Rc<Runtime>, personal_allowed: u
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ink_session_new(rt: *const Rc<Runtime>) -> *mut Handle {
+pub unsafe extern "C" fn ink_session_new(rt: *const Rc<Runtime>, page_limit: u32) -> *mut Handle {
     if rt.is_null() {
         return ptr::null_mut();
     }
+    let mut session = Session::new(unsafe { (*rt).clone() });
+    session.page_limit = page_limit.clamp(9, MAX_CANDIDATES as u32);
     Box::into_raw(Box::new(Handle {
-        session: Session::new(unsafe { (*rt).clone() }),
-        strings: Default::default(),
+        session,
+        strings: std::array::from_fn(|_| Vec::new()),
     }))
 }
 #[unsafe(no_mangle)]
@@ -107,7 +117,7 @@ pub unsafe extern "C" fn ink_focus(s: *mut Handle, app: *const c_char, bytes: u3
 pub unsafe extern "C" fn ink_idle(s: *mut Handle) {
     if let Some(h) = unsafe { s.as_mut() } {
         let _ = catch_unwind(AssertUnwindSafe(|| h.session.idle()));
-        h.strings = Default::default();
+        h.strings = std::array::from_fn(|_| Vec::new());
     }
 }
 #[unsafe(no_mangle)]
@@ -130,12 +140,12 @@ pub unsafe extern "C" fn ink_pair_closed(s: *mut Handle, opening: u32) {
 pub unsafe extern "C" fn ink_clear(s: *mut Handle) {
     if let Some(h) = unsafe { s.as_mut() } {
         let _ = catch_unwind(AssertUnwindSafe(|| h.session.clear()));
-        h.strings = Default::default()
+        h.strings = std::array::from_fn(|_| Vec::new())
     }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ink_text_press(rt: *const Rc<Runtime>, kind: u32) {
-    use inkflow_sound::Event;
+    use crate::events::Event;
     let event = match kind {
         0 => Event::Typing,
         1 => Event::Delete,
@@ -143,7 +153,7 @@ pub unsafe extern "C" fn ink_text_press(rt: *const Rc<Runtime>, kind: u32) {
         _ => return,
     };
     if let Some(rt) = unsafe { rt.as_ref() } {
-        let _ = catch_unwind(AssertUnwindSafe(|| rt.play(event)));
+        let _ = catch_unwind(AssertUnwindSafe(|| rt.notify(event)));
     }
 }
 #[unsafe(no_mangle)]
@@ -161,7 +171,7 @@ pub unsafe extern "C" fn ink_live_key(
     row: u32,
     out: *mut Frame,
 ) -> i32 {
-    unsafe { process(s, key, shift, token, row, out, true) }
+    unsafe { process(s, key, shift, token, row, out, true, None) }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ink_key(
@@ -172,7 +182,23 @@ pub unsafe extern "C" fn ink_key(
     row: u32,
     out: *mut Frame,
 ) -> i32 {
-    unsafe { process(s, key, shift, token, row, out, false) }
+    unsafe { process(s, key, shift, token, row, out, false, None) }
+}
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_ui_command(
+    s: *mut Handle,
+    token: u64,
+    data: *const u8,
+    len: usize,
+    out: *mut Frame,
+) -> i32 {
+    if data.is_null() || len == 0 || len > crate::session::COMMAND_BYTES {
+        return 5;
+    }
+    let Ok(text) = std::str::from_utf8(unsafe { std::slice::from_raw_parts(data, len) }) else {
+        return 5;
+    };
+    unsafe { process(s, crate::session::UI, 0, token, 0, out, true, Some(text)) }
 }
 unsafe fn process(
     s: *mut Handle,
@@ -182,6 +208,7 @@ unsafe fn process(
     row: u32,
     out: *mut Frame,
     live: bool,
+    command: Option<&str>,
 ) -> i32 {
     if s.is_null() || out.is_null() {
         return 8;
@@ -193,7 +220,11 @@ unsafe fn process(
         } else {
             Session::key
         };
-        let r = match dispatch(&mut h.session, key, shift != 0, token, row) {
+        let result = match command {
+            Some(command) => h.session.ui_command(token, command),
+            None => dispatch(&mut h.session, key, shift != 0, token, row),
+        };
+        let r = match result {
             Ok(r) => r,
             Err(e) => return e,
         };
@@ -212,8 +243,21 @@ unsafe fn process(
         for (i, w) in p.words.iter().enumerate() {
             words[i] = save(3 + i, w)
         }
+        let mut annotations = [ptr::null(); MAX_CANDIDATES];
+        for (i, value) in p.annotations.iter().enumerate() {
+            annotations[i] = save(3 + MAX_CANDIDATES + i, value);
+        }
+        let panel = if p.words.is_empty() {
+            String::new()
+        } else {
+            serde_json::json!([p.details, p.words, p.annotations]).to_string()
+        };
         unsafe {
             *out = Frame {
+                panel: save(3 + MAX_CANDIDATES * 2, &panel),
+                annotations,
+                status: save(4 + MAX_CANDIDATES * 2, p.status()),
+                button_count: p.button_count() as u32,
                 token: p.token,
                 handled: r.handled as u32,
                 caret: p.caret as u32,
@@ -231,11 +275,18 @@ unsafe fn process(
                 url: p.url as u32,
                 tool: p.tool,
                 has_next: p.has_next as u32,
-                closing: h.session.closing(key, &r)
-                    .unwrap_or(c"").as_ptr(),
+                pending: p.pending as u32,
+                closing: h.session.closing(key, &r).unwrap_or(c"").as_ptr(),
             }
         };
         0
     }))
     .unwrap_or(7)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ink_committed(rt:*const Rc<Runtime>,count:u32){
+    if count>0&&let Some(rt)=unsafe{rt.as_ref()}{
+        let _=catch_unwind(AssertUnwindSafe(||rt.notify(crate::events::Event::Committed(count))));
+    }
 }

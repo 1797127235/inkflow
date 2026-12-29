@@ -50,6 +50,7 @@ bool decode(const unsigned char *p, size_t size, Frame &out) {
     std::memcpy(&out.token, p, 8);
     p += 8;
     const auto flags = read();
+    out.pending = (flags & INK_PIPE_PENDING) != 0;
     out.handled = (flags & INK_PIPE_HANDLED) != 0;
     out.trailing = (flags & INK_PIPE_TRAILING) != 0;
     out.hasNext = (flags & INK_PIPE_HAS_NEXT) != 0;
@@ -58,6 +59,8 @@ bool decode(const unsigned char *p, size_t size, Frame &out) {
     out.calculator = (flags & INK_PIPE_CALCULATOR) != 0;
     if (out.calculator && !out.tool) return false;
     out.caret = read();
+    out.buttons = read();
+    if (out.buttons > PANEL_MAX_SHORTCUTS || !text(out.status)) return false;
     out.actions = flags >> INK_PIPE_ACTION_SHIFT;
     if ((out.actions & ~(INK_CAN_REMOVE | INK_CAN_EDGE)) || !text(out.display) || out.caret > out.display.size() ||
         !text(out.commit) || out.trailing > out.commit.size() || end - p < 10)
@@ -70,12 +73,13 @@ bool decode(const unsigned char *p, size_t size, Frame &out) {
     p += sizeof(number);
     if (!number) return false;
     out.hasPrev = number > 1;
-    std::wstring raw;
-    if (count > PANEL_MAX_CANDIDATES || (count && out.selected >= count) || !text(raw))
+    std::wstring details;
+    if (count > PANEL_MAX_CANDIDATES || (count && out.selected >= count) || !text(details))
         return false;
     out.words.resize(count);
-    for (auto &word : out.words)
-        if (!text(word))
+    out.annotations.resize(count);
+    for (unsigned i = 0; i < count; ++i)
+        if (!text(out.words[i]) || !text(out.annotations[i]))
             return false;
     return p == end;
 }
@@ -131,13 +135,15 @@ DWORD Client::transfer(bool writing, void *data, DWORD bytes, ULONGLONG deadline
 }
 
 bool Client::key(HMODULE module, uint32_t key, Frame &frame, uint64_t token, uint32_t row,
-                 std::string_view app) {
+                 std::string_view app, std::string_view command) {
     // A click must never start a new input session.
     if (pipe == INVALID_HANDLE_VALUE && token)
         return false;
     // TSF closes the connection on focus loss. Bind its new session once,
     // in the same write as the first key. Tray clients send an unknown ID.
-    unsigned char message[5 + 128 + INK_REQUEST_BYTES];
+    if (command.size() > PANEL_COMMAND_BYTES) return false;
+    if (!command.empty()) row = uint32_t(command.size());
+    unsigned char message[5 + 128 + INK_REQUEST_BYTES + PANEL_COMMAND_BYTES];
     DWORD start = 0;
     if (pipe == INVALID_HANDLE_VALUE) {
         pipe = openPipe(module, false);
@@ -153,10 +159,12 @@ bool Client::key(HMODULE module, uint32_t key, Frame &frame, uint64_t token, uin
     static_assert(sizeof(prefix) + 1 == INK_REQUEST_BYTES);
     std::memcpy(prefix, INK_REPLY, 4);
     std::memcpy(message + start, prefix, sizeof(prefix));
-    message[start + sizeof(prefix)] = (privateMode ? 1 : 0) | (shift ? 2 : 0) | (paired ? 4 : 0);
+    message[start + sizeof(prefix)] = key == INK_PIPE_COMMITTED ? 0 : (privateMode ? 1 : 0) | (shift ? 2 : 0) | (paired ? 4 : 0);
     auto deadline = GetTickCount64() + 200;
-    for (DWORD sent = 0; sent < start + INK_REQUEST_BYTES;) {
-        auto n = transfer(true, message + sent, start + INK_REQUEST_BYTES - sent, deadline);
+    if (!command.empty()) std::memcpy(message + start + INK_REQUEST_BYTES, command.data(), command.size());
+    DWORD size = start + INK_REQUEST_BYTES + DWORD(command.size());
+    for (DWORD sent = 0; sent < size;) {
+        auto n = transfer(true, message + sent, size - sent, deadline);
         if (!n) {
             reset();
             return false;
@@ -167,7 +175,7 @@ bool Client::key(HMODULE module, uint32_t key, Frame &frame, uint64_t token, uin
         return transfer(false, data, size, deadline);
     };
     auto consume = [&](const unsigned char *data, uint32_t size) {
-        if (!size && (token || key == INK_PIPE_MODE_ZH || key == INK_PIPE_MODE_EN || key == INK_PIPE_TEXT_PRESS ||
+        if (!size && (token || key == INK_PIPE_COMMITTED || key == INK_PIPE_MODE_ZH || key == INK_PIPE_MODE_EN || key == INK_PIPE_TEXT_PRESS ||
                       key == INK_PIPE_DELETE_PRESS || key == INK_PIPE_ENTER_PRESS)) {
             frame = {}; // stale click or mode notification
             return true;

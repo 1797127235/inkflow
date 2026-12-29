@@ -5,23 +5,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::process::{Child, Command, Stdio};
 
-#[path = "../../desktop/src/preferences.rs"]
-mod preferences;
-pub fn settings() -> Option<Value> {
-    static REG: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
-        serde_json::from_str(include_str!("../../desktop/src/registry.json")).unwrap()
-    });
-    let path = preferences::data_dir()?.join(preferences::STUDIO).join("settings.json");
-    let raw = if path.try_exists().ok()? {
-        let meta = path.symlink_metadata().ok()?;
-        if !meta.is_file() || meta.len() > 1_200_000 { return None; }
-        let value: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        value.as_object()?;
-        value
-    } else { Value::Null };
-    preferences::decode(&REG["settings"], &raw, "voice_")
-}
-
 pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = Command::new(program);
     #[cfg(windows)]
@@ -111,8 +94,8 @@ impl Drop for Capture {
     }
 }
 
-pub fn open(settings: &Value) -> Option<(Capture, Audio)> {
-    let device = match settings["voice_device"].as_str()? {
+pub fn open(device_id: &str) -> Option<(Capture, Audio)> {
+    let device = match device_id {
         "auto" => cpal::default_host().default_input_device()?,
         id => match devices().into_iter().find(|(key, _, _)| key == id)?.2 {
             Source::Native(d) => d,

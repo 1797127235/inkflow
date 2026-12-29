@@ -1,1 +1,1 @@
-{"api":2,"name":"夜脉","height":94,"fontSize":18,"weight":500,"maxChars":8,"center":false,"fps":18}
+{"api":4,"entry":"index.tsx","name":"夜脉","height":94,"fontSize":18,"weight":500,"layout": "row","maxChars":8,"center":false,"fps":18}

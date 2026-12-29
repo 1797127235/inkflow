@@ -1,0 +1,37 @@
+{
+  "id": "dictation",
+  "name": "听写",
+  "actions": {
+    "speak": {
+      "trigger": "hold",
+      "key": "Control_R",
+      "title": "按住说话"
+    },
+    "handsfree": {
+      "trigger": "toggle",
+      "key": "Control+Alt+v",
+      "title": "免提输入"
+    }
+  },
+  "services": {},
+  "entry": "main.ts",
+  "workers": {"recognizer":{"bundled":"asr","mode":"session"}},
+  "jobs": {
+    "local": "local.ts",
+    "recognize": "recognize.ts"
+  },
+  "events": [],
+  "views": {
+    "task": {
+      "manifest": {
+        "api": 4,
+        "entry": "view.tsx",
+        "name": "声波",
+        "width": 372,
+        "height": 68,
+        "fontSize": 16,
+        "fps": 30
+      }
+    }
+  }
+}

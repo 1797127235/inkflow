@@ -13,11 +13,11 @@ EXE = PREFIX + "-Setup.exe"
 ZIP = PREFIX + "-Preview.zip"
 CODE = {".exe", ".dll", ".ps1"}
 TOOLS = json.loads((Path(__file__).resolve().parents[1] / "artifacts.json").read_text("utf8"))
-BINARIES = set(TOOLS["native"]) | {f"InkFlow-{tool}.exe" for tool in TOOLS["platform"] + TOOLS["desktop"] + TOOLS["shared"] if tool != "Voice"}
+BINARIES = set(TOOLS["native"]) | {f"InkFlow-{tool}.exe" for tool in TOOLS["platform"] + TOOLS["desktop"] + TOOLS["shared"] if tool not in ("Voice","Worker-asr")}
 ZIP_ONLY = ("Install.ps1", "Uninstall.ps1")
 REQUIRED = BINARIES | {*ZIP_ONLY, "README.md"}
-REQUIRED.update({"voice/InkFlow-Voice.exe", "voice/sherpa-onnx-c-api.dll", "voice/onnxruntime.dll",
-                 "voice/onnxruntime_providers_shared.dll",
+REQUIRED.update({"workers/InkFlow-Voice.exe", "workers/InkFlow-Worker-asr.exe", "workers/sherpa-onnx-c-api.dll", "workers/onnxruntime.dll",
+                 "workers/onnxruntime_providers_shared.dll",
                  "resources/voice/encoder.int8.onnx", "resources/voice/decoder.onnx",
                  "resources/voice/joiner.int8.onnx", "resources/voice/tokens.txt", "resources/voice/bpe.vocab"})
 REQUIRED.update({"resources/rime/bin/inkflow-rime.exe", "resources/rime/bin/rime.dll",

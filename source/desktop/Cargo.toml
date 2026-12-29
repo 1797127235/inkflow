@@ -5,8 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+psychoscript = {path="../psychoscript/rust/crates/psychoscript",default-features=false,features=["compiler"]}
+inkflow-plugins = {path="../plugins"}
+rune-codecs = {path="../rune/crates/rune-codecs"}
 base64 = "=0.22.1"
-inkflow-sound = { path = "../sound" }
 anyhow = "1"
 libc.workspace = true
 serde = { version = "1", features = ["derive"] }

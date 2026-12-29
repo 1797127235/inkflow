@@ -8,13 +8,13 @@
 #include "../../bindings/generated/pipe.h"
 
 struct Frame {
-    bool handled{}, native{}, hasPrev{}, hasNext{};
+    bool pending{}, handled{}, native{}, panelPreedit{}, hasPrev{}, hasNext{};
     bool tool{}, url{}, calculator{};
     uint64_t token{};
     std::vector<unsigned char> visual;
-    unsigned caret{}, selected{}, trailing{}, actions{};
-    std::wstring display, commit;
-    std::vector<std::wstring> words;
+    unsigned buttons{}, caret{}, selected{}, trailing{}, actions{};
+    std::wstring status, display, commit;
+    std::vector<std::wstring> words, annotations;
 };
 
 HANDLE openPipe(HMODULE module, bool panel);
@@ -31,5 +31,5 @@ class Client {
     ~Client() { reset(); }
     void reset();
     bool key(HMODULE module, uint32_t key, Frame &frame, uint64_t token = 0, uint32_t row = 0,
-             std::string_view app = {});
+             std::string_view app = {}, std::string_view command = {});
 };

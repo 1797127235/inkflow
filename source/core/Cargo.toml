@@ -8,8 +8,6 @@ publish.workspace = true
 crate-type = ["staticlib","rlib","cdylib"]
 
 [dependencies]
-inkflow-sound = { path = "../sound" }
-zhhz = "=0.8.2"
 serde_json.workspace = true
 tempfile = "3"
-time = { version = "0.3", features = ["local-offset"] }
+inkflow-services = { path = "../services" }

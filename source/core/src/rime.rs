@@ -16,7 +16,18 @@ pub struct Frame {
     pub caret: usize,
     pub display: String,
     pub cursor: usize,
-    pub words: Vec<(u32, String)>,
+    pub selection: [usize; 2],
+    pub preview: String,
+    pub select_keys: String,
+    pub select_labels: Vec<String>,
+    pub highlighted: u32,
+    pub offset: u32,
+    pub size: u32,
+    pub has_next: bool,
+    pub status: String,
+    pub buttons: Vec<(String, String)>,
+    pub request: String,
+    pub words: Vec<(String, String, &'static str)>,
 }
 
 pub enum Action {
@@ -25,10 +36,13 @@ pub enum Action {
     Clear,
     Caret(u32),
     AsciiPunct(bool),
-    Read,
+    Highlight(u32),
+    Page(bool),
     Delete(u32),
     Commit,
     Tool(u32),
+    Result(String),
+    Dispatch(String),
 }
 
 struct Worker {
@@ -39,6 +53,11 @@ struct Worker {
     program: String,
     learning_id: String,
     _temp: Option<TempDir>,
+    stage: TempDir,
+    base: std::path::PathBuf,
+    count: u32,
+    entries: Rc<crate::config::PackIndex>,
+    vocabulary: Rc<std::collections::BTreeMap<String, String>>,
 }
 
 impl Drop for Worker {
@@ -53,13 +72,34 @@ fn invalid() -> io::Error {
 }
 
 impl Worker {
+    fn matches(&self, opt: &crate::config::Options) -> bool {
+        self.program == opt.program
+            && self.learning_id == opt.learning_id
+            && self.count == opt.count
+            && self.entries == opt.packs
+            && self.vocabulary == opt.vocabulary
+    }
+    fn stage_schema(&self, schema: &str) -> io::Result<()> {
+        let file = format!("{schema}.schema.yaml");
+        let dest = self.stage.path().join(&file);
+        if !dest.try_exists()? {
+            let mut doc: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(self.base.join(&file))?)?;
+            doc["menu"]["page_size"] = serde_json::json!(self.count);
+            let mut out = tempfile::NamedTempFile::new_in(self.stage.path())?;
+            serde_json::to_writer(&mut out, &doc)?;
+            out.persist_noclobber(dest).map_err(|e| e.error)?;
+        }
+        Ok(())
+    }
     fn start(
         resources: &Path,
         work: &Path,
         personal: Option<&Path>,
-        program: &str,
-        learning_id: &str,
+        opt: &crate::config::Options,
     ) -> io::Result<Self> {
+        let program = opt.program.as_str();
+        let learning_id = opt.learning_id.as_str();
         let root = resources.join("rime");
         let temp = personal.is_none().then(tempfile::tempdir).transpose()?;
         let profile = match personal {
@@ -100,6 +140,30 @@ impl Worker {
             }
             dir.join("out")
         };
+        // Only session-specific schema settings go into staging. Rime resolves
+        // installed dictionaries from its prebuilt directory.
+        let runtime = tempfile::tempdir()?;
+        if !program.is_empty() {
+            for file in std::fs::read_dir(&stage)? {
+                let file = file?;
+                if file.path().extension().is_some_and(|ext| ext == "bin") {
+                    let dest = runtime.path().join(file.file_name());
+                    if std::fs::hard_link(file.path(), &dest).is_err() {
+                        std::fs::copy(file.path(), dest)?;
+                    }
+                }
+            }
+        }
+        let mut entries =
+            io::BufWriter::new(std::fs::File::create(runtime.path().join("entries"))?);
+        for (key, word) in opt.vocabulary.iter() {
+            writeln!(entries, "0\t{key}\t{word}")?;
+        }
+        for (source, key, word) in &opt.packs.rows {
+            writeln!(entries, "{source}\t{key}\t{word}")?;
+        }
+        entries.flush()?;
+        drop(entries);
         let bin = root
             .join("bin/inkflow-rime")
             .with_extension(std::env::consts::EXE_EXTENSION);
@@ -118,7 +182,8 @@ impl Worker {
             .current_dir(root.join("data"))
             .arg("--serve")
             .arg(std::path::absolute(profile)?)
-            .arg(std::path::absolute(stage)?)
+            .arg(runtime.path())
+            .env("INKFLOW_ENTRIES", runtime.path().join("entries"))
             .args((!program.is_empty()).then_some("personal"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -134,6 +199,11 @@ impl Worker {
             program: program.to_owned(),
             learning_id: learning_id.to_owned(),
             _temp: temp,
+            stage: runtime,
+            base: stage,
+            count: opt.count,
+            entries: opt.packs.clone(),
+            vocabulary: opt.vocabulary.clone(),
         };
         match worker.number()? {
             op::READY => Ok(worker),
@@ -168,7 +238,7 @@ impl Worker {
         }
         self.input.as_mut().ok_or_else(invalid)?.write_all(&bytes)
     }
-    fn frame(&mut self, limit: u32) -> io::Result<Frame> {
+    fn frame(&mut self) -> io::Result<Frame> {
         let handled = self.number()? != 0;
         let commit = self.field()?;
         let raw = self.field()?;
@@ -178,17 +248,44 @@ impl Worker {
         if !raw.is_char_boundary(caret) || !display.is_char_boundary(cursor) {
             return Err(invalid());
         }
-        let mut words = Vec::new();
-        loop {
-            let id = self.number()?;
-            if id == 0 {
-                break;
-            }
-            if id > limit || words.len() >= limit as usize {
-                return Err(invalid());
-            }
-            words.push((id - 1, self.field()?));
+        let selection = [self.number()? as usize, self.number()? as usize];
+        if selection[0] > selection[1] || !selection.iter().all(|&i| display.is_char_boundary(i)) {
+            return Err(invalid());
         }
+        let preview = self.field()?;
+        let size = self.number()?;
+        let offset = self.number()?.checked_mul(size).ok_or_else(invalid)?;
+        let last = self.number()? != 0;
+        let highlighted = self.number()?;
+        let select_keys = self.field()?;
+        let count = self.number()?;
+        if count > size
+            || size > crate::session::MAX_CANDIDATES as u32
+            || highlighted >= count.max(1)
+        {
+            return Err(invalid());
+        }
+        let mut words = Vec::with_capacity(count as usize);
+        let mut select_labels = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            select_labels.push(self.field()?);
+            let text = self.field()?;
+            let note = self.field()?;
+            let (note, source) = match note.as_str() {
+                "\u{1f}phrase" => (String::new(), "phrase"),
+                "\u{1f}pack" => (String::new(), "pack"),
+                _ => (note, "rime"),
+            };
+            words.push((text, note, source));
+        }
+        let buttons = self
+            .field()?
+            .lines()
+            .filter_map(|s| s.split_once('\t'))
+            .map(|(id, label)| (id.to_owned(), label.to_owned()))
+            .collect();
+        let status = self.field()?.chars().take(512).collect();
+        let request = self.field()?;
         Ok(Frame {
             handled,
             commit: (!commit.is_empty()).then_some(commit),
@@ -196,6 +293,17 @@ impl Worker {
             caret,
             display,
             cursor,
+            selection,
+            preview,
+            select_labels,
+            select_keys,
+            highlighted,
+            offset,
+            size,
+            has_next: !last && count > 0,
+            buttons,
+            status,
+            request,
             words,
         })
     }
@@ -209,7 +317,8 @@ impl Pool {
     pub fn draining(&self, opt: &crate::config::Options) -> bool {
         self.0.borrow().as_ref().is_some_and(|current| {
             let worker = current.borrow();
-            worker.program != opt.program && worker.learning_id == opt.learning_id
+            !worker.matches(opt)
+                && worker.learning_id == opt.learning_id
                 && Rc::strong_count(current) > 1
         })
     }
@@ -225,18 +334,14 @@ impl Pool {
         if let Some(current) = pool.as_ref() {
             let mut worker = current.borrow_mut();
             let exited = worker.child.try_wait()?.is_some();
-            if exited || worker.program != opt.program || worker.learning_id != opt.learning_id {
+            if exited || !worker.matches(opt) {
                 drop(worker);
                 pool.take();
             }
         }
         if pool.is_none() {
             *pool = Some(Rc::new(RefCell::new(Worker::start(
-                resources,
-                work,
-                profile,
-                &opt.program,
-                &opt.learning_id,
+                resources, work, profile, opt,
             )?)));
         }
         let worker = pool.as_ref().unwrap().clone();
@@ -247,23 +352,31 @@ impl Pool {
         } else {
             crate::schemes::PERSONAL
         };
-        let schema = crate::schemes::schema_id(base, opt.mixed, profile.is_some())
-            .ok_or_else(invalid)?;
-        if schema.is_empty() || schema.len() > op::MAX_SCHEMA_BYTES as usize { return Err(invalid()); }
+        let schema =
+            crate::schemes::schema_id(base, opt.mixed, profile.is_some()).ok_or_else(invalid)?;
+        if schema.is_empty() || schema.len() > op::MAX_SCHEMA_BYTES as usize {
+            return Err(invalid());
+        }
         let mut w = worker.borrow_mut();
         let id = w.next.checked_add(1).ok_or_else(invalid)?;
         w.next = id;
-        w.send([
-            id,
-            op::OPEN,
-            schema.len() as u32,
-            (!opt.chinese) as u32,
-            0,
-        ])?;
-        w.input.as_mut().ok_or_else(invalid)?.write_all(schema.as_bytes())?;
+        w.stage_schema(&schema)?;
+        let flags = u32::from(!opt.chinese)
+            | (u32::from(!opt.custom_output) << 1)
+            | (u32::from(opt.traditional) << 2)
+            | (u32::from(opt.use_entries && opt.inline) << 3);
+        w.send([id, op::OPEN, schema.len() as u32, flags, opt.sources])?;
+        w.input
+            .as_mut()
+            .ok_or_else(invalid)?
+            .write_all(schema.as_bytes())?;
         w.ack()?;
         drop(w);
-        Ok(Context { worker: Rc::downgrade(&worker), composing: None, id })
+        Ok(Context {
+            worker: Rc::downgrade(&worker),
+            composing: None,
+            id,
+        })
     }
 }
 
@@ -274,7 +387,9 @@ pub struct Context {
 }
 impl Drop for Context {
     fn drop(&mut self) {
-        let Some(worker) = self.worker.upgrade() else { return; };
+        let Some(worker) = self.worker.upgrade() else {
+            return;
+        };
         let mut w = worker.borrow_mut();
         if w.send([self.id, op::CLOSE, 0, 0, 0]).is_ok() {
             let _ = w.ack();
@@ -286,14 +401,24 @@ impl Context {
         self.worker.strong_count() != 0
     }
 
-    pub fn run(&mut self, action: Action, limit: u32) -> io::Result<Frame> {
+    pub fn run(&mut self, action: Action) -> io::Result<Frame> {
+        let mut body = String::new();
         let (op, arg, flags) = match action {
+            Action::Dispatch(value) => {
+                body = value;
+                (op::DISPATCH, body.len() as u32, 0)
+            }
+            Action::Result(value) => {
+                body = value;
+                (op::RESULT, body.len() as u32, 0)
+            }
             Action::Key(code, modifiers) => (op::KEY, code, modifiers),
             Action::Select(index) => (op::SELECT, index, 0),
             Action::Clear => (op::CLEAR, 0, 0),
             Action::Caret(pos) => (op::CARET, pos, 0),
             Action::AsciiPunct(value) => (op::ASCII_PUNCT, value as u32, 0),
-            Action::Read => (op::READ, 0, 0),
+            Action::Highlight(index) => (op::HIGHLIGHT, index, 0),
+            Action::Page(back) => (op::PAGE, back as u32, 0),
             Action::Delete(index) => (op::DELETE, index, 0),
             Action::Commit => (op::COMMIT, 0, 0),
             Action::Tool(action) => (op::TOOL, action, 0),
@@ -301,8 +426,14 @@ impl Context {
         let worker = self.worker.upgrade().ok_or(io::ErrorKind::BrokenPipe)?;
         let frame = {
             let mut w = worker.borrow_mut();
-            w.send([self.id, op, arg, flags, limit])?;
-            w.frame(limit)?
+            w.send([self.id, op, arg, flags, 0])?;
+            if !body.is_empty() {
+                w.input
+                    .as_mut()
+                    .ok_or_else(invalid)?
+                    .write_all(body.as_bytes())?;
+            }
+            w.frame()?
         };
         self.composing = (!frame.raw.is_empty()).then_some(worker);
         Ok(frame)

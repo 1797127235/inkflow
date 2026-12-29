@@ -1,6 +1,6 @@
-import {theme,tile,draw,rounded,art,point,arc} from "../../sdk/sdk"
+import {collection,pager,chip,draw,rounded,art,point,arc} from "../../sdk/sdk"
 import type {DrawOp,Point} from "../../sdk/sdk"
-export default theme(s=>{
+export default collection(s=>{
   const w=412,cx=206,cy=153,r=117, tau=2*Math.PI
   const ops:DrawOp[]=[]
   // An empty center between the hub and each item lets ordinary clicks reach the app.
@@ -30,11 +30,11 @@ export default theme(s=>{
     const width=Math.max(86,c.width+31),x=Math.round(p[0]-width/2),y=Math.round(p[1]-21)
     ops.push(draw.roundedRect([x-3,y-3,width+6,48],24,"#101E3F88"))
     ops.push(draw.roundedRect([x-1,y-1,width+2,44],22,c.selected?"#FFFAD1":"#94ACDE"))
-    return tile(c,x,y,width,42,rounded(width,42,21),c.selected?"#FFDA80":"#284273",
+    return chip(c,x,y,width,42,rounded(width,42,21),c.selected?"#FFDA80":"#284273",
       c.selected?"#342415":"#FFFFFF",c.selected?"#805219":"#B2D4FF")
   })
   const raw=s.preedit.length<=9?s.preedit:s.preedit.slice(0,8)+"…"
-  return <box w={w} h={s.height}><imeFrame frameWidth={w}/>
+  return <box w={w} h={s.height}>{pager(s,w)}
     {art(w,s.height,ops)}
     <box pin={{left:165,top:127}} w={82} h={28} center><text color="#FFFFFF" size={14}>{raw}</text></box>
     <box pin={{left:165,top:156}} w={82} h={20} center><text color="#FFD986" size={11}>P  {s.page}</text></box>

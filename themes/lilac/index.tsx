@@ -1,8 +1,8 @@
-import { theme, tile, art, draw, rounded, arc } from "../../sdk/sdk"
+import { collection,pager, chip, art, draw, rounded, arc } from "../../sdk/sdk"
 import type { Ink, DrawOp, Point } from "../../sdk/sdk"
 
 const accent: Ink = "#6251C9"
-export default theme(s => {
+export default collection(s => {
   const h = s.height
   const widths = s.items.map(c => Math.ceil(c.width) + 26)
   let x = 3
@@ -30,11 +30,11 @@ export default theme(s => {
       box(left+5,y+2,w-10,14,7,"#FFFFFF1B")
       line([left+17,y+3],[mid+4,y+3],1.2,"#FFFFFF73")
     } else line([left+12,y+5],[left+w-12,y+5],1.3,"#FFFFFF")
-    return tile(c, left,y,w,H,rounded(w,H,21),"#FFFFFF00",
+    return chip(c, left,y,w,H,rounded(w,H,21),"#FFFFFF00",
       c.selected ? "#FFFFFF" : "#312B56", c.selected ? "#EDE5FF" : "#78719B")
   })
   return <box w={W} h={h}>
-    <imeFrame frameWidth={W}/>
+    {pager(s,W)}
     {art(W,h,ops)}
     {row}
   </box>

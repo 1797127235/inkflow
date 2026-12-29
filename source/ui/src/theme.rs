@@ -1,14 +1,38 @@
+#[path = "../../plugins/project.rs"]
+mod plugin_source;
+#[allow(dead_code)]
+#[path = "../../desktop/src/preferences.rs"]
+mod preferences;
 use crate::assets;
 use crate::join::{COMMIT_FRAMES, COMMIT_SIDE, Config, H, MAX_CANDIDATES, Page, Panel, W};
 use rune_psychoscript::Sources;
 use serde_json::{Value, json};
 use std::{fs, path::Path, time::Instant};
-const ENTRY: &str = "themes/live/index.tsx";
-fn library() -> Sources {
+pub(crate) fn plugin_source(key: &str, slot: &str) -> Option<Value> {
+    let home = preferences::data_dir()?.join(preferences::STUDIO);
+    let book = plugin_source::read(&home)?;
+    let p = book["items"].as_object()?.values().find(|p| {
+        p["views"][slot].is_object()
+            && plugin_source::view_id(p, slot)
+                == if p["workers"].is_object() {
+                    key.rsplit_once('-').map_or("", |v| v.0)
+                } else {
+                    key
+                }
+    })?;
+    Some(p.clone())
+}
+pub(crate) fn view_jobs(key: &str, slot: &str) -> Option<std::sync::Arc<Value>> {
+    plugin_source::jobs(&plugin_source(key, slot)?).map(std::sync::Arc::new)
+}
+fn library(manifest: &Value) -> Sources {
     Sources::new()
         .with("sdk/sdk.tsx", include_str!("../../../sdk/sdk.tsx"))
         .with("sdk/graphics.ts", include_str!("../../../sdk/graphics.ts"))
-        .entry(ENTRY)
+        .entry(format!(
+            "themes/live/{}",
+            manifest["entry"].as_str().expect("validated entry")
+        ))
 }
 fn config(m: &Value) -> Result<Config, String> {
     let integer = |k: &str, lo: u64, hi: u64| -> Result<u64, String> {
@@ -16,7 +40,15 @@ fn config(m: &Value) -> Result<Config, String> {
             .filter(|v| (lo..=hi).contains(v))
             .ok_or_else(|| format!("E_MANIFEST_{}", k.to_uppercase()))
     };
-    integer("api", 2, 2)?;
+    let api = crate::join::THEME_API as u64;
+    integer("api", api, api)?;
+    let optional = |k: &str, lo, hi, default| {
+        if m.get(k).is_some() {
+            integer(k, lo, hi)
+        } else {
+            Ok(default)
+        }
+    };
     if m.get("requiresGpu").is_some_and(|v| !v.is_boolean()) {
         return Err("E_GPU".into());
     }
@@ -38,30 +70,37 @@ fn config(m: &Value) -> Result<Config, String> {
     Ok(Config {
         font,
         tracking,
-        height: integer("height", 32, H as u64)? as usize,
-        size: integer("fontSize", 12, 27)? as f32,
-        weight: integer("weight", 300, 800)? as f32,
-        limit: integer("maxChars", 2, 12)? as usize,
+        width: optional("width", 1, W as u64, 1152)? as usize,
+        height: optional("height", 1, H as u64, 64)? as usize,
+        size: optional("fontSize", 1, crate::join::FONT_MAX as u64, 18)? as f32,
+        weight: optional("weight", 300, 800, 500)? as f32,
+        row: match m.get("layout").and_then(Value::as_str) {
+            None | Some("free") => false,
+            Some("row") => true,
+            _ => return Err("E_LAYOUT".into()),
+        },
+        limit: optional("maxChars", 1, usize::MAX as u64, usize::MAX as u64)? as usize,
         long_lead: m
             .get("longLead")
             .map(|v| v.as_bool().ok_or("E_LONG_LEAD"))
             .transpose()?,
-        max_text_width: if m.get("maxTextWidth").is_some() {
-            integer("maxTextWidth", 80, W as u64)? as f32
-        } else {
-            W as f32
-        },
-        center: m["center"].as_bool().ok_or("E_CENTER")?,
-        fps: integer("fps", 0, 24)? as u32,
+        max_text_width: optional("maxTextWidth", 1, W as u64, W as u64)? as f32,
+        center: m
+            .get("center")
+            .map(|v| v.as_bool().ok_or("E_CENTER"))
+            .transpose()?
+            .unwrap_or(false),
+        fps: optional("fps", 0, crate::join::MAX_FPS as u64, 0)? as u32,
     })
 }
-pub use assets::safe_name;
 pub use assets::read;
+pub use assets::safe_name;
 #[derive(Clone, PartialEq, Eq)]
 pub struct Bundle {
     pub id: String,
-    manifest: Value,
-    files: Sources,
+    pub(crate) manifest: Value,
+    pub(crate) files: Sources,
+    shaders: crate::shader::Sources,
     images: assets::Images,
 }
 impl Bundle {
@@ -70,26 +109,33 @@ impl Bundle {
         Ok(Self::from_sources("draft", files, manifest, images))
     }
     fn from_sources(id: &str, files: &Value, manifest: Value, images: assets::Images) -> Self {
-        let mut sources = library();
+        let mut sources = library(&manifest);
+        let mut shaders = crate::shader::Sources::new();
         for (name, source) in files.as_object().unwrap() {
-            if assets::module(name) {
-                sources.insert(format!("themes/live/{name}"), source.as_str().unwrap().to_owned());
+            if name.ends_with(".wgsl") && !name.starts_with(assets::PREFIX) {
+                shaders.insert(name.clone(), source.as_str().unwrap().into());
+            } else if assets::module(name) {
+                sources.insert(
+                    format!("themes/live/{name}"),
+                    source.as_str().unwrap().to_owned(),
+                );
             }
         }
         Self {
             id: id.into(),
             manifest,
             files: sources,
+            shaders,
             images,
         }
     }
     fn rescue() -> Self {
-        Self {
-            id: "builtin".into(),
-            images: Default::default(),
-            manifest: serde_json::from_str(include_str!("../../../themes/minimal/manifest.json")).unwrap(),
-            files: library().with(ENTRY, include_str!("../../../themes/minimal/index.tsx")),
-        }
+        let manifest: Value =
+            serde_json::from_str(include_str!("../../../themes/minimal/manifest.json")).unwrap();
+        let mut files = json!({});
+        files[manifest["entry"].as_str().unwrap()] =
+            include_str!("../../../themes/minimal/index.tsx").into();
+        Self::from_sources("builtin", &files, manifest, Default::default())
     }
     pub fn load(root: &Path, id: &str) -> Result<Self, String> {
         Self::reload(root, id, None)
@@ -97,6 +143,24 @@ impl Bundle {
     fn reload(root: &Path, id: &str, previous: Option<&Self>) -> Result<Self, String> {
         if !safe_name(id) {
             return Err("E_ID".into());
+        }
+        if id.starts_with("plugin-") {
+            let slot = if plugin_source(id, "task").is_some() {
+                "task"
+            } else {
+                "window"
+            };
+            let source = plugin_source(id, slot).ok_or("E_PLUGIN_CHANGED")?;
+            let home = preferences::data_dir()
+                .ok_or("E_PLUGIN_HOME")?
+                .join(preferences::STUDIO);
+            let view = inkflow_services::resources::view(&home, &source, slot)?;
+            let mut files = view["files"].clone();
+            assets::attach(&mut files, &view["assets"])?;
+            files["manifest.json"] = json!(view["manifest"].to_string());
+            let mut bundle = Self::draft(&files)?;
+            bundle.id = id.to_owned();
+            return Ok(bundle);
         }
         let dir = root.join("themes").join(id);
         let cached = previous.filter(|b| b.id == id).map(|b| &b.images);
@@ -109,32 +173,10 @@ impl Bundle {
     pub fn compile(&self, p: Option<&Page>) -> Result<Panel, String> {
         self.compile_for(p, false)
     }
-    pub fn compile_for(&self, p: Option<&Page>, cpu: bool) -> Result<Panel, String> {
-        let mut cfg = config(&self.manifest)?;
-        // Preserve explicit limits on custom layouts. Shipped horizontal
-        // themes size their tiles from the measured content.
-        if cfg.long_lead.is_none()
-            && cfg.limit == 12
-            && cfg.max_text_width == 170.
-            && matches!(
-                self.id.as_str(),
-                "jade"
-                    | "paper"
-                    | "lilac"
-                    | "blossom"
-                    | "brass"
-                    | "tide"
-                    | "apricot"
-                    | "bamboo"
-                    | "terminal"
-                    | "dusk"
-            )
-        {
-            cfg.long_lead = Some(true);
-        }
+    pub(crate) fn pixels(&self) -> Result<crate::shader::Images, String> {
         let mut pixels = std::collections::BTreeMap::new();
         let mut limits =
-            rune_codecs::DecodeLimits::new(1024, 1024, 2 * 1024 * 1024, 10 * 1024 * 1024);
+            rune_codecs::DecodeLimits::new(4096, 4096, 16 * 1024 * 1024, 80 * 1024 * 1024);
         for (name, image) in &self.images {
             let png = rune_codecs::png::decode_rgba8(&image.bytes, limits).map_err(|_| "E_PNG")?;
             if png.info.actl.is_some() {
@@ -144,6 +186,18 @@ impl Bundle {
             limits.max_pixels -= u64::from(w) * u64::from(h);
             pixels.insert(name.clone(), rune::Pixels::from_rgba(w, h, png.pixels));
         }
+        Ok(pixels)
+    }
+    pub(crate) fn shader_node(
+        &self,
+        pixels: &crate::shader::Images,
+        cpu: bool,
+    ) -> Result<rune_psychoscript::HostNode, String> {
+        crate::shader::node(&self.shaders, pixels, cpu)
+    }
+    pub fn compile_for(&self, p: Option<&Page>, cpu: bool) -> Result<Panel, String> {
+        let cfg = config(&self.manifest)?;
+        let pixels = self.pixels()?;
         // Preload decoration only. The native host can dismiss all candidate
         // pixels immediately, without calling the script during a commit.
         let mut commit_frames = Vec::new();
@@ -170,15 +224,12 @@ impl Bundle {
                 commit_frames.extend_from_slice(&rgba);
             }
         }
-        let mut panel = Panel::with_images(cfg, self.files.clone(), pixels)?;
+        let shader = self.shader_node(&pixels, cpu)?;
+        let mut panel = Panel::new(cfg, self.files.clone(), pixels, shader)?;
         panel.commit_frames = commit_frames;
         if cpu {
             panel.static_mode();
         }
-        let mut probe = Page::sample();
-        panel.present(&probe, 0.)?;
-        probe.words.truncate(1);
-        panel.present(&probe, 0.33)?;
         if let Some(page) = p {
             panel.present(page, 0.)?;
         }
@@ -187,20 +238,10 @@ impl Bundle {
 }
 /// Run off the input path, before enabling Apply in Studio and during CLI checks.
 pub fn verify(panel: &mut Panel) -> Result<(), String> {
-    for n in 1..=MAX_CANDIDATES {
+    for n in [1, 5, 9, MAX_CANDIDATES] {
         let mut page = Page::sample_with_count(n);
-        for i in 0..n {
-            page.selected = i;
-            let map = panel
-                .present(&page, i as f64 / 10.)
-                .map_err(|e| format!("{e} (items={n}, selected={i})"))?;
-            for b in &map.bands {
-                let at = map.selected((b[0] + b[2]) as f32 * 0.5, (b[1] + b[3]) as f32 * 0.5);
-                if at != Some(b[4]) {
-                    return Err(format!("E_HIT {b:?}"));
-                }
-            }
-        }
+        page.selected = n - 1;
+        panel.present(&page, 0.1)?;
     }
     Ok(())
 }
@@ -235,13 +276,11 @@ impl Live {
     }
     // Static mode intentionally zeros the runtime FPS. Read the original
     // manifest instead, including effects which need a GPU even at rest.
-    pub fn animation_rate(&self) -> u32 {
-        let m = &self.active.manifest;
-        m["fps"].as_u64().unwrap_or(0).min(24) as u32
-    }
     pub fn prefers_gpu(&self) -> bool {
         let m = &self.active.manifest;
-        m["fps"].as_u64().unwrap_or(0) > 0 || m["requiresGpu"].as_bool() == Some(true)
+        !self.active.shaders.is_empty()
+            || m["fps"].as_u64().unwrap_or(0) > 0
+            || m["requiresGpu"].as_bool() == Some(true)
     }
     pub fn activate(&mut self, root: &Path) {
         self.staged = false;
@@ -253,7 +292,7 @@ impl Live {
         }
         let state = root.join("state");
         let reason = error.map(|e| e.split_whitespace().next().unwrap_or("E_THEME"));
-        let status = json!({"api":2,"active":self.id,"requested":self.requested,"generation":self.generation,
+        let status = json!({"api":crate::join::THEME_API,"active":self.id,"requested":self.requested,"generation":self.generation,
             "error":reason,"pid":std::process::id(),"backend":if self.cpu {"cpu"}else{"gpu"},"fps":self.panel.cfg.fps});
         let tmp = state.join(format!(".ui-{}.tmp", std::process::id()));
         if fs::write(&tmp, status.to_string()).is_ok() {

@@ -1,6 +1,8 @@
 //! The renderer and Studio share the exact same asset allowlist and transport.
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde_json::Value;
+#[path = "window_spec.rs"]
+pub mod windows;
 use std::{
     collections::BTreeMap,
     fs,
@@ -10,10 +12,9 @@ use std::{
     time::SystemTime,
 };
 
-pub const MAX_FILES: usize = 32;
-const MAX_BYTES: usize = 512 * 1024;
+pub const MAX_BYTES: usize = 8 * 1024 * 1024;
 pub const PREFIX: &str = "assets/";
-pub const PACKAGE_LIMIT: u64 = 2_000_000;
+pub const PACKAGE_LIMIT: u64 = 16 * 1024 * 1024;
 
 pub fn safe_name(s: &str) -> bool {
     (1..=48).contains(&s.len())
@@ -22,12 +23,13 @@ pub fn safe_name(s: &str) -> bool {
 }
 pub fn module(s: &str) -> bool {
     s.rsplit_once('.')
-        .is_some_and(|(stem, ext)| safe_name(stem) && matches!(ext, "ts" | "tsx"))
+        .is_some_and(|(stem, ext)| safe_name(stem) && matches!(ext, "js" | "jsx" | "ts" | "tsx"))
 }
-pub const MAX_MODULES: usize = 24;
-pub const MODULE_BYTES: usize = 65536;
-pub const TOTAL_BYTES: usize = 196608;
-pub const MANIFEST_BYTES: usize = 4096;
+pub fn source(name: &str) -> bool {
+    module(name) || name.strip_suffix(".wgsl").is_some_and(safe_name)
+}
+pub const TOTAL_BYTES: usize = 2 * 1024 * 1024;
+pub const MANIFEST_BYTES: usize = 64 * 1024;
 
 pub fn read(p: &Path, limit: u64) -> Result<String, String> {
     let m = p.symlink_metadata().map_err(|_| "E_MISSING")?;
@@ -47,24 +49,38 @@ pub fn read(p: &Path, limit: u64) -> Result<String, String> {
 }
 fn validate_sources(files: &Value) -> Result<Value, &'static str> {
     let map = files.as_object().ok_or("E_PACKAGE")?;
-    let raw = files["manifest.json"].as_str().filter(|s| s.len() <= MANIFEST_BYTES)
+    let raw = files["manifest.json"]
+        .as_str()
+        .filter(|s| s.len() <= MANIFEST_BYTES)
         .ok_or("E_MANIFEST")?;
     let manifest: Value = serde_json::from_str(raw).map_err(|_| "E_JSON")?;
-    if !manifest["name"].as_str().is_some_and(|s| !s.trim().is_empty() && s.len() <= 96) {
+    if !manifest["name"]
+        .as_str()
+        .is_some_and(|s| !s.trim().is_empty() && s.len() <= 96)
+    {
         return Err("E_NAME");
     }
-    if !files["index.tsx"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+    let entry = manifest["entry"]
+        .as_str()
+        .filter(|v| module(v))
+        .ok_or("E_ENTRY")?;
+    if !files[entry].as_str().is_some_and(|s| !s.trim().is_empty()) {
         return Err("E_ENTRY");
     }
-    let mut count = 0;
+    if let Some(windows) = manifest.get("windows") {
+        windows::parse(windows)?;
+    }
     let mut total = 0;
     for (name, value) in map {
-        if name.starts_with(PREFIX) || name == "manifest.json" { continue; }
-        if !module(name) { return Err("E_MODULE_NAME"); }
+        if name.starts_with(PREFIX) || name == "manifest.json" {
+            continue;
+        }
+        if !source(name) {
+            return Err("E_MODULE_NAME");
+        }
         let text = value.as_str().ok_or("E_FILE")?;
-        count += 1;
-        total += text.len();
-        if count > MAX_MODULES || text.len() > MODULE_BYTES || total > TOTAL_BYTES {
+        total += name.len() + text.len();
+        if total > TOTAL_BYTES {
             return Err("E_PACKAGE_SIZE");
         }
     }
@@ -86,13 +102,12 @@ pub fn directory(dir: &Path, previous: Option<&Images>) -> Result<(Value, Value,
     for item in fs::read_dir(dir).map_err(|_| "E_DIR")? {
         let item = item.map_err(|_| "E_DIR")?;
         let name = item.file_name().to_string_lossy().into_owned();
-        if name.starts_with('.') || name.ends_with(".d.ts")
-            || !(name.ends_with(".ts") || name.ends_with(".tsx")) {
+        if name.starts_with('.') || name.ends_with(".d.ts") || !source(&name) {
             continue;
         }
         // Bound disk IO before constructing the snapshot.
-        if files.len() >= MAX_MODULES { return Err("E_PACKAGE_SIZE".into()); }
-        let text = read(&item.path(), MODULE_BYTES.min(remaining) as u64)?;
+        remaining = remaining.checked_sub(name.len()).ok_or("E_PACKAGE_SIZE")?;
+        let text = read(&item.path(), remaining as u64)?;
         remaining -= text.len();
         files.insert(name, Value::String(text));
     }
@@ -108,10 +123,8 @@ fn names(manifest: &Value) -> Result<Vec<&str>, &'static str> {
     let Some(list) = manifest.get("assets") else {
         return Ok(Vec::new());
     };
-    let list = list
-        .as_array()
-        .filter(|a| a.len() <= MAX_FILES)
-        .ok_or("E_ASSETS")?;
+    let list = list.as_array().ok_or("E_ASSETS")?;
+    let mut seen = std::collections::HashSet::new();
     let mut out: Vec<&str> = Vec::new();
     for item in list {
         let name = item.as_str().ok_or("E_ASSET_NAME")?;
@@ -125,7 +138,7 @@ fn names(manifest: &Value) -> Result<Vec<&str>, &'static str> {
             || (lower.len() == 4
                 && (lower.starts_with("com") || lower.starts_with("lpt"))
                 && lower.as_bytes()[3].is_ascii_digit())
-            || out.iter().any(|prev| prev.eq_ignore_ascii_case(name))
+            || !seen.insert(lower)
         {
             return Err("E_ASSET_NAME");
         }
@@ -191,7 +204,7 @@ pub fn load(
 }
 
 // Internal snapshots contain flat "assets/name.png" keys, never raw binary or paths
-// resolved from TSX. Import and export group them under the top-level assets key.
+// resolved by the UI project. Import and export group them under the top-level assets key.
 pub fn from_files(files: &Value, manifest: &Value) -> Result<Images, &'static str> {
     let names = names(manifest)?;
     let map = files.as_object().ok_or("E_ASSETS")?;

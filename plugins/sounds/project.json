@@ -1,0 +1,97 @@
+{
+  "id": "sounds",
+  "name": "打字音效",
+  "entry": "main.ts",
+  "events": [
+    "key.handled",
+    "mode.changed"
+  ],
+  "options": {
+    "pack": {
+      "title": "音效包",
+      "type": "string",
+      "default": "paw",
+      "enum": [
+        "paw",
+        "wood",
+        "mechanical",
+        "laptop",
+        "typewriter"
+      ],
+      "labels": {
+        "paw": "轻雨 · Rainy 75",
+        "wood": "静电容 · HHKB",
+        "mechanical": "青轴 · Cherry MX",
+        "laptop": "薄键 · MacBook",
+        "typewriter": "打字机"
+      }
+    },
+    "volume": {
+      "title": "总音量",
+      "type": "integer",
+      "default": 50,
+      "minimum": 0,
+      "maximum": 100
+    },
+    "typing": {
+      "title": "按键敲击",
+      "type": "boolean",
+      "default": true
+    },
+    "typing_volume": {
+      "title": "按键敲击音量",
+      "type": "integer",
+      "default": 75,
+      "minimum": 0,
+      "maximum": 100
+    },
+    "delete": {
+      "title": "退格删除",
+      "type": "boolean",
+      "default": true
+    },
+    "delete_volume": {
+      "title": "退格删除音量",
+      "type": "integer",
+      "default": 70,
+      "minimum": 0,
+      "maximum": 100
+    },
+    "select": {
+      "title": "候选翻选",
+      "type": "boolean",
+      "default": true
+    },
+    "select_volume": {
+      "title": "候选翻选音量",
+      "type": "integer",
+      "default": 55,
+      "minimum": 0,
+      "maximum": 100
+    },
+    "commit": {
+      "title": "确认上屏",
+      "type": "boolean",
+      "default": true
+    },
+    "commit_volume": {
+      "title": "确认上屏音量",
+      "type": "integer",
+      "default": 90,
+      "minimum": 0,
+      "maximum": 100
+    },
+    "switch": {
+      "title": "中英文切换",
+      "type": "boolean",
+      "default": true
+    },
+    "switch_volume": {
+      "title": "中英文切换音量",
+      "type": "integer",
+      "default": 80,
+      "minimum": 0,
+      "maximum": 100
+    }
+  }
+}

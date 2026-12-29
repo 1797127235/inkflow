@@ -1,5 +1,4 @@
-// InkFlow UI SDK v2. A theme gets logical metrics, preedit and page-local tokens.
-// The native host retains candidate labels, selection IDs and the original words.
+// Candidate surface adapter. Rime owns the menu and selection.
 use rune::{Cx, Env, Runtime, TextStyle};
 use rune_psychoscript::{Data, HostNode, Script, Sources};
 use rune_shape::{Area, FillRule, Shape};
@@ -7,9 +6,11 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 include!("../../bindings/generated/panel.rs");
 pub const SLOT: usize = W * H * 4 + SLOT_PADDING;
 const MARKERS: [&str; MAX_CANDIDATES] = [
-    "ime.a", "ime.b", "ime.c", "ime.d", "ime.e", "ime.f", "ime.g", "ime.h", "ime.i",
+    "ime.0", "ime.1", "ime.2", "ime.3", "ime.4", "ime.5", "ime.6", "ime.7", "ime.8", "ime.9",
+    "ime.10", "ime.11", "ime.12", "ime.13", "ime.14", "ime.15", "ime.16", "ime.17", "ime.18",
+    "ime.19", "ime.20", "ime.21", "ime.22", "ime.23", "ime.24", "ime.25", "ime.26", "ime.27",
+    "ime.28", "ime.29", "ime.30", "ime.31",
 ];
-
 
 // Track input changes per composition, never in the shared Windows renderer.
 // Repainting a page must not restart its activity timeout.
@@ -52,33 +53,55 @@ pub struct Page {
     pub selected: usize,
     pub page: usize,
     pub words: Vec<String>,
+    pub annotations: Vec<String>,
+    pub details: serde_json::Value,
 }
 impl Page {
+    pub fn parse_details(data: &str) -> Option<serde_json::Value> {
+        serde_json::from_str(data).ok()
+    }
+
     pub fn sample() -> Self {
         Self::sample_with_count(5)
     }
 
     pub(crate) fn sample_with_count(count: usize) -> Self {
-        const WORDS: [&str; MAX_CANDIDATES] = [
-            "输入法", "输入法软件", "输入法论坛", "输入法匠", "输入",
-            "输入方式", "输入方案", "输入法设置", "输入法词库",
+        const WORDS: [&str; 9] = [
+            "输入法",
+            "输入法软件",
+            "输入法论坛",
+            "输入法匠",
+            "输入",
+            "输入方式",
+            "输入方案",
+            "输入法设置",
+            "输入法词库",
         ];
         Self {
             seq: 0,
+            details: serde_json::Value::Null,
+            annotations: Vec::new(),
             activity: "idle",
             raw: "shurufa".into(),
             selected: 0,
             page: 1,
-            words: WORDS[..count].iter().map(|s| (*s).to_owned()).collect(),
+            words: WORDS
+                .iter()
+                .cycle()
+                .take(count)
+                .map(|s| (*s).to_owned())
+                .collect(),
         }
     }
 }
 #[derive(Clone)]
 pub struct Config {
+    pub width: usize,
     pub height: usize,
     pub size: f32,
     pub weight: f32,
     pub limit: usize,
+    pub row: bool,
     pub max_text_width: f32,
     pub long_lead: Option<bool>,
     pub center: bool,
@@ -93,6 +116,8 @@ struct Label {
     h: f32,
     baseline: f32,
     num_w: f32,
+    note: String,
+    note_size: (f32, f32),
 }
 impl Config {
     fn style(&self) -> TextStyle {
@@ -121,8 +146,8 @@ impl Config {
         };
         let cap = count.min(self.limit);
         let mut best = measure(cap);
-        if best.1 > self.max_text_width && cap > 2 {
-            let (mut lo, mut hi) = (2, cap);
+        if best.1 > self.max_text_width && cap > 1 {
+            let (mut lo, mut hi) = (1, cap);
             best = measure(lo);
             while hi - lo > 1 {
                 let middle = (lo + hi) / 2;
@@ -144,11 +169,13 @@ impl Config {
             w: w.ceil(),
             h: h.ceil(),
             num_w: num_w.ceil(),
+            note: String::new(),
+            note_size: (0., 0.),
             baseline: lines.first().map_or(0., |x| x.baseline),
         }
     }
 }
-fn obj<const N: usize>(pairs: [(&str, Data); N]) -> Data {
+pub(crate) fn obj<const N: usize>(pairs: [(&str, Data); N]) -> Data {
     Data::Map(pairs.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
 }
 fn num(v: f32) -> Data {
@@ -161,6 +188,33 @@ fn payload(p: &Page, labels: &[Label], cfg: &Config, seconds: f64) -> Data {
         .map(|(i, m)| {
             obj([
                 ("id", Data::String(i.to_string())),
+                (
+                    "text",
+                    Data::String(
+                        p.details["original"][i.to_string()]
+                            .as_str()
+                            .unwrap_or(&p.words[i])
+                            .to_owned(),
+                    ),
+                ),
+                ("label", Data::String(m.text.clone())),
+                ("comment", Data::String(m.note.clone())),
+                ("commentWidth", num(m.note_size.0)),
+                ("commentHeight", num(m.note_size.1)),
+                ("numberWidth", num(m.num_w)),
+                (
+                    "source",
+                    Data::String(p.details["sources"][i].as_str().unwrap_or("rime").into()),
+                ),
+                (
+                    "selectLabel",
+                    Data::String(
+                        p.details["selectLabels"][i]
+                            .as_str()
+                            .unwrap_or_default()
+                            .into(),
+                    ),
+                ),
                 ("ordinal", Data::Integer((i + 1) as i64)),
                 ("width", num(m.w + m.num_w + 7.)),
                 ("textWidth", num(m.w)),
@@ -172,46 +226,121 @@ fn payload(p: &Page, labels: &[Label], cfg: &Config, seconds: f64) -> Data {
         .collect();
     obj([
         ("items", Data::List(items)),
-        ("preedit", Data::String(p.raw.clone())),
+        (
+            "level",
+            Data::Integer(p.details["level"].as_i64().unwrap_or(0)),
+        ),
+        ("task", Data::Bool(p.details["task"] == true)),
+        (
+            "actions",
+            Data::List(
+                p.details["buttons"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .filter_map(|(i, item)| {
+                        let name = item[0].as_str()?;
+                        let label = item[1].as_str()?;
+                        let b = cfg.label(label, 0);
+                        Some(obj([
+                            ("id", Data::String(name.into())),
+                            (
+                                "key",
+                                Data::String(if i < MAX_SHORTCUTS {
+                                    format!("F{}", i + 1)
+                                } else {
+                                    String::new()
+                                }),
+                            ),
+                            ("label", Data::String(label.into())),
+                            ("width", num(b.w)),
+                            ("height", num(b.h)),
+                        ]))
+                    })
+                    .collect(),
+            ),
+        ),
+        ("raw", Data::String(p.raw.clone())),
+        (
+            "preedit",
+            Data::String(p.details["preedit"].as_str().unwrap_or(&p.raw).into()),
+        ),
+        (
+            "caret",
+            Data::Integer(p.details["caret"].as_i64().unwrap_or(p.raw.len() as i64)),
+        ),
+        (
+            "rawCaret",
+            Data::Integer(p.details["rawCaret"].as_i64().unwrap_or(p.raw.len() as i64)),
+        ),
+        (
+            "selection",
+            Data::List(
+                (0..2)
+                    .map(|i| Data::Integer(p.details["selection"][i].as_i64().unwrap_or(0)))
+                    .collect(),
+            ),
+        ),
+        (
+            "commitPreview",
+            Data::String(
+                p.details["commitPreview"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into(),
+            ),
+        ),
+        (
+            "status",
+            Data::String(p.details["status"].as_str().unwrap_or_default().into()),
+        ),
+        (
+            "pending",
+            Data::Bool(p.details["pending"].as_bool().unwrap_or(false)),
+        ),
+        (
+            "selectKeys",
+            Data::String(p.details["selectKeys"].as_str().unwrap_or_default().into()),
+        ),
+        ("expanded", Data::Bool(p.details["expanded"] == true)),
+        ("sequence", Data::Integer(p.seq.into())),
         ("page", Data::Integer(p.page as i64)),
         ("seconds", Data::Number(seconds)),
         ("activity", Data::String(p.activity.into())),
         ("height", Data::Integer(cfg.height as i64)),
-        ("maxWidth", Data::Integer(W as i64)),
+        ("maxWidth", Data::Integer(cfg.width as i64)),
+        ("platform", Data::String(std::env::consts::OS.to_owned())),
+        ("hasPrev", Data::Bool(p.page > 1)),
+        (
+            "hasNext",
+            Data::Bool(p.details["hasNext"].as_bool().unwrap_or(false)),
+        ),
     ])
 }
 struct Painted {
     i: usize,
     area: Area,
-    w: f32,
-    h: f32,
 }
 #[derive(Default)]
 struct Stage {
     labels: Vec<Label>,
     built: Vec<Painted>,
-    stickers: usize,
+    crop: Option<usize>,
     width: Option<usize>,
 }
 struct Hit {
     i: usize,
     origin: [f32; 2],
+    clip: [f32; 4],
     area: Area,
 }
 pub struct Map {
-    hits: Vec<Hit>,
     pub width: usize,
     pub height: usize,
     pub bands: Vec<[usize; 5]>,
 }
 impl Map {
-    pub fn selected(&self, x: f32, y: f32) -> Option<usize> {
-        self.hits
-            .iter()
-            .rev()
-            .find(|h| h.area.contains([x - h.origin[0], y - h.origin[1]]))
-            .map(|h| h.i)
-    }
     // Intersect each pixel-center scan line with Rune's flattened contours.
     // Apply the same even-odd fill rule, including holes. Coalesce equal spans vertically.
     fn append(&mut self, hit: Hit) -> Result<(), String> {
@@ -220,8 +349,10 @@ impl Map {
         let mut cuts = Vec::<f32>::new();
         let mut prev = Vec::<usize>::new();
         let mut next = vec![];
-        let start = self.bands.len();
-        for y in (oy + lo).floor() as usize..((oy + hi).ceil() as usize).min(self.height) {
+        let [left_clip, top_clip, right_clip, bottom_clip] = hit.clip;
+        for y in (oy + lo).max(top_clip).floor() as usize
+            ..((oy + hi).min(bottom_clip).ceil() as usize).min(self.height)
+        {
             cuts.clear();
             next.clear();
             let line = y as f32 + 0.5 - oy;
@@ -239,8 +370,8 @@ impl Map {
             }
             cuts.sort_unstable_by(f32::total_cmp);
             for pair in cuts.chunks_exact(2) {
-                let left = ((pair[0] - 0.5).ceil() as usize).min(self.width);
-                let right = ((pair[1] - 0.5).ceil() as usize).min(self.width);
+                let left = ((pair[0].max(left_clip) - 0.5).ceil() as usize).min(self.width);
+                let right = ((pair[1].min(right_clip) - 0.5).ceil() as usize).min(self.width);
                 if right <= left {
                     continue;
                 }
@@ -261,38 +392,43 @@ impl Map {
             }
             std::mem::swap(&mut prev, &mut next);
         }
-        if self.bands.len() == start {
-            return Err("E_NO_HIT".into());
-        }
-        self.hits.push(hit);
         Ok(())
     }
 }
 pub struct Panel {
-    rt: Runtime<Script>,
+    rt: Runtime<View>,
+    port: crate::interaction::Port,
+    last: Option<std::time::Instant>,
     stage: Rc<RefCell<Stage>>,
     pub cfg: Config,
     pub commit_frames: Vec<u8>,
+    shaders_pending: bool,
     cached: Vec<String>,
+    notes: Vec<String>,
 }
+struct View {
+    script: Script,
+    port: crate::interaction::Port,
+}
+
 impl Panel {
-    pub fn new(cfg: Config, files: Sources) -> Result<Self, String> {
-        Self::with_images(cfg, files, Default::default())
-    }
-    pub(crate) fn with_images(
+    pub(crate) fn new(
         cfg: Config,
         files: Sources,
-        images: std::collections::BTreeMap<String, rune::Pixels>,
+        images: crate::shader::Images,
+        shader: HostNode,
     ) -> Result<Self, String> {
         let shared = Rc::new(RefCell::new(Stage::default()));
-        let counter = shared.clone();
+        let region = HostNode::new("imeRegion", |a| {
+            let mut el = crate::container(a, rune::el().hit());
+            if let Some(press) = a.press_later("onSecondary") {
+                el = el.on_secondary_press(move |s: &mut View, _, tx| press.run(s, tx, vec![]));
+            }
+            Ok(el)
+        })
+        .props(|k| k == "onSecondary");
         let sticker = HostNode::new("imeSticker", move |a| {
             super::leaf(a)?;
-            let mut stage = counter.borrow_mut();
-            stage.stickers += 1;
-            if stage.stickers > 16 {
-                return Err("E_STICKERS".into());
-            }
             let name = a.string("assetName").ok_or("E_ASSET_NAME")?;
             let image = images.get(name).ok_or("E_ASSET_MISSING")?;
             let w = a.number("imageWidth").ok_or("E_WIDTH")?;
@@ -320,20 +456,23 @@ impl Panel {
             {
                 return Err("E_MULTIPLE_FRAMES".into());
             }
+            if let Some(h) = a.number("frameHeight") {
+                if !(1.0..=H as f64).contains(&h) {
+                    return Err("E_FRAME_HEIGHT".into());
+                }
+                frameref.borrow_mut().crop = Some(h.ceil() as usize);
+            }
             Ok(rune::el().size(0., 0.))
         })
-        .props(|k| k == "frameWidth");
+        .props(|k| matches!(k, "frameWidth" | "frameHeight"));
         let style = cfg.style();
         let geometry = RefCell::new(Vec::<(rune_shape::Path, Area)>::new());
-        let candidate = HostNode::new("imeCandidate", move |a| {
+        let candidate = HostNode::new("imeChip", move |a| {
             super::leaf(a)?;
             let id = a.string("candidateId").ok_or("E_ID")?;
             let i = id.parse::<usize>().map_err(|_| "E_ID")?;
             let mut stage = handle.borrow_mut();
             let m = stage.labels.get(i).ok_or("E_UNKNOWN_ID")?;
-            if stage.built.iter().any(|v| v.i == i) {
-                return Err("E_REPEAT".into());
-            }
             let w = a.number("tileWidth").ok_or("E_WIDTH")? as f32;
             let h = a.number("tileHeight").ok_or("E_HEIGHT")? as f32;
             let cx = a.number("labelX").map(|x| x as f32).unwrap_or(w / 2.);
@@ -375,29 +514,28 @@ impl Panel {
             } else {
                 ink
             };
-            let label = rune::row()
-                .center()
-                .gap(7.)
-                .size(tw + 2., th)
-                .pin(
+            let label = {
+                let label = rune::row().center().gap(7.).size(tw + 2., th).pin(
                     Some((cx - tw / 2. - 1.).round()),
                     Some((cy - th / 2.).round()),
                     None,
                     None,
-                )
-                .child(
-                    rune::text((i + 1).to_string())
-                        .font(TextStyle::new(12., 600.))
-                        .color(number),
-                )
-                .child(rune::text(m.text.clone()).font(style).color(ink));
+                );
+                label
+                    .child(
+                        rune::text((i + 1).to_string())
+                            .font(TextStyle::new(12., 600.))
+                            .color(number),
+                    )
+                    .child(rune::text(m.text.clone()).font(style).color(ink))
+            };
             let surface = Shape::new().fill_area(&area, fill);
-            stage.built.push(Painted { i, area, w, h });
             let native = rune::canvas(surface)
                 .size(w, h)
                 .trace_name(MARKERS[i])
                 .child(label);
-            Ok(rune::el().size(w, h).child(native))
+            stage.built.push(Painted { i, area });
+            Ok(a.on_press(rune::el().size(w, h).child(native), "onPress"))
         })
         .props(|k| {
             matches!(
@@ -413,41 +551,57 @@ impl Panel {
                     | "labelY"
             )
         });
+        let port = crate::interaction::Port::default();
         let script = Script::with_options(
             "inkflow",
             files,
-            super::options()
+            super::options(port.clone())
+                .node(shader)
+                .node(region)
                 .node(frame)
                 .node(sticker)
                 .node(candidate)
-                .time_limit(Duration::from_millis(35))
-                .memory_limit(24 << 20),
+                .time_limit(Duration::from_millis(35)),
         );
         if let Some(e) = script.error() {
             return Err(format!("E_COMPILE {e:?}"));
         }
-        let height = cfg.height as f32;
-        Ok(Self {
-            rt: Runtime::new(
+        let mut rt = Runtime::new(
+            View {
                 script,
-                |s: &Script, cx: &mut Cx<Script>| s.view(cx),
-                (W as f32, height),
-                Env::new(true, 1.0),
-            ),
+                port: port.clone(),
+            },
+            |s: &View, cx: &mut Cx<View>| s.script.surface(cx, &s.port.surface()),
+            (cfg.width as f32, cfg.height as f32),
+            Env::new(true, 1.0),
+        );
+        rt.poll = Some(|s, now, tx| s.script.poll(now, tx));
+        Ok(Self {
+            rt,
+            port,
+            last: None,
             stage: shared,
             cfg,
+            shaders_pending: false,
             cached: vec![],
+            notes: vec![],
             commit_frames: vec![],
         })
     }
     pub fn present(&mut self, p: &Page, seconds: f64) -> Result<Map, String> {
-        if p.words.is_empty() || p.words.len() > MAX_CANDIDATES || p.selected >= p.words.len() {
+        if p.words.len() > MAX_CANDIDATES
+            || if p.words.is_empty() {
+                p.details["task"] != true || p.selected != 0
+            } else {
+                p.selected >= p.words.len()
+            }
+        {
             return Err("E_PAGE".into());
         }
         self.rt.set_transparent(true);
         let input = {
             let mut stage = self.stage.borrow_mut();
-            if p.words != self.cached {
+            if p.words != self.cached || p.annotations != self.notes {
                 // Keep the longest available prefix for the lead. Shorten only
                 // rendered labels when several long phrases share a single row.
                 let mut lead = self.cfg.clone();
@@ -467,45 +621,82 @@ impl Panel {
                         }
                     })
                     .collect();
-                let mut remaining = W as f32 - 100. - 52. * labels.len() as f32;
-                let mut reserved = labels.iter().map(|l| l.w.min(58.)).sum::<f32>();
-                for (i, label) in labels.iter_mut().enumerate() {
-                    reserved -= label.w.min(58.);
-                    let available = (remaining - reserved).max(58.);
-                    if label.w > available {
-                        let mut measure = if i == 0 {
-                            lead.clone()
-                        } else {
-                            self.cfg.clone()
-                        };
-                        measure.max_text_width = available;
-                        *label = measure.label(&p.words[i], i);
+                if self.cfg.row {
+                    let mut remaining = self.cfg.width as f32 - 100. - 52. * labels.len() as f32;
+                    let mut reserved = labels.iter().map(|l| l.w.min(58.)).sum::<f32>();
+                    for (i, label) in labels.iter_mut().enumerate() {
+                        reserved -= label.w.min(58.);
+                        let available = (remaining - reserved).max(58.);
+                        if label.w > available {
+                            let mut measure = if i == 0 {
+                                lead.clone()
+                            } else {
+                                self.cfg.clone()
+                            };
+                            measure.max_text_width = available;
+                            *label = measure.label(&p.words[i], i);
+                        }
+                        remaining -= label.w;
                     }
-                    remaining -= label.w;
                 }
+                for (label, note) in labels.iter_mut().zip(&p.annotations) {
+                    if note.is_empty() {
+                        continue;
+                    }
+                    label.note = note.clone();
+                    let (w, h) = rune_text::measure(note, &[], TextStyle::new(12., 400.), None);
+                    label.note_size = (w.ceil(), h.ceil());
+                }
+                self.notes = p.annotations.clone();
                 stage.labels = labels;
                 self.cached = p.words.clone();
             }
             stage.width = None;
             stage.built.clear();
-            stage.stickers = 0;
+            stage.crop = None;
             payload(p, &stage.labels, &self.cfg, seconds)
         };
-        let mut changed = Ok(());
+        let changed = self.port.settle(Some(p.seq), &p.details);
         self.rt.update(|script, tx| {
-            tx.instant();
-            changed = script.call("update", [input]);
+            tx.request_poll();
+            if changed && script.port.live() {
+                script.script.fire("input", [input.clone()]);
+            }
+            script.script.fire("frame", [input]);
         });
-        changed.map_err(|e| format!("E_UPDATE {e:?}"))?;
-        self.rt.frame(1. / 60.);
-        if let Some(e) = self.rt.state.error() {
+        let now = std::time::Instant::now();
+        let dt = self
+            .last
+            .replace(now)
+            .map_or(0., |last| now.duration_since(last).as_secs_f64());
+        self.rt.frame(dt);
+        if let Some(e) = self.rt.state.script.error() {
             return Err(format!("E_RENDER {e:?}"));
         }
-        let mut stage = self.stage.borrow_mut();
-        let width = stage.width.ok_or("E_FRAME")?;
-        let mut built = std::mem::take(&mut stage.built);
-        if built.len() != p.words.len() {
-            return Err("E_COUNT".into());
+        let stage = self.stage.borrow();
+        let width = stage.width.unwrap_or(self.cfg.width);
+        let height = stage.crop.unwrap_or(self.cfg.height);
+        if width > self.cfg.width || height > self.cfg.height {
+            return Err("E_VIEWPORT".into());
+        }
+        let mut map = Map {
+            width,
+            height,
+            bands: Vec::new(),
+        };
+        // Native regions only describe OS click-through. Rune dispatches the events.
+        for rect in self.rt.hit_regions() {
+            let [x, y, r, b] = self.rt.to_window(*rect);
+            let l = x.floor() as usize;
+            let t = y.floor() as usize;
+            let r = (r.ceil() as usize).min(width);
+            let b = (b.ceil() as usize).min(height);
+            if l < r && t < b {
+                if map.bands.len() >= BANDS {
+                    return Err("E_BANDS".into());
+                }
+                map.bands.push([l, t, r, b, REGION]);
+            }
         }
         let mut visible = Vec::new();
         self.rt.visit_layout(|n| {
@@ -513,41 +704,78 @@ impl Panel {
                 visible.push((i, n.rect, n.visible, n.opacity, n.disabled));
             }
         });
-        let mut map = Map {
-            hits: vec![],
-            width,
-            height: self.cfg.height,
-            bands: vec![],
-        };
-        for (i, rect, clip, opacity, disabled) in visible {
-            let j = built.iter().position(|x| x.i == i).ok_or("E_NODE")?;
-            let shape = built.swap_remove(j);
-            let [x, y, w, h] = rect;
-            if disabled
-                || opacity < 0.9
-                || !rect.iter().all(|v| v.is_finite())
-                || rect.iter().zip(clip).any(|(a, b)| (a - b).abs() > 0.05)
-                || (shape.w - w).abs() > 0.05
-                || (shape.h - h).abs() > 0.05
-                || x < 0.
-                || y < 0.
-                || x + w > width as f32 + 0.05
-                || y + h > map.height as f32 + 0.05
-            {
-                return Err(format!("E_LAYOUT {rect:?} {clip:?} {width}"));
+        let mut occurrences = [0usize; MAX_CANDIDATES];
+        for (i, [x, y, _, _], [l, t, w, h], opacity, disabled) in visible {
+            let occurrence = occurrences[i];
+            occurrences[i] += 1;
+            if disabled || opacity <= 0. || w <= 0. || h <= 0. {
+                continue;
             }
-            map.append(Hit {
-                i,
-                origin: [x, y],
-                area: shape.area,
-            })?;
-        }
-        if !built.is_empty() {
-            return Err("E_INCOMPLETE".into());
+            if let Some(shape) = stage.built.iter().filter(|s| s.i == i).nth(occurrence) {
+                map.append(Hit {
+                    i,
+                    origin: [x, y],
+                    clip: [l, t, l + w, t + h],
+                    area: shape.area.clone(),
+                })?;
+            }
         }
         Ok(map)
     }
+    pub fn pointer(&mut self, kind: u32, x: f32, y: f32, dx: f32, dy: f32) -> Option<String> {
+        if ![x, y, dx, dy]
+            .iter()
+            .all(|n| n.is_finite() && n.abs() < 65536.)
+        {
+            return None;
+        }
+        if kind != 7 {
+            self.port.begin();
+        }
+        match kind {
+            0 => self.rt.pointer_move(x, y),
+            1 => self.rt.pointer_down(x, y),
+            2 => self.rt.pointer_up(x, y),
+            3 => self.rt.pointer_leave(),
+            4 => self.rt.wheel_xy(x, y, dx, dy),
+            5 => self.rt.secondary_down(x, y),
+            6 => self.rt.secondary_up(x, y),
+            8 => self.rt.button_down(x, y, rune::PointerButton::Middle),
+            9 => self.rt.button_up(x, y, rune::PointerButton::Middle),
+            _ => self.rt.cancel_pointer(),
+        }
+        self.port.end()
+    }
+    pub fn connect(&self, work: &std::path::Path) {
+        self.port.connect(work);
+    }
+    pub fn next_draw(&self) -> Option<Duration> {
+        let fps = self.cfg.fps;
+        let frame = if fps > 0 {
+            Some(Duration::from_secs_f64(1. / fps as f64))
+        } else if self.shaders_pending || self.rt.animating() {
+            Some(Duration::from_secs_f64(1. / 60.))
+        } else {
+            None
+        };
+        frame
+            .into_iter()
+            .chain(self.rt.next_wake())
+            .chain(self.port.busy().then_some(Duration::from_millis(20)))
+            .chain(
+                self.port
+                    .refresh_frames()
+                    .map(|_| Duration::from_millis(16)),
+            )
+            .min()
+            .map(|d| d.max(Duration::from_millis(4)))
+    }
     pub fn clear(&mut self) {
+        self.rt.cancel_pointer();
+        if self.port.settle(None, &serde_json::Value::Null) {
+            self.rt.state.script.fire("close", []);
+        }
+        self.last = None;
         self.cached.clear();
         self.stage.borrow_mut().labels.clear();
     }
@@ -567,7 +795,7 @@ impl Panel {
         use rune::render::cpu_boot::{Scene, Target};
         let rt = &mut self.rt;
         let _ = painter.fill_masks(&mut rt.text.atlas);
-        let size = (W as u32, self.cfg.height as u32);
+        let size = (self.cfg.width as u32, self.cfg.height as u32);
         let scene = Scene::new(
             &rt.instances,
             &rt.text.atlas,
@@ -594,6 +822,8 @@ impl Panel {
             &mut self.rt,
             |encoder| bank.copy_from(encoder, target.texture()),
         );
+        // Offscreen panels have no window event loop to wake a static view after compilation.
+        self.shaders_pending = renderer.element_shaders_pending();
     }
     pub fn draw(
         &mut self,

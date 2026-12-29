@@ -1,4 +1,4 @@
-import {theme,tile,art,draw,rounded,arc,path} from "../../sdk/sdk"
+import {collection,pager,chip,art,draw,rounded,arc,path} from "../../sdk/sdk"
 import type {DrawOp,Point} from "../../sdk/sdk"
 
 // 墨猫：候选条右端住着一只猫。
@@ -18,7 +18,7 @@ let combo=0
 let clean=true
 let typing=false
 
-export default theme(s=>{
+export default collection(s=>{
   const t=s.seconds, h=s.height
   const pre=s.preedit
   if(pre!==lastPre){
@@ -52,7 +52,7 @@ export default theme(s=>{
     const w=Math.ceil(c.width)+22, left=x
     x+=w+1
     const invert=c.selected
-    return tile(c,left,7,w,h-14,rounded(w,h-14,7),
+    return chip(c,left,7,w,h-14,rounded(w,h-14,7),
       invert?"#F1F1ED":"#00000000",invert?bg:fg,
       invert?"#525252":"#AAAAAA",w/2)
   })
@@ -101,7 +101,7 @@ export default theme(s=>{
   const float=Math.sin(t*1.5)*1.5
   const zz=sleeping?2:dozing?1:0
   return <box w={width} h={h}>
-    <imeFrame frameWidth={width}/>
+    {pager(s,width)}
     {art(width,h,ops)}
     {zz>0&&<box pin={{left:cx+4,top:gy-46+float}} w={12} h={12}><text size={10} color={grey}>z</text></box>}
     {zz>1&&<box pin={{left:cx+14,top:gy-53+float}} w={14} h={14}><text size={13} color={grey}>Z</text></box>}

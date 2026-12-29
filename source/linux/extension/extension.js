@@ -7,18 +7,19 @@ import Mtk from 'gi://Mtk';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
-import {W as maxWidth,H as maxHeight,SLOT_PADDING,SLOTS,BANDS,MAX_CANDIDATES,
+import {W as maxWidth,H as maxHeight,SLOT_PADDING,SLOTS,BANDS,REGION,
     COMMIT_BYTES,COMMIT_SIDE,COMMIT_FRAMES,CAN_EDGE,CAN_REMOVE,FIRST,LAST,REMOVE} from './bounds.js';
+import {WindowRequests} from './windows.js';
 import {place,stageRect} from './placement.js';
 const iface='org.gnome.Shell.Extensions.InkFlow';
 const path='/org/gnome/Shell/Extensions/InkFlow';
 const fx='org.fcitx.Fcitx5';
 const slotSize=maxWidth*maxHeight*4+SLOT_PADDING;
-const pagerWidth=62,pagerHeight=32,pagerGap=5;
 const trace=GLib.getenv('INKFLOW_PRIVATE_TEST')==='yes';
 const debug=s=>{if(trace)console.log('InkFlowPanel '+s);};
 const input=t=>[...t].map(k=>`<arg type="${k}" direction="in"/>`).join('');
 const xml=`<node><interface name="${iface}">
+<method name="ConfigureWindow">${input('ss')}<arg type="s" direction="out"/></method>
 <method name="Bind">${input('h')}</method>
 <method name="Present">${input('uuusiiiidbs')}</method>
 <method name="Move">${input('uiiiidbs')}</method>
@@ -40,28 +41,7 @@ export default class InkFlowExtension extends Extension {
         this._panel.boxes=[];
         this._panel.connect("destroy",()=>{this._panel=null;});
         Main.layoutManager.addChrome(this._panel,{affectsStruts:false,trackFullscreen:false});
-        // Separate chrome preserves the theme's canvas and nonrectangular hit regions.
         this._paging=0;
-        this._pager=new St.BoxLayout({name:'inkflow-pager',visible:false,reactive:true,
-            width:pagerWidth,height:pagerHeight,
-            style:'background-color: #25262a; border: 1px solid #505157; border-radius: 12px;'});
-        this._arrows=[1,2].map(direction=>{
-            const b=new St.Button({can_focus:false,track_hover:true,x_expand:true,
-                child:new St.Icon({icon_name:direction===1?'go-previous-symbolic':'go-next-symbolic',icon_size:16})});
-            const paint=()=>b.set_style('color: white; border-radius: 11px; background-color: '+
-                (b.pressed?'#61636a':b.hover&&b.reactive?'#43454b':'transparent')+';');
-            b.connect('notify::hover',paint);
-            b.connect('notify::pressed',paint);
-            b.connect('notify::reactive',paint);
-            b.connect('button-press-event',()=>{
-                this._pagePress=this._shown;
-                return Clutter.EVENT_PROPAGATE;
-            });
-            b.connect('clicked',()=>this._turn(this._pagePress,direction));
-            this._pager.add_child(b);
-            paint();
-            return b;
-        });
         // Read only on activation and preference changes, never while rendering a frame.
         const settings=Gio.File.new_for_path(GLib.build_filenamev(
             [GLib.get_user_data_dir(),'inkflow-studio','applications.conf']));
@@ -75,8 +55,6 @@ export default class InkFlowExtension extends Extension {
                 } catch {}
                 if(!this._alive||serial!==this._localeSerial)return;
                 this._language=code||'en';
-                this._arrows[0].accessible_name=this._tr('上一页','上一頁','Previous page');
-                this._arrows[1].accessible_name=this._tr('下一页','下一頁','Next page');
             });
         };
         this._language='en';
@@ -86,40 +64,42 @@ export default class InkFlowExtension extends Extension {
             this._on(this._localeMonitor,'changed',reload);
         } catch { this._localeMonitor=null; }
         reload();
-        Main.layoutManager.addChrome(this._pager,{affectsStruts:false,trackFullscreen:false});
-        for(const actor of [this._panel,this._pager])
-            this._on(actor,'scroll-event',(_,e)=>this._scroll(e));
+        this._on(this._panel,'motion-event',(_,e)=>this._pointer(e,0));
+        this._on(this._panel,'leave-event',(_,e)=>this._pointer(e,3));
+        this._on(this._panel,'scroll-event',(_,e)=>{
+            const [ok,x,y]=this._panel.transform_stage_point(...e.get_coords());
+            if(!ok||this._row(x,y)!==REGION)return this._scroll(e);
+            const d=e.get_scroll_direction(),D=Clutter.ScrollDirection;
+            const [dx,dy]=d===D.SMOOTH?e.get_scroll_delta():
+                [d===D.LEFT?-1:d===D.RIGHT?1:0,d===D.UP?-1:d===D.DOWN?1:0];
+            return this._pointer(e,4,dx*40,dy*40);
+        });
         this._on(this._panel,'button-press-event',(a,e)=>{
             const [ok,x,y]=a.transform_stage_point(...e.get_coords());
             this._down=ok?this._row(x,y):-1;
             this._closeMenu();
             this._button=e.get_button();
-            this._press=[1,3].includes(this._button)&&this._shown===this._latest&&this._usable()?this._shown:0;
-            return Clutter.EVENT_STOP;
+            this._press=this._shown;
+            if(this._button===3&&this._down!==REGION)return Clutter.EVENT_STOP;
+            return this._pointer(e,this._button===3?5:this._button===2?8:1);
         });
         this._on(this._panel,'button-release-event',(a,e)=>{
             const p=this._press;this._press=0;
-            if(p&&p===this._latest&&this._shown===p&&this._usable()&&e.get_button()===this._button){
-                const [ok,x,y]=a.transform_stage_point(...e.get_coords());
-                if(ok&&this._bands?.some(([l,t,r,b])=>l<=x&&x<r&&t<=y&&y<b)){
-                    const down=this._down;
-                    if(down>=0&&down===this._row(x,y)){
-                        if(this._button===3){
-                            this._manage(p,down,...e.get_coords());
-                            return Clutter.EVENT_STOP;
-                        }
-                        debug('click '+p);
-                        this._send('Pick',new GLib.Variant('(uddu)',[p,x,y,down]));
-                    }
-                }
+            if(!p||p!==this._shown||e.get_button()!==this._button)return this._pointer(e,7);
+            const [ok,x,y]=a.transform_stage_point(...e.get_coords());
+            if(this._down!==REGION&&(!ok||this._row(x,y)!==this._down))return this._pointer(e,7);
+            if(this._button===3&&this._down!==REGION){
+                if(this._down>=0&&this._usable())this._manage(p,this._down,...e.get_coords());
+                return Clutter.EVENT_STOP;
             }
-            return Clutter.EVENT_STOP;
+            return this._pointer(e,this._button===3?6:this._button===2?9:2);
         });
         this._on(global.display,'notify::focus-window',()=>this._hide());
         this._on(Main.overview,'showing',()=>this._hide());
         this._on(Main.sessionMode,'updated',()=>{if(Main.sessionMode.isLocked)this._hide();});
         this._on(Main.layoutManager,'monitors-changed',()=>this._hide());
         this._bus=Gio.DBus.session;
+        this._requests=new WindowRequests(this._bus);
         const info=Gio.DBusNodeInfo.new_for_xml(xml).interfaces[0];
         this._key=this._bus.register_object(path,info,(c,s,p,i,m,a,inv)=>this._receive(s,m,a,inv),null,null);
         this._watch=Gio.bus_watch_name_on_connection(this._bus,fx,Gio.BusNameWatcherFlags.NONE,
@@ -132,8 +112,14 @@ export default class InkFlowExtension extends Extension {
     _turn(view,direction){
         if(!view||view!==this._shown||view!==this._latest||!(this._paging&direction)||!this._usable())return;
         this._closeMenu();
-        this._press=this._pagePress=0;
+        this._press=0;
         this._send('Turn',new GLib.Variant('(uu)',[view,direction]));
+    }
+    _pointer(e,kind,dx=0,dy=0){
+        const [ok,x,y]=this._panel.transform_stage_point(...e.get_coords());
+        if(ok&&this._shown&&this._shown===this._latest&&this._usable())
+            this._send('Pointer',new GLib.Variant('(uudddd)',[this._shown,kind,x,y,dx,dy]));
+        return Clutter.EVENT_STOP;
     }
     _scroll(e){
         const d=e.get_scroll_direction(),D=Clutter.ScrollDirection;
@@ -213,7 +199,7 @@ export default class InkFlowExtension extends Extension {
         menu.set_position(Math.round(Math.max(area.x,Math.min(x-20,area.x+area.width-width))),
             Math.round(below+height<=area.y+area.height?below:Math.max(area.y,above)));
     }
-    // Only cached decoration survives the commit. No text, menu, pager or hit boxes.
+    // Only cached decoration survives the commit. No text, menu or hit boxes.
     _finish(){
         const frames=this._commit&&this._commit===this._shown&&this._shown===this._latest&&
             this._usable()&&this._finishFrames;
@@ -241,8 +227,7 @@ export default class InkFlowExtension extends Extension {
         if(this._finishTimer){GLib.Source.remove(this._finishTimer);this._finishTimer=0;}
         this._commit=0;this._finishFrames=null;
         this._closeMenu();
-        this._pager.hide();
-        this._paging=this._wheelTime=this._pagePress=0;
+        this._paging=this._wheelTime=0;
         this._serial++;this._latest=this._shown=this._press=0;
         this._unhookWindow();
         this._anchor=null;this._bands=null;this._body=null;
@@ -286,9 +271,7 @@ export default class InkFlowExtension extends Extension {
         guard(monitor>=0,'no display');
         const box=Main.layoutManager.getWorkAreaForMonitor(monitor);
         this._workArea=box;
-        const beside=this._paging&&width+pagerGap+pagerWidth<=box.width;
-        const extra=this._paging&&!beside?pagerHeight+pagerGap:0;
-        const size={width:width+(beside?pagerGap+pagerWidth:0),height:this._height+extra};
+        const size={width,height:this._height};
         let caret=r,p=place(r,box,size,3);
         const now=GLib.get_monotonic_time(),last=this._lastCaret;
         // GTK can report a caret outside the monitor for one frame while a
@@ -306,20 +289,14 @@ export default class InkFlowExtension extends Extension {
         if(this._center)p.x=Math.max(box.x,Math.min(caret.x-Math.round(width/2),box.x+box.width-size.width));
         // Compare in the same pixel grid we use for placement. Repeated
         // fractional caret reports must not cancel a press on a stationary tile.
-        const px=Math.round(p.x),py=Math.round(p.y)+(p.side==='above'?extra:0);
-        if(this._paging){
-            const bx=beside?px+width+pagerGap:px+width-pagerWidth;
-            const by=beside?py+Math.round((this._height-pagerHeight)/2):
-                p.side==='above'?py-extra:py+this._height+pagerGap;
-            if(this._pager.x!==bx||this._pager.y!==by)this._pagePress=0;
-            this._pager.set_position(bx,by);
-        }
+        const px=Math.round(p.x),py=Math.round(p.y);
         if(this._panel.x!==px||this._panel.y!==py){
             this._press=0;
             this._panel.set_position(px,py);
         }
     }
     _receive(sender,m,args,inv){
+        if(this._alive&&m==='ConfigureWindow')return this._requests.configure(sender,args,inv);
         const done=()=>inv.return_value(new GLib.Variant('()',[]));
         const error=e=>{debug(String(e));inv.return_dbus_error(iface+'.Unavailable','Panel unavailable');};
         if(!this._alive||!this._owner||sender!==this._owner){error('sender');return;}
@@ -352,10 +329,10 @@ export default class InkFlowExtension extends Extension {
             this._window();this._anchor=anchor;
             const {bands,h:H,center,actions,paging=0,finish}=JSON.parse(body);
             guard(Number.isInteger(paging)&&paging>=0&&paging<=3,'paging');
-            guard(Number.isInteger(H)&&H>=32&&H<=maxHeight&&typeof center==='boolean','size');
-            guard(Array.isArray(bands)&&bands.length<=BANDS&&bands.length,'bands');
+            guard(Number.isInteger(H)&&H>=1&&H<=maxHeight&&typeof center==='boolean','size');
+            guard(Array.isArray(bands)&&bands.length<=BANDS,'bands');
             const boxes=bands.map(([l,t,r,b,id])=>{
-                guard([l,t,r,b,id].every(Number.isInteger)&&id>=0&&id<MAX_CANDIDATES&&l>=0&&t>=0&&r>l&&b>t&&r<=width&&b<=H,'bounds');
+                guard([l,t,r,b,id].every(Number.isInteger)&&id>=0&&id<=REGION&&l>=0&&t>=0&&r>l&&b>t&&r<=width&&b<=H,'bounds');
                 return Clutter.ActorBox.new(l,t,r,b);
             });
             const epoch=this._serial,pool=this._pool;
@@ -393,19 +370,12 @@ export default class InkFlowExtension extends Extension {
                     }
                     this._finishFrames=finish&&width>=74&&H>=COMMIT_SIDE?pool.frames:null;
                     this._height=H; this._center=center; this._body=body;
-                    if(this._paging!==paging){
-                        this._paging=paging;
-                        this._arrows.forEach((b,i)=>{
-                            b.reactive=!!(paging&(1<<i));
-                            b.opacity=b.reactive?255:85;
-                        });
-                    }
+                    this._paging=paging;
                     this._position(width);
                     this._panel.set_size(width,H);this._panel.set_content(image);
                     this._panel.boxes=boxes;this._bands=bands;
                     if(trace)this._panel.testFrame={seq,bands};
                     this._panel.show();this._panel.queue_redraw();
-                    this._pager.visible=!!paging;
                     this._actions=actions;this._shown=seq;this._width=width;
                     debug('shown '+seq+' '+width+' at '+this._panel.x+','+this._panel.y);
                     done();
@@ -418,10 +388,10 @@ export default class InkFlowExtension extends Extension {
         this._alive=false;this._send('Disconnected');this._reset();
         this._localeMonitor?.cancel();
         if(this._watch)Gio.bus_unwatch_name(this._watch);
+        this._requests?.destroy();
         if(this._key)this._bus.unregister_object(this._key);
         for(const [obj,id] of this._signals)obj.disconnect(id);
         this._signals=[];this._owner=null;
-        Main.layoutManager.removeChrome(this._pager);this._pager.destroy();
         if(this._panel){Main.layoutManager.removeChrome(this._panel);this._panel?.destroy();}this._panel=null;
     }
 }

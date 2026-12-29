@@ -1,16 +1,16 @@
-import {theme,tile,art,draw,path} from "../../sdk/sdk"
+import {collection,pager,chip,art,draw,path} from "../../sdk/sdk"
 import type {DrawOp,Point} from "../../sdk/sdk"
 function cut(x:number,y:number,w:number,h:number,d:number):Point[]{
   return [[x,y+d],[x+d,y],[x+w,y],[x+w,y+h-d],[x+w-d,y+h],[x,y+h]]
 }
-export default theme(s=>{
+export default collection(s=>{
   let x=14
   const accents:DrawOp[]=[]
   const tiles=s.items.map((c,i)=>{
     const left=x,w=c.width+32
     x+=w+6
     if(c.selected)accents.push(draw.fill(cut(left-2,31,w+4,45,9),"#45F2E858"))
-    return tile(c,left,33,w,41,[path.polygon(cut(0,0,w,41,8))],
+    return chip(c,left,33,w,41,[path.polygon(cut(0,0,w,41,8))],
       c.selected?"#4DF6DE":"#1B2749",c.selected?"#0C1735":"#F6F8FF",c.selected?"#124C5D":"#65EAE9")
   })
   const w=Math.max(238,x+8)
@@ -29,7 +29,7 @@ export default theme(s=>{
   const px=18+(s.seconds*.46%1)*(w-60)
   for(let i=0;i<6;i++)ops.push(draw.rect([px-3*i,79,3,2],
       i<2?"#E4FFFF":i<4?"#32FFF7":"#16677E"))
-  return <box w={w} h={s.height}><imeFrame frameWidth={w}/>
+  return <box w={w} h={s.height}>{pager(s,w)}
     {art(w,s.height,ops)}
     <box pin={{left:35,top:10}} h={17} w={122} center><text size={11} color="#80FFF0">R U N E   /   P Y   0 2</text></box>
     {tiles}

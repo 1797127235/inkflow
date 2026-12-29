@@ -10,7 +10,7 @@ int main(int argc, char **argv) {
     auto resources = std::string(argv[1]) + "/resources";
     std::unique_ptr<InkRuntime, decltype(&ink_runtime_free)> runtime{
         ink_runtime_new(resources.c_str(), argv[2], nullptr), ink_runtime_free};
-    std::unique_ptr<InkSession, decltype(&ink_session_free)> session{ink_session_new(runtime.get()),
+    std::unique_ptr<InkSession, decltype(&ink_session_free)> session{ink_session_new(runtime.get(), PANEL_MAX_CANDIDATES),
                                                                      ink_session_free};
     if (!session)
         return 2;

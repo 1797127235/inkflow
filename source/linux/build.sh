@@ -36,12 +36,12 @@ if [[ $mode != ui ]]; then
           ! -f ../build/voice/linux/libsherpa-onnx-c-api.so ]]; then
         (cd .. && /usr/bin/python3 -B -c 'import engine; engine.prepare_voice("linux")')
     fi
-    "${cargo_build[@]}" -p inkflow-core -p inkflow-voice --release
-    mkdir -p build/voice
+    "${cargo_build[@]}" -p inkflow-core -p inkflow-plugins -p inkflow-voice --release
+    mkdir -p build/workers
     for name in "${core_outputs[@]}"; do
         inkflow_stage "$CARGO_TARGET_DIR/release/${name##*/}" "$name"
     done
-    cp "${voice_libraries[@]/#/../build/voice/linux/}" build/voice/
+    cp "${voice_libraries[@]/#/../build/voice/linux/}" build/workers/
     # glibc selects this build only on compatible CPUs. Keep host tools portable.
     mkdir -p "build/$caps"
     RUSTFLAGS="-Ctarget-cpu=x86-64-v3" "${cargo_build[@]}" -p inkflow-core \

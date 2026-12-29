@@ -14,136 +14,13 @@
       "scope": "settings",
       "enum": ["simplified", "traditional"]
     },
-    "voice_enabled": {
-      "title": "启用语音输入",
-      "type": "boolean",
-      "default": true,
-      "scope": "local"
-    },
-    "voice_device": {
-      "title": "麦克风选择",
+    "preedit": {
+      "title": "预编辑位置",
       "type": "string",
-      "default": "auto",
-      "scope": "local"
-    },
-    "voice_punctuation": {
-      "title": "标点展示",
-      "type": "string",
-      "default": "all",
-      "scope": "local",
-      "enum": [
-        "all",
-        "trim",
-        "space"
-      ]
-    },
-    "voice_preview": {
-      "title": "边说边显示",
-      "type": "boolean",
-      "default": true,
-      "scope": "local"
-    },
-    "voice_cue": {
-      "title": "录音提示音",
-      "type": "boolean",
-      "default": true,
-      "scope": "local"
-    },
-    "voice_mute": {
-      "title": "录音时静音其他声音",
-      "type": "boolean",
-      "default": false,
-      "scope": "local"
-    },
-    "sound_enabled": {
-      "title": "启用打字音效",
-      "application": true,
-      "type": "boolean",
-      "default": false,
-      "scope": "settings"
-    },
-    "sound_pack": {
-      "title": "音效包",
-      "type": "string",
-      "scope": "settings"
-    },
-    "sound_volume": {
-      "title": "总音量",
-      "type": "integer",
-      "default": 50,
+      "default": "inline",
       "scope": "settings",
-      "minimum": 0,
-      "maximum": 100
-    },
-    "sound_typing": {
-      "title": "按键敲击",
-      "type": "boolean",
-      "default": true,
-      "scope": "settings"
-    },
-    "sound_typing_volume": {
-      "title": "按键敲击音量",
-      "type": "integer",
-      "default": 75,
-      "scope": "settings",
-      "minimum": 0,
-      "maximum": 100
-    },
-    "sound_delete": {
-      "title": "退格删除",
-      "type": "boolean",
-      "default": true,
-      "scope": "settings"
-    },
-    "sound_delete_volume": {
-      "title": "退格删除音量",
-      "type": "integer",
-      "default": 70,
-      "scope": "settings",
-      "minimum": 0,
-      "maximum": 100
-    },
-    "sound_select": {
-      "title": "候选翻选",
-      "type": "boolean",
-      "default": true,
-      "scope": "settings"
-    },
-    "sound_select_volume": {
-      "title": "候选翻选音量",
-      "type": "integer",
-      "default": 55,
-      "scope": "settings",
-      "minimum": 0,
-      "maximum": 100
-    },
-    "sound_commit": {
-      "title": "确认上屏",
-      "type": "boolean",
-      "default": true,
-      "scope": "settings"
-    },
-    "sound_commit_volume": {
-      "title": "确认上屏音量",
-      "type": "integer",
-      "default": 90,
-      "scope": "settings",
-      "minimum": 0,
-      "maximum": 100
-    },
-    "sound_switch": {
-      "title": "中英文切换",
-      "type": "boolean",
-      "default": true,
-      "scope": "settings"
-    },
-    "sound_switch_volume": {
-      "title": "中英文切换音量",
-      "type": "integer",
-      "default": 80,
-      "scope": "settings",
-      "minimum": 0,
-      "maximum": 100
+      "enum": ["inline", "panel"],
+      "application": true
     },
     "renderer": {
       "title": "渲染方式",
@@ -168,7 +45,7 @@
       "type": "integer",
       "default": 5,
       "scope": "settings",
-      "minimum": 3
+      "minimum": 1
     },
     "chinese": {
       "title": "中文标点",
@@ -265,8 +142,6 @@
     "date": "当前日期",
     "unicode": "Unicode 字符",
     "chaizi": "拆字查字",
-    "voice": "离线语音输入（按住说话）",
-    "voice_toggle": "离线语音输入（免提模式）",
     "remove": "移除候选 · 连按两次",
     "expand": "展开或收起候选",
     "reselect": "撤回上屏重选",
@@ -278,7 +153,6 @@
   "permissions": {
     "themes": "主题设计",
     "settings": "输入设置",
-    "rime_programs": "Rime 个人方案与 Lua 脚本",
     "shortcuts": "快捷键",
     "applications": "应用偏好",
     "privacy": "隐私与学习设置",

@@ -1,5 +1,5 @@
-//! Public bridge prototype. Generated glue calls the handwritten value codecs below.
-//! All drawing budgets are per canvas, not per frame. Trusted demo themes only.
+//! InkFlow host nodes and generated Rune drawing bindings.
+//! Drawing budgets apply to individual canvases.
 use rune::{Color, El, TextStyle, canvas};
 use rune_psychoscript::{Data, DirectArgs, HostCtx, HostNode, NodeArgs, Prop, ScriptOptions, Val};
 use rune_shape::{FillRule, LineCap, Path, Shape};
@@ -136,6 +136,18 @@ fn build_shape(data: &Data) -> Result<Shape, String> {
     }
     Ok(out)
 }
+fn container(a: &mut NodeArgs, mut el: El) -> El {
+    for child in std::mem::take(&mut a.children) {
+        el = el.child(child);
+    }
+    el = a.on_press(el, "onPress");
+    el = a.on_hover(el, "onHover");
+    el = a.on_drag(el, "onDrag");
+    el = a.on_scroll(el, "onScroll");
+    el = a.on_link(el, "onLink");
+    a.on_middle_press(el, "onMiddlePress")
+}
+
 fn leaf(a: &NodeArgs) -> Result<(), String> {
     if a.content().is_some() || !a.children.is_empty() {
         Err("E_LEAF".into())
@@ -207,7 +219,12 @@ fn measure_text(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>) -> Result<Val, Val>
     Ok(out)
 }
 
+pub mod application;
 pub mod assets;
+mod interaction;
+mod frames;
+mod windows;
 pub mod join;
+mod shader;
 pub mod surface;
 pub mod theme;

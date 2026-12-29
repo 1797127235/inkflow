@@ -2,37 +2,28 @@
   <img src="app/assets/inkflow.svg" width="72" height="72" alt="">
 </p>
 <h1 align="center">InkFlow</h1>
-<p align="center"><strong>基于 Rune 的中文拼音输入法</strong></p>
+<p align="center"><strong>好用、好看、能让 AI 按你的习惯定制的中文输入法</strong></p>
 <p align="center">
   <a href="#安装与试用">安装</a> ·
-  <a href="#六套横排主题">主题</a> ·
-  <a href="#连接-ai">连接 AI</a> ·
-  <a href="sdk/README.md">Rune UI SDK</a> ·
+  <a href="source/rime/SDK.md">Rime 方案</a> ·
+  <a href="sdk/README.md">Rune 界面</a> ·
+  <a href="plugins/README.md">功能插件</a> ·
   <a href="docs/GUIDE.md">使用指南</a>
 </p>
 
-> 把候选条改成深蓝色，右边画一轮山间的月亮。选中的词用浅金色斜切标签，点击范围也跟着斜边走。另存为「月岭」。
+全拼和双拼开箱可用。你可以让 AI 按自己的习惯修改输入方案、设计候选窗、编写独立插件。日常拼音输入在本机完成，退出 AI 客户端后依然可用。
 
-<p align="center">
-  <img src="docs/moonrise.png" width="700" alt="输入 yue'liang 时，月岭主题用浅金色斜切标签突出「月亮」，右侧是夜空和山脊">
-</p>
-
-<details>
-<summary>对照同一输入框里的默认主题「墨黑」</summary>
-
-<p align="center">
-  <img src="docs/nocturne.png" width="700" alt="同样输入 yue'liang，墨黑主题使用紧凑的黑白横排与圆角高亮">
-</p>
-
-</details>
-
-这两张图截自同一个 GTK 4 文本框。「月岭」由 AI 用 TSX 编写，通过 InkFlow 的 MCP 服务校验并应用。日常输入在本机完成，断开 AI 后主题照常工作。
+| 想改什么 | 交给谁 | 可以这样说 |
+| --- | --- | --- |
+| 拼写、选词和排序 | [Rime 方案](docs/GUIDE.md#rime-个人方案) | 保留小鹤双拼，把第二键 K 和 L 互换，另存成我的方案。 |
+| 外观与交互 | [Rune 界面](sdk/README.md) | 把候选条改成深蓝色，右边画一轮山间的月亮，选中词用浅金色斜切标签。 |
+| 听写、音效和桌面工具 | [PsychoScript 功能插件](plugins/README.md) | 只在会议软件里关掉按键声，让听写松开后先显示可修改的草稿。 |
 
 **试用「月岭」**　保存 [moonrise.json](docs/moonrise.json) 原文件，在「个性化 → 视觉主题 → 自定义主题 → 管理 → 导入主题」中打开。主题脚本能读取正在输入的拼音，请只导入可信代码。
 
 ## 日常输入
 
-全拼和五种双拼都可离线使用。全拼输入 `nihao` 后按空格上屏「你好」，数字键选择当前页对应的候选，Tab 临时展开到 9 项。
+全拼和五种双拼都可离线使用。全拼输入 `nihao` 后按空格上屏「你好」，数字键选择当前页对应的候选。支持展开的主题可用 Tab 切换布局，每页候选数保持不变。
 
 InkFlow 随包提供 librime 和雾凇拼音，不依赖系统安装的其他输入法。独立词库和快捷短语默认留空，可按需[导入词库或添加自己的写法](docs/GUIDE.md#独立词库与快捷短语)。[引擎架构与边界](tasks/plan.md)说明了学习数据和原有功能的变化。
 
@@ -68,7 +59,7 @@ InkFlow 随包提供 librime 和雾凇拼音，不依赖系统安装的其他输
 }
 ```
 
-`remember-native` 表示记住该应用的输入语言，并交给 Fcitx5 显示候选窗。实际标识可在「输入习惯 → 管理应用」里核对。设置中心与 MCP 共用[同一套配置](source/README.md#配置与-mcp)。
+`remember-native` 表示记住该应用的输入语言，并交给 Fcitx5 显示候选窗。实际标识可在「输入习惯 → 管理应用」里核对。设置中心、MCP 和 CLI 共用[同一套配置](source/README.md#配置与-mcp)。
 
 </details>
 
@@ -76,15 +67,26 @@ InkFlow 随包提供 librime 和雾凇拼音，不依赖系统安装的其他输
 
 ## 让 AI 编写输入方案
 
-授权「Rime 个人方案与 Lua 脚本」后，AI 可以修改随包方案的副本，或使用 YAML、Lua 和内嵌词典创建独立方案。提交完整源码即可直接部署，支持切换和撤销。脚本会接触输入内容，只授权可信客户端。详见 [Rime 个人方案](docs/GUIDE.md#rime-个人方案)。
+开启 AI 管理（MCP 和 CLI）后，AI 可以修改随包方案的副本，或使用 YAML、Lua 和内嵌词典创建独立方案。提交完整源码即可直接部署，支持切换和撤销。脚本会接触输入内容，只授权可信客户端。详见 [Rime 个人方案](docs/GUIDE.md#rime-个人方案)。
+
+## 用功能插件定制输入体验
+
+新安装默认开启本地听写。打字音效和打字猫可以在「功能插件」分别启用。可以让 AI 只换听写的识别服务、只改打字猫的外观，或制作独立插件。切换候选主题不会替换这些项目。
+
+插件可以携带为当前平台构建的原生程序，接入第三方 SDK，并把画面交给 Rune 显示。**启用后，原生程序和后续更新直接以当前系统账户运行，无需逐次批准。** 只启用来源可靠的项目。[功能插件和分享](docs/GUIDE.md#功能插件和分享) · [原生程序接口](plugins/README.md#原生程序)
 
 ## 连接 AI
 
-在「AI 连接」开启 MCP 服务，点击「复制配置」，将配置加入支持本地 stdio 的 AI 客户端。复现上面的两个例子，只需授权「主题设计」和「应用偏好」。
+打开「AI 连接 → AI 管理（MCP 和 CLI）」。新安装默认关闭。开启后可管理 Rime 方案和功能插件。修改主题、输入设置、快捷键或应用偏好时，再开启对应范围。
 
-MCP 默认关闭。它不提供实时输入、Rime 用户词库或学习记录。独立词库和快捷短语分别授权，客户端可能把获准读取的内容发送给模型提供方。[连接与授权指南](docs/GUIDE.md#自己创作或交给-ai)
+- **MCP**　点击「复制配置」，加入支持本地 stdio 的客户端。升级后，重新连接客户端以使用新版工具。
+- **CLI**　在 Linux 安装目录运行 `./inkflow project list`，Windows 使用 `InkFlow-CLI.exe project list`。无需启动 MCP 服务。
 
-## 用 TSX 设计候选窗
+两个入口共用操作、配置和撤销记录。关闭 AI 管理不会停用已发布的项目。[连接与授权指南](docs/GUIDE.md#自己创作或交给-ai) · [命令行用法](docs/GUIDE.md#通过命令行管理-inkflow)
+
+## 用 Rune 设计候选窗和独立窗口
+
+JS、JSX、TS 和 TSX 均可作为项目入口。[原生 JS 示例](sdk/native.json)直接使用 Rune 组件和共享窗口。AI 可以通过 `project_apply` 发布，再用 `project_launch` 运行独立窗口。候选窗和独立窗口都支持 [自定义 WGSL 片元着色器](sdk/README.md#自定义-gpu-着色器)，可参考[微光示例](sdk/shader.json)。
 
 「月岭」用**同一条路径**定义标签的形状和点击区域。把下面两处 `9` 改成 `0`，斜切标签就会变成矩形，原来切掉的两个角也能点了。
 
@@ -97,7 +99,7 @@ function tag(w: number, h: number) {
 }
 ```
 
-SDK 的 `tile` 接收这条路径。主题可以按 Rune 测出的文字宽度排布候选，也可以随时间绘制动画。修改已安装主题的 `index.tsx`，保存即可热更新。输入核心和平台输入服务负责选词与上屏。Linux 的 IBus 预览使用系统候选窗。
+API 4 的 `chip` 接收这条路径。也可以直接使用 Rune 的布局、滚动列表、富文本和鼠标事件，在同一个候选窗切换视图、调用方案服务和提交文字。主题可以按 Rune 测出的文字宽度排布候选，也可以随时间绘制动画。入口由 `manifest.json` 的 `entry` 指定，保存源码后候选窗会热更新。Rime 负责选词，平台输入服务负责上屏。Linux 的 IBus 预览使用系统候选窗。
 
 [写第一个主题](sdk/README.md#第一个主题) · [内置主题源码](themes/) · [可用的 Rune 绘图接口](source/bindings/generated/API.md)
 
@@ -106,11 +108,11 @@ SDK 的 `tile` 接收这条路径。主题可以按 Rune 测出的文字宽度�
 | 平台 | 状态 | 构建与安装 |
 | --- | --- | --- |
 | Linux x86_64 | Fcitx5 桌面版，另有 IBus 系统候选窗预览 | [Linux 指南](source/linux/README.md) · `bash build.sh` |
-| Windows 11 x64 | 开发预览，含安装程序、托盘、Rune 设置、TSX 主题和 MCP，待实机验收 | [Windows 指南](source/windows/README.md) · [签名与验收](source/windows/release/README.md) · `./build.ps1` |
+| Windows 11 x64 | 开发预览，含安装程序、托盘、Rune 设置、功能插件、MCP 和 CLI，待实机验收 | [Windows 指南](source/windows/README.md) · [签名与验收](source/windows/release/README.md) · `./build.ps1` |
 
 ### Windows 11 x64 预览版
 
-运行 `InkFlow-Windows11-x64-Setup.exe`，从开始菜单打开 InkFlow，按 Win + 空格切换输入法。左击托盘打开 Rune 设置中心，右击可开启登录启动。另提供 ZIP 和 PowerShell 安装脚本。预览版尚未签名，实机验证步骤见 [Windows 指南](source/windows/README.md)。可配置输入偏好、快捷键、词库与主题，也可在「AI 连接」中授权本地 MCP 客户端。MCP 默认关闭。
+运行 `InkFlow-Windows11-x64-Setup.exe`，从开始菜单打开 InkFlow，按 Win + 空格切换输入法。左击托盘打开 Rune 设置中心，右击可开启登录启动。另提供 ZIP 和 PowerShell 安装脚本。预览版尚未签名，实机验证步骤见 [Windows 指南](source/windows/README.md)。可配置输入偏好、快捷键、词库与主题，也可按应用设置预编辑位置。AI 管理默认关闭。
 
 ### Linux 桌面版
 
@@ -162,6 +164,8 @@ bash start.sh
 ```
 
 保存工作后，以普通用户点击「安装输入法」。安装器会备份配置并短暂重启 Fcitx5。注销桌面再登录，从 Fcitx5 菜单选择 **InkFlow**。要显示「月岭」，请在「个性化 → 视觉主题 → 渲染方式」选择「自动」，并确保 GNOME 扩展已连接。
+
+**升级后仍显示旧候选窗？** 本版随包提供第 7 版 GNOME 扩展。在 GNOME Shell 50.1 Wayland 下，更新扩展后需要注销再登录，无需重启电脑。只编辑 Rune 主题时可以直接保存并热更新。[查看当前加载的扩展版本](docs/GUIDE.md#确认-gnome-扩展已更新)
 
 [重装](docs/GUIDE.md#安装与试写) · [卸载](docs/GUIDE.md#卸载与恢复) · [候选窗排查](docs/GUIDE.md#如果没看到候选窗) · [架构与构建](source/README.md) · [实测记录](docs/VERIFICATION.md) · [反馈问题](https://github.com/1797127235/inkflow/issues)
 

@@ -19,13 +19,13 @@
 ## Fcitx5 一次按键如何上屏
 
 1. [Fcitx5 插件](plugin/inkflow.cpp) 根据输入框、应用规则和快捷键处理按键，向 [Rust 核心](../core/src/session.rs) 发送输入事件。
-2. Rust 会话把按键传给随包的 `inkflow-rime`，收到 Rime 预编辑、候选和提交。InkFlow 插入精确命中的词库与短语，保存可见行对应的引擎下标。
+2. Rust 会话把按键传给随包的 `inkflow-rime`。[Lua 译码器](../rime/inkflow_entries.lua)将匹配的词库条目和快捷短语送入 Rime 菜单。Rime 返回预编辑、当前候选页、高亮位置和提交结果。
 3. 选择系统候选时，由 Fcitx5 展示。自绘模式下，[Rune 面板](../ui/src/main.rs) 绘制当前页，[GNOME 扩展](extension/extension.js) 定位并转发点击。
 4. 插件与核心校验焦点、视图和候选令牌后，按引擎下标选词。正文由 Fcitx5 提交给应用。
 
 ## 模块与依赖
 
-- Fcitx5 与 IBus 共用 [离线语音进程](../voice/README.md)。安装包内 `lib/voice/` 包含可执行文件及 CPU 动态库，`resources/voice/` 包含 X-ASR 模型。两者解压后合计约 193 MiB。安装前请保留至少 512 MiB 空间。默认通过 ALSA 录音，听写时使用系统预编辑显示临时文字。Ubuntu 的 PipeWire 或 PulseAudio 桌面使用 `pulseaudio-utils` 提供的 pactl、parec 和 paplay 选择指定输入设备、临时静音和播放提示音。
+- Fcitx5 与 IBus 共用功能插件进程 `lib/inkflow-plugins` 和[音频设备进程](../voice/README.md)。安装包内 `lib/workers/` 包含可执行文件及 CPU 动态库，`resources/voice/` 包含 X-ASR 模型。两者解压后合计约 193 MiB。安装前请保留至少 512 MiB 空间。默认通过 ALSA 录音，听写时使用系统预编辑显示临时文字，Fcitx5 自绘面板还可显示插件的 Rune 视图。Ubuntu 的 PipeWire 或 PulseAudio 桌面使用 `pulseaudio-utils` 提供的 pactl、parec 和 paplay 选择指定输入设备、临时静音和播放提示音。
 
 - [Rime 构建脚本](../rime/prepare.py) 使用固定版本的 Ubuntu 26.04 amd64 软件包和雾凇拼音源码。需要 g++、dpkg-deb 和 Python。构建只解包依赖，无须安装系统 Rime。运行库和许可声明随 `resources/rime/` 分发。
 - [Fcitx5 的 InputMethodEngineV3](https://github.com/fcitx/fcitx5/blob/5.1.19/src/lib/fcitx/inputmethodengine.h) 负责子模式标签和预编辑点击。仅把可映射到原始拼音的 ASCII 位置发送给核心。`INK_CARET` 用 `row` 传原始字母偏移，复用令牌校验。`*-native` 规则只覆盖该应用的候选窗。
@@ -34,29 +34,52 @@
 - `InkFrame.tool` 表示由宿主快捷键发起的日期、计算、Unicode 或拆字输入。翻译器来自随包 Rime 方案。
 - `applications.conf` 的 `renderer` 接受 auto（默认）、native、cpu、gpu，单应用 `rule.<id>=native` 走原生列表。切换时释放上一套画面和 IPC。卸载插件时直接回收子进程，避免重新启用已停止的 Fcitx5 事件循环。
 - `core/src/config.rs` 读取 Store 发布的 `input.conf`。切换方案在下次组词生效。
-- `core/input.h` 和 Rust 帧支持每页 3 至 9 项。候选点击须同时验证焦点、令牌和当前页行号。
+- `core/input.h` 和 Rust 帧支持每页 1 至 32 项。IBus 的系统候选表最多 16 项。候选点击须同时验证焦点、令牌和当前页行号。
 - `desktop/src/lexicon.rs` 保存快捷短语。`inkflow-dict` 在隔离环境处理应用词库范围试打，不直接打开个人学习数据库。
 - [设置中心](../desktop/src/settings/) 使用 Rune 原生控件。默认快捷键来自 [shortcuts.conf](../../app/shortcuts.conf)。Rust 配置层生成 keymap.conf 和 input.conf。插件使用 Fcitx5 Key 与 GlobalConfig 解析按键，保留系统全局绑定。
 - [主题管理](../desktop/src/themes.rs) 基于 [nocturne](../../themes/nocturne/) 生成墨黑、细线和白瓷，负责导入、校验、发布与撤销。
 - `core/` 同时生成静态库和动态库。通过匿名管道连接 [Rime 工作进程](../rime/main.cpp)，进程只接收本机请求。
-- 无痕与预览使用禁用用户词库的方案，启用学习时在 `inkflow-user/rime/` 记录用户词频。关闭学习保留数据。
-- `core/src/session.rs` 管理预编辑、局部选词、翻页和候选映射。候选文本仅在显示和提交时按输出设置转换繁简。
-- plugin/lookup.cpp 逐行使用同一输入核心，ui/src/studio.rs 使用相同 TSX 和真实字体测量，返回 RGBA 和点击区域。
+- 无痕与预览使用禁用用户词库的方案，启用学习时，内置方案在 `inkflow-user/rime/` 记录用户词频，个人方案使用 `inkflow-user/rime-learning/<learning_id>/`。关闭学习保留数据。
+- `core/src/session.rs` 管理预编辑、局部选词、翻页和候选映射。繁简转换由 Rime 方案中的 OpenCC 过滤器处理。
+- plugin/lookup.cpp 逐行使用同一输入核心，ui/src/studio.rs 使用同一套 Rune 界面项目和真实字体测量，返回 RGBA 和点击区域。
 - `plugin/applications.h` 根据应用标识和字段类型选择输入模式。Fcitx5 从 `program()` 和 `capabilityFlags()` 取值，IBus 从焦点事件和输入用途取值。设置中心发布 `inkflow-studio/applications.conf`，两个入口分别维护 `modes.conf` 中的应用语言记忆。重获焦点或字段类型变化时丢弃上一段预编辑和临时上下文。
 - `plugin/inkflow.cpp` 管理 Fcitx5 焦点、按键、系统上屏和候选窗通信。
 - 经 Fcitx5 的 IBus 前端输入时，在更新预编辑前记录当前行的插入位置。横向滚动时不跟随越界的拼音末尾。换行、缩放、切换输入框或结束组词时重新定位。
 - 自动模式先启动 Rune CPU。主题有动画、声明需要 GPU 或 CPU 绘制失败时，渲染进程请求切换。新进程在独立缓冲区完成预热后接管当前页，旧进程退出。手动模式固定后端。
 - ui/src/main.rs 是独立的 Rune 渲染进程。Fcitx5 经 SOCK_SEQPACKET 发送当前页，「Rune 静态」模式用 Rune 的 CpuPainter、Scene 和文字图集直接绘制，转换预乘 BGRA 为 RGBA。「Rune 动画」模式保留 GPU 离屏绘制和回读。两者都使用三个 memfd 槽位。D-Bus 传递文件描述符、帧号、锚点和点击区域。Shell 异步读出本帧并上传纹理。「系统候选」模式不启动渲染进程。
-- [ui/src/theme.rs](../ui/src/theme.rs) 处理磁盘主题、试排、热替换与回退。ui/src/join.rs 负责文字与候选布局，将 Rune 轮廓按奇偶规则转换为水平命中条。ui/src/generated.rs 是本版已生成的绑定快照。[SDK](../../sdk/README.md) 包含 TypeScript 声明与运行时工具。[themes](../../themes/) 下的 12 套横排主题和 4 套实验主题会随程序安装。[docs/themes](../../docs/themes/) 中的 6 个 JSON 是供用户手动导入的示例，打包时随文档复制，不注册为内置主题。构建时嵌入 SDK 与兜底的素笺，正常使用时从安装目录读取主题。
-- extension/ 是正式 GNOME Shell 扩展，只负责展示、定位和转发选词意图。Fcitx5 核对当前输入上下文、视图和引擎修订号后调用 commitString。
+- [ui/src/theme.rs](../ui/src/theme.rs) 处理磁盘主题、试排、热替换与回退。ui/src/join.rs 将页面交给 Rune 布局和分发指针事件，组合原生交互区域和异形轮廓。ui/src/interaction.rs 把脚本命令和 Promise 连接到当前输入会话。ui/src/generated.rs 是本版已生成的绑定快照。[SDK](../../sdk/README.md) 包含 TypeScript 声明与运行时工具。[themes](../../themes/) 下的 12 套横排主题和 4 套实验主题会随程序安装。[docs/themes](../../docs/themes/) 中的 6 个 JSON 是供用户手动导入的示例，打包时随文档复制，不注册为内置主题。构建时嵌入 SDK 与兜底的素笺，正常使用时从安装目录读取主题。
+- extension/ 是正式 GNOME Shell 扩展，负责展示、定位和转发指针事件。Rune 处理控件交互，主题调用会话操作。Fcitx5 核对当前输入上下文、视图和引擎修订号后调用 commitString。
 - Rune 与 PsychoScript 使用 pins.json 指定的提交。prepare.py 取对应 GitHub 源码归档，校验 Git 提交标识，将 Rune 清单中的 PsychoScript 依赖改为本地路径。仓库为 [Rune](https://github.com/anomalyco/rune) 与 [PsychoScript](https://github.com/anomalyco/psychoscript)。
 
+## 更新桌面程序、CLI 和 MCP
+
+安装目录默认为 `${XDG_DATA_HOME:-$HOME/.local/share}/inkflow`。CLI、MCP 和输入法工作进程各自加载程序文件，升级后的生效时机不同。
+
+| 入口 | 从安装目录加载 | 更新后何时生效 |
+| --- | --- | --- |
+| Fcitx5 | `lib/libinkflow.so`、`lib/libinkflow_core.so` 和可用的硬件优化版本 | Fcitx5 重启后重新加载。面板与插件宿主由它按需启动 |
+| 设置中心 | `lib/inkflow-settings` | 关闭已打开的设置窗口，再重新打开 |
+| CLI | `inkflow` 指向 `lib/inkflow-cli` | 下一次执行命令时加载。安装目录之外能否直接使用 `inkflow` 取决于本机 PATH |
+| MCP | `mcp.sh` 经 `scripts/mcp.sh` 启动 `lib/inkflow-mcp` | 在每个已连接的客户端重新连接服务或重启客户端。只重启 Fcitx5 不会替换这些进程 |
+
+同一版本号可能对应不同的本地构建。判断客户端是否取得新接口，可对照它返回的 `project_sdk` 和实际加载的可执行文件。插件目录和资源在独立的 `inkflow-studio` 目录，详见[存储布局](../README.md#功能插件)。GNOME 扩展由 Shell 加载，更新方法见下节。
+
 ## 性能与故障处理
+
+### GNOME 扩展升级
+
+[独立窗口](../ui/src/window_wayland.rs)使用 Rune 的 Wayland 表面和 D-Bus 连接。[Shell 扩展](extension/windows.js)对 ConfigureWindow 单独核对总线发送进程、窗口 PID 与实例标识，按需调用 Mutter 的定位、置顶及窗口列表接口。只处理请求进程自己的窗口。这个入口不需要候选令牌，也没有候选提交权。桌面拒绝请求或尚未载入扩展时，查看 `window(surface,"state").desktop`。窗口可使用 Rune 的系统拖动区，Wayland 不保证交互时保持原焦点。
+
+[扩展清单](extension/metadata.json)的版本号与 [Rune 界面 API](../bindings/spec/protocol.json) 分别维护，本版分别为 7 和 4。[Fcitx5 插件](plugin/inkflow.cpp)通过 D-Bus 的 `Bind` 发送共享内存文件描述符，[扩展](extension/extension.js)按槽位大小和数量校验缓冲区。更新共享内存布局时，插件、面板和扩展必须一起更新。
+
+在 GNOME Shell 50.1 Wayland 上，替换磁盘文件后，当前会话可能继续运行旧扩展。按[使用指南](../../docs/GUIDE.md#确认-gnome-扩展已更新)核对加载版本，并在注销重登后检查 `ready` 和 `bound`。渲染进程可以先于扩展连接就绪。只有两项均为 1，才能确认候选窗链路已连接。[实机记录](../../docs/VERIFICATION.md#linux-桌面连接检查)
+
+### 运行与恢复
 
 - `source/linux/build.sh` 将同一 Cargo.lock 和同一组功能分别编译为基础版和 `glibc-hwcaps/x86-64-v3/libinkflow_core.so`。两个入口的 RUNPATH 都是 `$ORIGIN`，随包保留整个 lib 目录。处理器不具备 v3 指令时由 glibc 使用基础版。安装包不依赖构建机的 CPU 型号。
 - 普通输入框激活时预备当前配置的会话。清空组合时复用会话，切换输入框和无痕状态时销毁旧上下文。
 - Fcitx5 事件循环只允许一帧处于绘制或提交状态，并保留最新待绘页。用视图序号丢弃过期结果。绘制停滞 220 ms 或工作进程启动超出 8 秒后回退，自动重启间隔从 250 ms 递增到 8 秒。扩展不可用时保留原生候选。隐藏时通过 `H` 停止动画并清除当前页。空闲约 30 秒后释放空闲 Rime 会话，通过 `I` 释放临时画布或 GPU 回读缓冲。渲染进程、主题和 Shell 连接保持就绪。恢复连接或收到有效光标矩形时，插件只为当前仍有焦点的输入上下文重新发布最新候选。备用候选由 Fcitx5 管理，不拼入正文预编辑。
-- `ui/src/surface.rs` 在 Rune 的 `render_runtime_to_offscreen_with` 中按 384、768 或 1152 的宽度复用 `rune_staging::Readback`，映射后逐行写入共享内存。`ui/src/watch.rs` 用 inotify 和套接字共同等待，发生变化后合并 50 ms 内的通知。订阅不可用时每秒检查一次。
+- `ui/src/surface.rs` 在 Rune 的 `render_runtime_to_offscreen_with` 中按实际视口分配并按需扩展 `rune_staging::Readback`，映射后逐行写入共享内存。`ui/src/watch.rs` 用 inotify 和套接字共同等待，发生变化后合并 50 ms 内的通知。订阅不可用时每秒检查一次。
 - `plugin/health.h` 保存两个 128 项耗时环形缓冲和计数器。`desktop/src/health.rs` 通过会话 D-Bus 的 `org.inkflow.Diagnostics` 调用 `Status` 和 `RestartPanel`。百分位和进程 PSS 按需计算。点击和选词仍只接受已绑定的 GNOME Shell 发送的请求。
 
 ## 从源码重新构建
@@ -68,7 +91,7 @@
 | `bash build.sh` | 准备 Rime、词库和语音模型，编译所有组件，更新根目录 `lib/`，生成并校验安装包 | `build/InkFlow-<版本>-Ubuntu26.04-x86_64.tar.gz` |
 | `bash source/linux/build.sh` | 编译以下两组程序 | `source/linux/build/` |
 | `bash source/linux/build.sh plugin` | 两种 CPU 目标的输入核心、词典工具、Fcitx5 插件、可选的 IBus 引擎和查词工具 | `source/linux/build/` |
-| `bash source/linux/build.sh ui` | Rune 候选窗、设置中心、配置工具与 MCP 服务 | `source/linux/build/` |
+| `bash source/linux/build.sh ui` | Rune 候选窗、设置中心、配置工具、CLI 与 MCP 服务 | `source/linux/build/` |
 
 插件默认查找 `/usr/include/Fcitx5`。可用 `FCITX_HEADERS` 指定包含 Core、Config、Utils、Module 的目录。核心使用 Cargo 的 `release` 配置，面板和桌面程序共用 `prototype` 配置。
 

@@ -17,6 +17,7 @@ struct ThemeTarget {
     studio: bool,
     key: String,
     marker: String,
+    replace: bool,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -37,6 +38,19 @@ impl ThemeTarget {
 
     fn rollback(&self, store: &Store) -> Result<()> {
         let dir = self.dir(store)?;
+        let previous = dir.with_file_name(format!("{}.previous", self.marker));
+        if self.replace && previous.try_exists()? {
+            if dir.try_exists()? {
+                ensure!(
+                    dir.symlink_metadata()?.is_dir()
+                        && read(&dir.join(".publication"), 64)? == self.marker,
+                    "主题恢复冲突"
+                );
+                fs::rename(&dir, dir.with_file_name(&self.marker))?;
+            }
+            fs::rename(previous, dir)?;
+            return Ok(());
+        }
         if !dir.try_exists()? || !dir.symlink_metadata()?.is_dir() { return Ok(()); }
         let marker = dir.join(".publication");
         if !marker.try_exists()? || read(&marker, 64)? != self.marker { return Ok(()); }
@@ -54,11 +68,29 @@ impl Publication {
     pub(super) fn text(&mut self, name: &'static str, text: String) {
         self.files.insert(name, text);
     }
-    pub(super) fn theme(&mut self, studio: bool, key: &str, staging: tempfile::TempDir) -> Result<()> {
-        let marker = staging.path().file_name().and_then(|s| s.to_str())
-            .context("无效主题暂存目录")?.to_owned();
+    pub(super) fn theme(
+        &mut self,
+        studio: bool,
+        key: &str,
+        staging: tempfile::TempDir,
+        replace: bool,
+    ) -> Result<()> {
+        let marker = staging
+            .path()
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("无效主题暂存目录")?
+            .to_owned();
         put(&staging.path().join(".publication"), &marker)?;
-        self.themes.push((staging, ThemeTarget { studio, key: key.to_owned(), marker }));
+        self.themes.push((
+            staging,
+            ThemeTarget {
+                studio,
+                key: key.to_owned(),
+                marker,
+                replace,
+            },
+        ));
         Ok(())
     }
     pub(super) fn json(&mut self, name: &'static str, value: &V) {
@@ -88,8 +120,8 @@ impl Store {
         let valid = match name {
             "ai-history.json" => v.as_array().is_some_and(|rows| rows.iter().all(|row|
                 row["before"].is_object() && row["after"].is_object())),
-            "ai.json" => v.as_object().is_some_and(|map| map.iter().all(|(k, value)|
-                (k == "enabled" || SCOPES.contains(&k.as_str())) && value.is_boolean())),
+            // Store::permissions selects only registered scopes from this boolean map.
+            "ai.json" => v.as_object().is_some_and(|map| map.values().all(V::is_boolean)),
             "selection.json" => v.as_str().is_some_and(themes::id),
             _ => v.is_object(),
         };
@@ -99,8 +131,8 @@ impl Store {
 
     fn target(&self, name: &str) -> Result<PathBuf> {
         Ok(match name {
-            "rime.json" | "packs.json" | "pack-scopes.json" | "selection.json" |
-            "settings.json" | "keymap.json" | "vocabulary.txt" | "applications.json" |
+            "extensions.json" | "rime.json" | "packs.json" | "pack-scopes.json" | "selection.json" |
+            "preferences.json" | "bindings.json" | "vocabulary.txt" | "applications.json" |
             "applications.conf" | "ai-history.json" => self.home.join(name),
             #[cfg(windows)]
             "keys" => self.home.join("keys.conf"),
@@ -178,6 +210,18 @@ impl Store {
         let publish = || -> Result<()> {
             for (stage, target) in staged.iter().zip(&record.themes) {
                 let dest = target.dir(self)?;
+                if target.replace {
+                    ensure!(
+                        target.key.starts_with("studio-") && dest.symlink_metadata()?.is_dir(),
+                        "个人主题目录已变化"
+                    );
+                    let previous = dest.with_file_name(format!("{}.previous", target.marker));
+                    ensure!(
+                        !previous.try_exists()? && !previous.is_symlink(),
+                        "主题暂存路径冲突"
+                    );
+                    fs::rename(&dest, previous)?;
+                }
                 ensure!(!dest.try_exists()? && !dest.is_symlink(), "主题已存在");
                 fs::rename(stage.path(), dest)?;
             }
@@ -192,6 +236,10 @@ impl Store {
         for theme in &record.themes {
             if let Ok(dest) = theme.dir(self) {
                 let _ = fs::remove_file(dest.join(".publication"));
+                if theme.replace {
+                    let previous = dest.with_file_name(format!("{}.previous", theme.marker));
+                    let _ = fs::remove_dir_all(previous);
+                }
             }
         }
         self.notify();

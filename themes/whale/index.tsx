@@ -1,4 +1,4 @@
-import {theme,art,draw,rounded,tile,sticker} from "../../sdk/sdk"
+import {collection,pager,art,draw,rounded,chip,sticker} from "../../sdk/sdk"
 import type {Frame} from "../../sdk/sdk"
 
 // The original DeepSeek mascot is by Dejavu Moe. See manifest.json.
@@ -74,20 +74,19 @@ function pose(s:Frame){
   return resting(age)
 }
 
-export default theme(s=>{
+export default collection(s=>{
   const top=59
   let x=6
   const tiles=s.items.map(c=>{
     const left=x, w=Math.ceil(c.width)+22
     x+=w+1
-    return tile(c,left,top+5,w,36,rounded(w,36,7),
+    return chip(c,left,top+5,w,36,rounded(w,36,7),
       c.selected?"#DBEBFF":"#00000000",c.selected?"#163D95":"#172442",
       c.selected?"#205ED0":"#587DB6")
   })
   const width=Math.max(96,x+5)
-  // Match the host's 64 × 64 commit overlay, 10 px from the right.
   return <box w={width} h={s.height}>
-    <imeFrame frameWidth={width}/>
+    {pager(s,width)}
     {art(width,s.height,[
       draw.roundedRect([1,top+2,width-2,46],10,"#364C782C"),
       draw.roundedRect([0,top,width,46],10,"#B5C9E5"),

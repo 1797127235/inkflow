@@ -1,5 +1,8 @@
 # InkFlow 全仓架构审计
 
+> 这是重写前的审计记录。文中工具名、文件位置与限制仅描述审计时的版本。当前源码去留、接口和边界见[运行架构](plan.md)、[Rune 项目接口](../sdk/README.md)和[Rime 接口](../source/rime/SDK.md)。
+
+
 ## 重构进展
 
 2026-12-29 · 本表逐项对应原报告的 63 个编号。A 组 6 项，B 组 8 项，C 组 12 项，D 组 8 项，E 组 10 项，F 组 10 项，G 组 9 项。每行给出当前行为和可追溯的源码入口。下方保留原始审计证据。
@@ -53,7 +56,7 @@
 
 | 编号 | 处理 | 当前行为及依据 |
 | --- | --- | --- |
-| D1 | 本轮修改 | [Windows 主题命令](../source/windows/installer/Theme.ps1)、设置中心及 MCP 进入[同一发布入口](../source/desktop/src/themes.rs)。导入禁止覆盖，同一主题再次选择也能补齐保存与运行选择。 |
+| D1 | 本轮修改 | [共享项目命令](../source/desktop/src/operations.rs)、设置中心及 MCP 进入[同一发布入口](../source/desktop/src/themes.rs)。导入禁止覆盖，同一主题再次选择也能补齐保存与运行选择。 |
 | D2 | 已有实现 | 删除默认主题字符串替换和 theme_style 专用工具。AI 通过[主题读写接口](../source/desktop/src/bin/inkflow-mcp.rs)修改 Rune 源码。 |
 | D3 | 本轮修改 | [主题包入口](../source/desktop/src/themes.rs)统一读取命令行和设置中心导入文件。资源、模块、清单、大小限制由[共用规则](../source/ui/src/assets.rs)解释。 |
 | D4 | 已有实现 | [主题存储](../source/desktop/src/themes.rs)只保留可恢复源码、运行副本及选择，停止写入无人读取的 applied 和 night 快照。旧文件保持原位。 |
@@ -214,14 +217,14 @@ InkFlow 的目标是让用户日常打字顺手，候选窗好看，并能让 AI
 | C11 删除被丢弃的权重计算 | [lexicon.rs L67](../source/desktop/src/lexicon.rs#L67) 解析并裁剪 `weight`，[collections.rs L121](../source/desktop/src/collections.rs#L121) 明确不保留权重。轻量词包导入可以识别三列格式并明示忽略权重，删除无消费者的赋值。需要真实词频时使用 Rime 词典路径。保留对不支持行的拒绝，不能把它们当成普通词条 |
 | C12 保留备份、补丁及授权的差异 | [lib.rs L425](../source/desktop/src/lib.rs#L425) 是按授权导出，[lib.rs L790](../source/desktop/src/lib.rs#L790) 是完整设置分组替换，[inkflow-mcp.rs L187](../source/desktop/src/bin/inkflow-mcp.rs#L187) 是局部修改。设置备份并不包含个人方案目录、主题源码和学习库。明确导出范围，不把“完整设置”扩大成全部个人数据，不能为统一接口把私有内容塞进 MCP |
 
-**权限是边界，不能随代码一起合并。** [inkflow-mcp.rs L196](../source/desktop/src/bin/inkflow-mcp.rs#L196) 的通用工具已经能列出、读取、预览、写入、切换及移除个人方案。保留 `rime_programs` 与主题、普通设置、词库的独立授权。[programs.rs L607](../source/desktop/src/programs.rs#L607) 在锁外编译后再次检查权限、资源和版本，这一步有实际作用。`preview_token` 证明请求参数一致，不能据此推断用户亲自阅读了预览。
+**权限是边界，不能随代码一起合并。** [inkflow-mcp.rs L196](../source/desktop/src/bin/inkflow-mcp.rs#L196) 的通用工具已经能列出、读取、预览、写入、切换及移除个人方案。当前实现中，Rime 方案与 Lua 脚本随 MCP 服务开启，主题、普通设置和词库仍分别授权。[programs.rs L607](../source/desktop/src/programs.rs#L607) 在锁外编译后再次检查权限、资源和版本，这一步有实际作用。`preview_token` 证明请求参数一致，不能据此推断用户亲自阅读了预览。
 
 ## D　Rune、主题管理和渲染
 
 ### D1　Windows 有两条主题导入和激活路径　·　已确认冲突
 
 - 设置中心和 MCP 走 [themes.rs L56](../source/desktop/src/themes.rs#L56) 的 `unpack`、[themes.rs L355](../source/desktop/src/themes.rs#L355) 的 `switch_theme`，通过 `Store` 持锁校验，选择时维护 `active` 和 `selection.json`。
-- [Theme.ps1 L4](../source/windows/installer/Theme.ps1#L4) 直接调用 Panel。[main.rs L66](../source/windows/panel/main.rs#L66) 又拆一次主题包、验证、创建目录并写文件。[main.rs L119](../source/windows/panel/main.rs#L119) 单独写 `active` 和通知文件，没有经过同一把 Store 锁，也没有同步 `selection.json`。此时运行选择与保存选择可能不同。Linux 的 [inkflow-config.rs L26](../source/desktop/src/bin/inkflow-config.rs#L26) 确实有恢复时读取 `selection.json` 的路径，不能把这个文件当死数据删掉。
+- 已删除的 Theme.ps1 直接调用 Panel。[main.rs L66](../source/windows/panel/main.rs#L66) 又拆一次主题包、验证、创建目录并写文件。[main.rs L119](../source/windows/panel/main.rs#L119) 单独写 `active` 和通知文件，没有经过同一把 Store 锁，也没有同步 `selection.json`。此时运行选择与保存选择可能不同。Linux 的 [inkflow-config.rs L26](../source/desktop/src/bin/inkflow-config.rs#L26) 确实有恢复时读取 `selection.json` 的路径，不能把这个文件当死数据删掉。
 
 **合并到 Store**。保留命令行按指定 ID 导入、禁止覆盖、列出和选择的能力。让命令行调用同一份本地管理代码，Panel 保留加载、校验渲染和绘制。删除 Panel 的独立发布与激活实现。Windows 构建当前只打包 Settings、MCP 等程序，不能假定 Linux 的配置命令已经随 Windows 发货。
 

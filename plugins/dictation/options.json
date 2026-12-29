@@ -1,0 +1,8 @@
+{
+  "device": {"title":"输入设备","type":"device","default":"auto"},
+  "punctuation": {"title":"标点展示","type":"string","enum":["all","trim","space"],"labels":{"all":"保留所有标点","trim":"句末不加标点","space":"空格代替标点"},"default":"all"},
+  "preview": {"title":"边说边显示","type":"boolean","default":true},
+  "review": {"title":"松开后先编辑确认","type":"boolean","default":false},
+  "cue": {"title":"录音提示音","type":"boolean","default":true},
+  "mute": {"title":"录音时静音其他声音","type":"boolean","default":false}
+}

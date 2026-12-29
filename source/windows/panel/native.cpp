@@ -12,15 +12,32 @@ void NativePanel::hide() {
     font = nullptr;
 }
 
+// Frame.caret is already a UTF-16 offset, converted by the input service.
+static std::wstring readingText(const Frame &page) {
+    auto text = page.display;
+    if (page.caret < text.size()) text.insert(page.caret, 1, L'│');
+    return L"  " + text + L"  ";
+}
+
+void NativePanel::showReading(HWND owner, RECT anchor, const Frame &page) {
+    if (page.panelPreedit) showText(owner, anchor, readingText(page));
+    else hide();
+}
+
 void NativePanel::show(HWND owner, RECT anchor, const Frame &page) {
-    if (!owner || page.words.empty()) {
+    if (!owner || (page.words.empty() && page.display.empty())) {
         hide();
         return;
     }
-    std::wstring text;
+    if (page.words.empty()) {
+        showText(owner, anchor, page.panelPreedit ? readingText(page) : page.display);
+        return;
+    }
+    std::wstring text = page.panelPreedit ? readingText(page) + page.status : page.status;
     for (size_t i = 0; i < page.words.size(); ++i) {
         text += i == page.selected ? L"  【" : L"   ";
         text += std::to_wstring(i + 1) + L". " + page.words[i];
+        if (!page.annotations[i].empty()) text += L"  " + page.annotations[i];
         if (i == page.selected)
             text += L"】";
     }

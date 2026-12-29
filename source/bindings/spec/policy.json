@@ -52,13 +52,13 @@
     }
   },
   "limits": {
-    "operations": 128,
-    "verbs": 256,
-    "points": 1024,
+    "operations": 2048,
+    "verbs": 8192,
+    "points": 32768,
     "coord": 4096,
     "stroke": 64,
-    "text_bytes": 1024,
-    "font_max": 128
+    "text_bytes": 8192,
+    "font_max": 512
   },
   "nodes": {
     "imeCanvas": {

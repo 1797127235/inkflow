@@ -15,6 +15,7 @@
 #include <iostream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #ifdef _WIN32
 #include <fcntl.h>
@@ -39,7 +40,14 @@ static void field(const std::string &value) {
     std::cout.write(value.data(), value.size());
 }
 
-static void frame(RimeSessionId id, bool handled, uint32_t limit) {
+static std::string property(RimeSessionId id, const char *name) {
+    std::array<char, 8192> buffer{};
+    if (!api->get_property(id, name, buffer.data(), buffer.size())) return {};
+    buffer.back() = 0;
+    return buffer.data();
+}
+
+static void frame(RimeSessionId id, bool handled) {
     RIME_STRUCT(RimeCommit, commit);
     RIME_STRUCT(RimeContext, ctx);
     number(handled);
@@ -53,20 +61,40 @@ static void frame(RimeSessionId id, bool handled, uint32_t limit) {
     if (api->get_context(id, &ctx)) {
         field(ctx.composition.preedit ? ctx.composition.preedit : "");
         number(ctx.composition.cursor_pos);
+        number(ctx.composition.sel_start);
+        number(ctx.composition.sel_end);
+        field(ctx.commit_text_preview ? ctx.commit_text_preview : "");
+        const auto &menu = ctx.menu;
+        number(menu.page_size);
+        number(menu.page_no);
+        number(menu.is_last_page);
+        number(menu.num_candidates ? menu.highlighted_candidate_index : 0);
+        field(menu.select_keys ? menu.select_keys : "");
+        number(menu.num_candidates);
+        for (int i = 0; i < menu.num_candidates; ++i) {
+            field(ctx.select_labels && ctx.select_labels[i] ? ctx.select_labels[i] : "");
+            field(menu.candidates[i].text);
+            field(menu.candidates[i].comment ? menu.candidates[i].comment : "");
+        }
         api->free_context(&ctx);
     } else {
         field("");
         number(0);
+        number(0);
+        number(0);
+        field("");
+        number(0);
+        number(0);
+        number(1);
+        number(0);
+        field("");
+        number(0);
     }
-    RimeCandidateListIterator it{};
-    if (limit && api->candidate_list_begin(id, &it)) {
-        while (limit-- && api->candidate_list_next(&it)) {
-            number(it.index + 1);
-            field(it.candidate.text);
-        }
-        api->candidate_list_end(&it);
-    }
-    number(0);
+    field(property(id, "inkflow_actions"));
+    field(property(id, "inkflow_status"));
+    auto request = property(id, "inkflow_request");
+    field(request);
+    if (!request.empty()) api->set_property(id, "inkflow_request", "");
 }
 
 // A broken extension must not block the input host on a pipe forever.
@@ -89,32 +117,19 @@ static void watch() {
 
 // Resolve tools from the deployed schema. Missing components never inject text.
 static bool tool(RimeSessionId id, uint32_t action) {
-    const char *component, *path;
-    switch (action) {
-    case INK_UNICODE:
-        component = "lua_translator@*unicode";
-        path = "recognizer/patterns/unicode";
-        break;
-    case INK_EXPRESSION:
-        component = "lua_translator@*calc_translator";
-        path = "calculator/prefix";
-        break;
-    case INK_DATE:
-        component = "lua_translator@*date_translator";
-        path = "date_translator/date";
-        break;
-    case INK_CHAIZI:
-        component = "table_translator@radical_lookup";
-        path = "radical_lookup/prefix";
-        break;
-    default:
-        return false;
-    }
+    const auto key = "inkflow/tools/" + std::to_string(action) + "/";
     char schema[128]{};
     RimeConfig cfg{};
     if (!api->get_current_schema(id, schema, sizeof(schema)) ||
         !api->schema_open(schema, &cfg)) return false;
-    bool found = false;
+    auto setting = [&](const char *name) -> std::string {
+        const auto text = api->config_get_cstring(&cfg, (key + name).c_str());
+        return text ? text : "";
+    };
+    auto component = setting("component");
+    auto path = setting("path");
+    auto prefix = setting("prefix");
+    bool found = component.empty();
     RimeConfigIterator it{};
     if (api->config_begin_list(&it, &cfg, "engine/translators")) {
         while (api->config_next(&it)) {
@@ -126,14 +141,15 @@ static bool tool(RimeSessionId id, uint32_t action) {
         }
         api->config_end(&it);
     }
-    const auto value = api->config_get_cstring(&cfg, path);
-    std::string prefix = found && value ? value : "";
-    api->config_close(&cfg);
-    if (action == INK_UNICODE) {
-        // The packaged unicode.lua reads one literal after the leading ^.
-        if (prefix.size() < 2 || prefix[0] != '^') return false;
-        prefix = prefix.substr(1, 1);
+    if (!path.empty()) {
+        const auto value = api->config_get_cstring(&cfg, path.c_str());
+        prefix = value ? value : "";
     }
+    if (setting("extract") == "initial") {
+        prefix = prefix.size() >= 2 && prefix[0] == '^' ? prefix.substr(1, 1) : "";
+    }
+    api->config_close(&cfg);
+    if (!found) return false;
     if (prefix.empty() || prefix.size() > 32 ||
         prefix.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != std::string::npos)
         return false;
@@ -142,6 +158,7 @@ static bool tool(RimeSessionId id, uint32_t action) {
 
 static int serve(bool personal) {
     std::unordered_map<uint32_t, RimeSessionId> sessions;
+    std::unordered_set<uint32_t> completed;
     std::array<uint32_t, RIME_WIRE_REQUEST_WORDS> request{};
     number(RIME_WIRE_READY);
     std::cout.flush();
@@ -149,11 +166,11 @@ static int serve(bool personal) {
         if (personal) deadline = 0;
         if (!std::cin.read(reinterpret_cast<char *>(request.data()), sizeof(request))) break;
         if (personal) deadline = now_ms() + 1500;
-        auto [slot, op, arg, flags, limit] = request;
-        if (!slot || limit > RIME_WIRE_MAX_CANDIDATES) return 2;
+        auto [slot, op, arg, flags, scopes] = request;
+        if (!slot || (op != RIME_OP_OPEN && scopes)) return 2;
         auto &id = sessions[slot];
         if (op == RIME_OP_OPEN) {
-            if (id || !arg || arg > RIME_WIRE_MAX_SCHEMA_BYTES || flags > 1 || limit) return 2;
+            if (id || !arg || arg > RIME_WIRE_MAX_SCHEMA_BYTES || flags > 15) return 2;
             std::string schema(arg, '\0');
             if (!std::cin.read(schema.data(), arg) ||
                 schema.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos) return 2;
@@ -163,27 +180,58 @@ static int serve(bool personal) {
                         schema != current) && !api->select_schema(id, schema.c_str()))) return 3;
             api->set_option(id, "ascii_mode", false);
             api->set_option(id, "ascii_punct", flags & 1);
+            if (flags & 2) api->set_option(id, "traditionalization", (flags & 4) != 0);
+            api->set_option(id, "inkflow_phrases", (flags & 8) != 0);
+            api->set_property(id, "inkflow_sources", std::to_string(scopes).c_str());
             number(RIME_WIRE_READY);
         } else if (!id) return 2;
         else if (op == RIME_OP_CLOSE) {
             api->destroy_session(id);
             sessions.erase(slot);
+            completed.erase(slot);
             number(RIME_WIRE_READY);
         } else {
             bool handled = true;
+            if (op != RIME_OP_RESULT && op != RIME_OP_HIGHLIGHT && op != RIME_OP_PAGE && completed.erase(slot))
+                api->set_property(id,"inkflow_result","");
             switch (op) {
+            case RIME_OP_DISPATCH: {
+                if (!arg || arg > RIME_WIRE_MAX_FIELD_BYTES) return 2;
+                std::string action(arg, '\0');
+                if (!std::cin.read(action.data(), arg)) return 2;
+                api->set_property(id, "inkflow_action", action.c_str());
+                api->set_property(id, "inkflow_action", "");
+                break;
+            }
+            case RIME_OP_RESULT: {
+                if (!arg || arg > RIME_WIRE_MAX_FIELD_BYTES) return 2;
+                std::string data(arg, '\0');
+                if (!std::cin.read(data.data(), arg)) return 2;
+                completed.insert(slot);
+                api->set_property(id, "inkflow_result", data.c_str());
+                break;
+            }
             case RIME_OP_KEY: handled = api->process_key(id, arg, flags); break;
             case RIME_OP_SELECT: handled = api->select_candidate(id, arg); break;
             case RIME_OP_CLEAR: api->clear_composition(id); break;
             case RIME_OP_CARET: api->set_caret_pos(id, arg); break;
             case RIME_OP_ASCII_PUNCT: api->set_option(id, "ascii_punct", arg); break;
-            case RIME_OP_READ: break; // read a longer prefix for pagination
+            case RIME_OP_HIGHLIGHT: handled = api->highlight_candidate(id, arg); break;
+            case RIME_OP_PAGE: handled = api->change_page(id, arg != 0); break;
             case RIME_OP_DELETE: handled = api->delete_candidate(id, arg); break;
             case RIME_OP_COMMIT: handled = api->commit_composition(id); break;
             case RIME_OP_TOOL: handled = tool(id, arg); break;
             default: return 2;
             }
-            frame(id, handled, limit);
+            if (op != RIME_OP_RESULT && op != RIME_OP_HIGHLIGHT && op != RIME_OP_PAGE && op != RIME_OP_ASCII_PUNCT) {
+                auto raw = api->get_input(id);
+                if (!raw || !*raw) {
+                    if (completed.erase(slot)) api->set_property(id,"inkflow_result","");
+                    for (const auto key : {"inkflow_status","inkflow_actions","inkflow_request"})
+                        if (!property(id,key).empty()) api->set_property(id,key,"");
+                }
+            }
+            frame(id, handled);
         }
         if (!std::cout.flush()) return 4;
     }

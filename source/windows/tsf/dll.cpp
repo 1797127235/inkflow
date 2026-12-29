@@ -33,32 +33,11 @@ HRESULT registerCom(const wchar_t *file) {
     return HRESULT_FROM_WIN32(rc);
 }
 
-HRESULT registerProfile(ITfInputProcessorProfiles *profiles, const wchar_t *file, ULONG len) {
-    ComPtr<ITfInputProcessorProfileMgr> mgr;
-    auto hr = profiles->QueryInterface(IID_PPV_ARGS(mgr.GetAddressOf()));
-    if (SUCCEEDED(hr))
-        hr = mgr->RegisterProfile(tipId, language, profileId, name, ARRAYSIZE(name) - 1,
-                                  file, len, 0, nullptr, 0, TRUE, 0);
-    // Some TSF implementations expose the manager but lack the combined operation.
-    if (hr != E_NOINTERFACE && hr != E_NOTIMPL)
-        return hr;
-    hr = profiles->Register(tipId);
-    if (FAILED(hr))
-        return hr;
-    hr = profiles->AddLanguageProfile(tipId, language, profileId, name, ARRAYSIZE(name) - 1,
-                                      file, len, 0);
-    // AddLanguageProfile alone can leave a registered but disabled profile
-    // on the legacy API. Match RegisterProfile(..., TRUE, ...) without
-    // activating the composition service or replacing the default IME.
-    if (SUCCEEDED(hr))
-        hr = profiles->EnableLanguageProfile(tipId, language, profileId, TRUE);
-    if (FAILED(hr))
-        profiles->Unregister(tipId);
-    return hr;
-}
+// GUID_TFCAT_TIPCAP_UIELEMENTENABLED is missing from the MinGW SDK.
+constexpr GUID uiElementEnabled{0x49d2f9cf,0x1f5e,0x11d7,{0xa6,0xd3,0x00,0x06,0x5b,0x84,0x43,0x5c}};
 
 HRESULT change(bool install) {
-    ComPtr<ITfInputProcessorProfiles> profiles;
+    ComPtr<ITfInputProcessorProfileMgr> profiles;
     ComPtr<ITfCategoryMgr> categories;
     auto hr = CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
                                IID_PPV_ARGS(profiles.GetAddressOf()));
@@ -69,12 +48,13 @@ HRESULT change(bool install) {
     if (FAILED(hr))
         return hr;
     if (!install) {
+        auto ui = categories->UnregisterCategory(tipId, uiElementEnabled, tipId);
         auto category = categories->UnregisterCategory(tipId, GUID_TFCAT_TIP_KEYBOARD, tipId);
-        auto profile = profiles->Unregister(tipId);
+        auto profile = profiles->UnregisterProfile(tipId, language, profileId, 0);
         auto rc = RegDeleteTreeW(HKEY_LOCAL_MACHINE, regPath);
         if (rc && rc != ERROR_FILE_NOT_FOUND)
             return HRESULT_FROM_WIN32(rc);
-        return FAILED(profile) ? profile : category;
+        return FAILED(profile) ? profile : FAILED(category) ? category : ui;
     }
     wchar_t file[1024];
     auto len = GetModuleFileNameW(module, file, ARRAYSIZE(file));
@@ -82,11 +62,17 @@ HRESULT change(bool install) {
         return E_FAIL;
     hr = registerCom(file);
     if (SUCCEEDED(hr))
-        hr = registerProfile(profiles.Get(), file, len);
+        hr = profiles->RegisterProfile(tipId, language, profileId, name, ARRAYSIZE(name) - 1,
+                                         file, len, 0, nullptr, 0, TRUE, 0);
     if (SUCCEEDED(hr)) {
         hr = categories->RegisterCategory(tipId, GUID_TFCAT_TIP_KEYBOARD, tipId);
+        if (SUCCEEDED(hr)) {
+            hr = categories->RegisterCategory(tipId, uiElementEnabled, tipId);
+            if (FAILED(hr))
+                categories->UnregisterCategory(tipId, GUID_TFCAT_TIP_KEYBOARD, tipId);
+        }
         if (FAILED(hr))
-            profiles->Unregister(tipId);
+            profiles->UnregisterProfile(tipId, language, profileId, 0);
     }
     if (FAILED(hr))
         RegDeleteTreeW(HKEY_LOCAL_MACHINE, regPath);

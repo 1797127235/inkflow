@@ -1,8 +1,8 @@
-import { theme, art, draw, tile, rounded, arc } from "../../sdk/sdk"
+import { collection,pager, art, draw, chip, rounded, arc } from "../../sdk/sdk"
 import type { DrawOp, Point } from "../../sdk/sdk"
 
 // Three ridgelines surround a line of gently bobbing porcelain pendants.
-export default theme(s => {
+export default collection(s => {
   const widths = s.items.map(c => Math.max(80, Math.ceil(c.width) + 25))
   let w = 24
   for (const width of widths) w += width + 8
@@ -46,8 +46,8 @@ export default theme(s => {
     }
     ops.push(draw.line([mid-18,125],[mid+18,125],1.7,"round","#A0DACB"))
     ops.push(draw.line([mid-6,130],[mid+7,130],1,"round","#CAE7CF"))
-    return tile(c,left,y,width,48,rounded(width,48,20),"#FFFFFF00",
+    return chip(c,left,y,width,48,rounded(width,48,20),"#FFFFFF00",
       c.selected?"#FFF9DC":"#174940",c.selected?"#FFE1A1":"#679387")
   })
-  return <box w={w} h={h}><imeFrame frameWidth={w}/>{art(w,h,ops)}{candidates}</box>
+  return <box w={w} h={h}>{pager(s,w)}{art(w,h,ops)}{candidates}</box>
 })

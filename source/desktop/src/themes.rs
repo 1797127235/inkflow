@@ -6,14 +6,39 @@ use sha2::{Digest, Sha256};
 use std::process::{Command, Stdio};
 #[allow(dead_code)]
 #[path = "../../bindings/generated/panel.rs"]
-pub(crate) mod panel;
+pub mod panel;
 
 pub static STOCK: LazyLock<Vec<&str>> =
     LazyLock::new(|| include_str!("../../themes.txt").lines().collect());
 pub use assets::safe_name as id;
 
+// Both SDKs describe the same Rune host. Support is per backend, not a
+// promise that a compositor granted a request or that Shell is enabled.
+pub fn window_capabilities() -> V {
+    json!({
+        "manifest":"manifest.windows[] (NativeWindow), surface selects main or shared window",
+        "script":"@inkflow.window, windowEvent, @rune/ui.imeWindowRegion",
+        "os":std::env::consts::OS,
+        "controls":["state","displays","open","close","show","hide","focus","drag","dragResize",
+            "resize","resizeInstant","sizeLimits","aspectRatio","position","center","resizeAnchor",
+            "title","resizable","minimized","maximized","fullscreen","transparent","borderless",
+            "alwaysOnTop","clickThrough","inputRegions","opacity","colorScheme","backdrop"],
+        "wayland":{"inputRegions":"surface-local rectangles, not automatic alpha hit testing",
+            "shell":"GNOME extension v7 for position, center, alwaysOnTop and skipTaskbar. Read window(name, 'state').desktop",
+            "focus":"openInactive is a request. noActivate cannot prevent compositor focus"},
+        "windows":{"noActivate":true,"toolWindow":true,"undecoratedShadow":true},
+        "units":"logical except physicalSize and displays (physical pixels)"
+    })
+}
+
+pub fn native_example() -> V {
+    serde_json::from_str(include_str!("../../../sdk/native.json")).expect("bundled Rune window example")
+}
+
 fn validate(files: &V) -> Result<assets::Images> {
-    assets::sources(files).map(|(_, images)| images).map_err(anyhow::Error::msg)
+    assets::sources(files)
+        .map(|(_, images)| images)
+        .map_err(anyhow::Error::msg)
 }
 pub fn manifest(files: &V) -> V {
     serde_json::from_str(files["manifest.json"].as_str().unwrap_or("")).unwrap_or(V::Null)
@@ -23,23 +48,20 @@ pub fn read_package(path: &Path) -> Result<V> {
     let text = raw.trim_start_matches('\u{feff}').trim();
     let text = if let Some(fence) = text.strip_prefix("```").and_then(|s| s.strip_suffix("```")) {
         fence.trim().strip_prefix("json").unwrap_or(fence).trim()
-    } else { text };
+    } else {
+        text
+    };
     unpack(&serde_json::from_str(text)?)
 }
 pub fn unpack(v: &V) -> Result<V> {
-    let mut files = if v["modules"].is_null() {
-        json!({})
-    } else {
-        v["modules"].clone()
-    };
+    let mut files = v["files"].clone();
     ensure!(
-        files.is_object()
-            && files.get("index.tsx").is_none()
-            && files.get("manifest.json").is_none(),
-        "无效模块"
+        files
+            .as_object()
+            .is_some_and(|map| map.keys().all(|name| assets::source(name))),
+        "无效源码文件"
     );
     assets::attach(&mut files, &v["assets"]).map_err(anyhow::Error::msg)?;
-    files["index.tsx"] = v["tsx"].clone();
     files["manifest.json"] = json!(dump(&v["manifest"]));
     validate(&files)?;
     Ok(files)
@@ -48,7 +70,6 @@ pub fn bundle(mut files: V) -> V {
     let m = manifest(&files);
     let map = files.as_object_mut().unwrap();
     map.remove("manifest.json");
-    let tsx = map.remove("index.tsx").unwrap_or_default();
     let mut images = json!({});
     map.retain(|path, data| {
         if let Some(name) = path.strip_prefix(assets::PREFIX) {
@@ -57,7 +78,7 @@ pub fn bundle(mut files: V) -> V {
         }
         true
     });
-    let mut result = json!({"manifest":m,"tsx":tsx,"modules":files});
+    let mut result = json!({"manifest":m,"files":files});
     if images != json!({}) {
         result["assets"] = images;
     }
@@ -75,13 +96,16 @@ fn write_dir(dir: &Path, files: &V) -> Result<()> {
     }
     Ok(())
 }
-fn revision(key: &str, files: &V) -> V {
+pub fn revision(key: &str, files: &V) -> V {
     let digest = Sha256::digest(serde_json::to_vec(files).unwrap());
     json!({"id":key,"revision":format!("{digest:x}")})
 }
 impl Store {
     pub fn selection(&self) -> Result<Option<String>> {
-        Ok(self.read_saved("selection.json")?.as_str().map(str::to_owned))
+        Ok(self
+            .read_saved("selection.json")?
+            .as_str()
+            .map(str::to_owned))
     }
     pub fn current(&self) -> Result<String> {
         let path = self.base.join("active");
@@ -92,7 +116,7 @@ impl Store {
         }
         Ok(self.selection()?.unwrap_or_else(|| "nocturne".into()))
     }
-    fn theme_dir(&self, key: &str) -> PathBuf {
+    pub(super) fn theme_dir(&self, key: &str) -> PathBuf {
         #[cfg(windows)]
         {
             let user = self.base.join("themes").join(key);
@@ -139,17 +163,63 @@ impl Store {
         keys.into_iter()
             .filter_map(|k| {
                 let dir = self.source_dir(&k).ok()?;
-                if !dir.symlink_metadata().ok()?.is_dir() { return None; }
+                if !dir.symlink_metadata().ok()?.is_dir() {
+                    return None;
+                }
                 let raw = read(&dir.join("manifest.json"), assets::MANIFEST_BYTES as u64).ok()?;
                 let info: V = serde_json::from_str(&raw).ok()?;
-                let name = info["name"]
-                    .as_str()?
-                    .chars()
-                    .take(28)
-                    .collect();
+                let name = info["name"].as_str()?.chars().take(28).collect();
                 Some((k, name))
             })
             .collect()
+    }
+    // A utility window can be installed without replacing the user's input panel.
+    pub fn install_ui(&self, files: V) -> Result<V> {
+        self.require("themes")?;
+        self.check_theme(&files)?;
+        let _guard = self.lock()?;
+        self.require("themes")?;
+        let key = format!("studio-{:016x}", timestamp() as u64);
+        ensure!(
+            !self.theme_dir(&key).try_exists()?
+                && !self.home.join("themes").join(&key).try_exists()?,
+            "项目已存在"
+        );
+        self.commit(false, |tx| {
+            self.stage_theme(tx, true, &key, &files)?;
+            if self.installed() {
+                self.stage_theme(tx, false, &key, &files)?;
+            }
+            Ok(())
+        })?;
+        let mut result = revision(&key, &files);
+        result["applied"] = json!(true);
+        Ok(result)
+    }
+    pub fn launch_ui(&self, id: &str) -> Result<V> {
+        let files = self.files(id)?;
+        let m = manifest(&files);
+        ensure!(
+            m["api"] == panel::THEME_API && m["windows"].as_array().is_some_and(|w| !w.is_empty()),
+            "项目没有声明独立窗口"
+        );
+        ensure!(self.theme_dir(id).is_dir(), "请先发布项目");
+        let exe = self.active_root().join(if cfg!(windows) {
+            "InkFlow-Panel.exe"
+        } else {
+            "lib/inkflow-panel"
+        });
+        let mut child = std::process::Command::new(exe)
+            .args(["--app", id])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        let pid = child.id();
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+        Ok(json!({"id":id,"pid":pid}))
     }
     pub fn check_theme(&self, files: &V) -> Result<()> {
         self.draft_output(files, "--check").map(|_| ())
@@ -242,7 +312,13 @@ impl Store {
         );
         Ok(result.stdout)
     }
-    fn stage_theme(&self, tx: &mut Publication, studio: bool, key: &str, files: &V) -> Result<()> {
+    pub(super) fn stage_theme(
+        &self,
+        tx: &mut Publication,
+        studio: bool,
+        key: &str,
+        files: &V,
+    ) -> Result<()> {
         ensure!(id(key), "无效主题编号");
         let root = if studio { &self.home } else { &self.base };
         let dir = root.join("themes");
@@ -253,10 +329,14 @@ impl Store {
             .tempdir_in(&dir)?;
         write_dir(staging.path(), files)?;
         let dest = dir.join(key);
-        ensure!(!dest.exists() && !dest.is_symlink(), "主题已存在");
-        tx.theme(studio, key, staging)
+        let replace = dest.try_exists()?;
+        ensure!(
+            !dest.is_symlink() && (!replace || key.starts_with("studio-")),
+            "仅可更新个人主题"
+        );
+        tx.theme(studio, key, staging, replace)
     }
-    fn select(&self, tx: &mut Publication, key: &str, files: &V) -> Result<()> {
+    pub(super) fn select(&self, tx: &mut Publication, key: &str, files: &V) -> Result<()> {
         ensure!(id(key), "无效主题编号");
         if self.installed() {
             if !self.theme_dir(key).is_dir() {
@@ -266,6 +346,100 @@ impl Store {
         }
         tx.json("selection.json", &json!(key));
         Ok(())
+    }
+    pub fn theme_preview(&self, files: &V) -> Result<V> {
+        let (width, height, rgba) = self.thumbnail(files)?;
+        let png = rune_codecs::png::encode_rgba8(width, height, &rgba)
+            .map_err(|_| anyhow::anyhow!("E_PNG"))?;
+        Ok(json!({"width":width,"height":height,"png_base64":STANDARD.encode(png),
+            "renderer":"cpu","shader_effects":false}))
+    }
+
+    pub(super) fn replace_theme(
+        &self,
+        tx: &mut Publication,
+        key: &str,
+        old: &V,
+        files: &V,
+    ) -> Result<()> {
+        ensure!(
+            id(key) && key.starts_with("studio-") && !STOCK.contains(&key),
+            "仅可更新个人主题"
+        );
+        for studio in [true, false] {
+            if !studio && !self.installed() {
+                continue;
+            }
+            let dir = if studio { &self.home } else { &self.base }
+                .join("themes")
+                .join(key);
+            if dir.try_exists()? {
+                // Never discard extra local source files or unpublished changes.
+                ensure!(dir.symlink_metadata()?.is_dir(), "无效主题目录");
+                for item in fs::read_dir(&dir)? {
+                    let item = item?;
+                    let name = item
+                        .file_name()
+                        .into_string()
+                        .map_err(|_| anyhow::anyhow!("无效主题文件名"))?;
+                    if name == "assets" && item.file_type()?.is_dir() {
+                        for asset in fs::read_dir(item.path())? {
+                            let asset = asset?;
+                            let path = format!("assets/{}", asset.file_name().to_string_lossy());
+                            ensure!(
+                                asset.file_type()?.is_file()
+                                    && old[&path] == STANDARD.encode(fs::read(asset.path())?),
+                                "主题资源已变化"
+                            );
+                        }
+                    } else {
+                        ensure!(
+                            item.file_type()?.is_file()
+                                && old[&name] == read(&item.path(), assets::TOTAL_BYTES as u64)?,
+                            "主题有额外文件或本地修改"
+                        );
+                    }
+                }
+                for name in old.as_object().context("无效主题快照")?.keys() {
+                    ensure!(dir.join(name).is_file(), "主题文件已删除");
+                }
+            }
+            self.stage_theme(tx, studio, key, files)?;
+        }
+        Ok(())
+    }
+    pub fn update_theme(&self, key: &str, expected: &str, files: V) -> Result<V> {
+        self.require("themes")?;
+        self.check_theme(&files)?;
+        let _guard = self.lock()?;
+        self.require("themes")?;
+        let old = self.files(key)?;
+        ensure!(
+            revision(key, &old)["revision"] == expected,
+            "主题已修改，请重新读取"
+        );
+        let mut result = revision(key, &files);
+        if old != files {
+            self.commit(false, |tx| {
+                self.replace_theme(tx, key, &old, &files)?;
+                self.record(
+                    tx,
+                    json!({"theme_edit":true,"before":{"files":old},"after":result}),
+                )
+            })?;
+        }
+        result["applied"] = json!(old != files);
+        Ok(result)
+    }
+    pub(super) fn restore_theme(&self, tx: &mut Publication, before: &V, after: &V) -> Result<V> {
+        let key = after["id"].as_str().context("主题记录无效")?;
+        let current = self.files(key)?;
+        ensure!(
+            revision(key, &current) == *after,
+            "主题已被修改，未覆盖后续版本"
+        );
+        self.replace_theme(tx, key, &current, &before["files"])?;
+        Ok(revision(key, &before["files"]))
     }
     pub fn switch_theme(
         &self,
@@ -298,28 +472,38 @@ impl Store {
             self.require("themes")?;
         }
         ensure!(
-            self.current()? == current && self.selection()? == saved
+            self.current()? == current
+                && self.selection()? == saved
                 && self.files(&current).ok().map(|f| revision(&current, &f)) == old,
             "主题已切换或修改，请重试"
         );
-        let key = target.map(str::to_owned)
+        let key = target
+            .map(str::to_owned)
             .unwrap_or_else(|| format!("studio-{:016x}", timestamp() as u64));
         if importing {
-            ensure!(!self.theme_dir(&key).try_exists()? && !self.home.join("themes").join(&key).try_exists()?, "主题已存在");
+            ensure!(
+                !self.theme_dir(&key).try_exists()?
+                    && !self.home.join("themes").join(&key).try_exists()?,
+                "主题已存在"
+            );
         } else {
             ensure!(self.files(&key)? == files, "主题已被编辑");
         }
         let mut after = revision(&key, &files);
         let changed = Some(&after) != old.as_ref();
         let needs_selection = saved.as_deref() != Some(key.as_str())
-            || (self.installed() && (!self.base.join("active").try_exists()? || !self.theme_dir(&key).is_dir()));
+            || (self.installed()
+                && (!self.base.join("active").try_exists()? || !self.theme_dir(&key).is_dir()));
         if changed || needs_selection || importing {
             self.commit(false, |tx| {
                 if importing && target.is_none() {
                     self.stage_theme(tx, true, &key, &files)?;
                 }
                 self.select(tx, &key, &files)?;
-                if changed && remote && let Some(before) = old {
+                if changed
+                    && remote
+                    && let Some(before) = old
+                {
                     self.record(tx, json!({"theme":true,"before":before,"after":after}))?;
                 }
                 Ok(())
@@ -331,11 +515,13 @@ impl Store {
     pub(super) fn undo_theme(&self, tx: &mut Publication, before: &V, after: &V) -> Result<V> {
         let key = before["id"].as_str().context("主题记录无效")?;
         let active = self.current()?;
-        ensure!(self.selection()?.as_deref() == Some(active.as_str()), "主题选择记录已变化");
+        ensure!(
+            self.selection()?.as_deref() == Some(active.as_str()),
+            "主题选择记录已变化"
+        );
         let files = self.files(key)?;
         ensure!(
-            revision(&active, &self.files(&active)?) == *after
-                && revision(key, &files) == *before,
+            revision(&active, &self.files(&active)?) == *after && revision(key, &files) == *before,
             "主题已被修改，未覆盖手动更改"
         );
         if self.installed() && !self.theme_dir(key).is_dir() {
@@ -351,7 +537,11 @@ impl Store {
         let mut m = manifest(&files);
         m["name"] = json!(key);
         files["manifest.json"] = json!(dump(&m));
-        ensure!(!self.theme_dir(key).try_exists()? && !self.home.join("themes").join(key).try_exists()?, "主题已存在");
+        ensure!(
+            !self.theme_dir(key).try_exists()?
+                && !self.home.join("themes").join(key).try_exists()?,
+            "主题已存在"
+        );
         self.commit(false, |tx| self.stage_theme(tx, false, key, &files))
     }
 }

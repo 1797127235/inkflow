@@ -25,8 +25,12 @@ if (!(Test-Path -LiteralPath "$dest/.unregistered")) {
     if ($unregister.ExitCode -ne 0) { throw "TSF unregistration failed ($($unregister.ExitCode))" }
     New-Item -Path "$dest/.unregistered" -ItemType File | Out-Null
 }
+Get-Process -Name InkFlow-Plugins -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq "$dest\InkFlow-Plugins.exe" } | Stop-Process
+Get-Process -Name InkFlow-Worker-asr -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq "$dest\workers\InkFlow-Worker-asr.exe" } | Stop-Process
 Get-Process -Name InkFlow-Voice -ErrorAction SilentlyContinue |
-    Where-Object { $_.Path -eq "$dest\voice\InkFlow-Voice.exe" } | Stop-Process
+    Where-Object { $_.Path -eq "$dest\workers\InkFlow-Voice.exe" } | Stop-Process
 Get-Process -Name InkFlow-Host -ErrorAction SilentlyContinue |
     Where-Object { $_.Path -eq "$dest\InkFlow-Host.exe" } | Stop-Process
 Get-Process -Name InkFlow-Panel -ErrorAction SilentlyContinue |

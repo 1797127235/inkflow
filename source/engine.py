@@ -97,7 +97,7 @@ def copy_themes(dest):
         manifest = src / "manifest.json"
         shutil.copyfile(manifest, out / manifest.name)
         for module in src.iterdir():
-            if module.suffix in (".ts", ".tsx") and not module.name.endswith(".d.ts"):
+            if module.suffix in (".js", ".jsx", ".ts", ".tsx", ".wgsl") and not module.name.endswith(".d.ts"):
                 shutil.copyfile(module, out / module.name)
         for image in json.loads(manifest.read_text("utf8")).get("assets", []):
             if Path(image).name != image or not image.endswith(".png"):
@@ -143,8 +143,6 @@ def notices(dest, target="x86_64-unknown-linux-gnu", windows=False):
             ):
                 folder.mkdir(exist_ok=True)
                 shutil.copy2(item, folder / item.name)
-        if name == "zhhz":
-            shutil.copy2(source / "data/UPSTREAM", folder / "OpenCC-UPSTREAM.txt")
     (dest / "SOURCE.txt").write_text(
         "InkFlow | Rust packages, licenses and corresponding source\n"
         "Unmodified upstream packages. Dictionary notices are in resources/.\n\n"

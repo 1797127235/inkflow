@@ -38,7 +38,8 @@ def mixed_terms(data):
     rows = (f'    ["{key}"] = "{word}",' for key, word in sorted(terms.items()))
     (data / "lua/inkflow_terms.lua").write_text(
         "return {\n" + "\n".join(rows) + "\n}\n", "utf8")
-    shutil.copyfile(HERE / "inkflow.lua", data / "lua/inkflow.lua")
+    for module in ("inkflow.lua", "inkflow_entries.lua", "inkflow_decode.lua"):
+        shutil.copyfile(HERE / module, data / "lua" / module)
 
 
 def shoudao(data):
@@ -107,8 +108,8 @@ def prepare_data(archive, folder):
     - derive/^([bpmfdtnljqxyz])in$/$1ni/
     - derive/^([gkhzcldtsnr])uo$/u$1o/
 """
-        # Shortcuts and output script are managed by the host for all candidates.
-        text = re.sub(r"^    - (table_translator@custom_phrase|simplifier@traditionalize).*\n", "", text, flags=re.M)
+        # InkFlow's Rime translator supports scoped entries and live templates.
+        text = text.replace("table_translator@custom_phrase", "lua_translator@*inkflow_entries")
         (data / name).write_text(text, "utf8")
     shoudao(data)
     default = (src / "default.yaml").read_text("utf8")
@@ -125,7 +126,7 @@ def prepare(pins, archive):
     digest = hashlib.sha256(json.dumps([pins, platform]).encode())
     for path in (Path(__file__), HERE / "main.cpp", HERE / "CMakeLists.txt", HERE / "utf8.manifest",
                  HERE.parent / "bindings/generated/rime.h", HERE.parent / "bindings/generated/actions.h",
-                 HERE / "schema.rs", HERE / "schemes.rs", HERE / "variants.rs", HERE / "inkflow.lua", HERE / "terms.txt", HERE / "schemes.json"):
+                 HERE / "schema.rs", HERE / "schemes.rs", HERE / "variants.rs", HERE / "inkflow.lua", HERE / "inkflow_entries.lua", HERE / "inkflow_decode.lua", HERE / "terms.txt", HERE / "schemes.json"):
         digest.update(path.read_bytes())
     stamp = target / "version"
     if stamp.exists() and stamp.read_text() == digest.hexdigest():
@@ -168,6 +169,17 @@ def prepare(pins, archive):
             shutil.copyfile(folder / "version-info.txt", licenses / "version-info.txt")
             for filename in ("librime.LICENSE", "librime-lua.LICENSE"):
                 shutil.copyfile(HERE / filename, licenses / filename)
+        # Both platforms ship the same OpenCC dictionaries, independent of the OS installation.
+        if platform == "windows":
+            for name in ("libopencc-data", "libopencc1.1"):
+                url, sha = pins["linux"][name]
+                src = archive(url.split("/")[-1], sha, url)
+                subprocess.run(["tar", "-xf", src, "-C", folder, "data.tar.zst"], check=True)
+                subprocess.run(["tar", "-xf", folder / "data.tar.zst", "-C", folder,
+                                "./usr/share/opencc", "./usr/share/doc/" + name], check=True)
+                shutil.copyfile(folder / "usr/share/doc" / name / "copyright", licenses / name)
+        for filename in ("s2t.json", "STCharacters.ocd2", "STPhrases.ocd2"):
+            shutil.copyfile(folder / "usr/share/opencc" / filename, data / "opencc" / filename)
         (licenses / "sources.json").write_text(json.dumps(pins, indent=2), "utf8")
         subprocess.run([exe, "--build"], cwd=data, check=True)
         subprocess.run(["cargo", "+" + json.loads((HERE.parent / "pins.json").read_text())["rust"], "run", "--locked", "--quiet", "--manifest-path",

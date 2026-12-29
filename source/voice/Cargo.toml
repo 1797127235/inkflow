@@ -11,3 +11,7 @@ sha2 = "0.10"
 
 [build-dependencies]
 cc = "1"
+
+[[bin]]
+name = "inkflow-worker-asr"
+path = "src/asr.rs"

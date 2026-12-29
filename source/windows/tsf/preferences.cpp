@@ -106,13 +106,19 @@ void Preferences::refresh(bool &chinese) {
     checkAt = now + 350;
     auto studio = root + L"studio\\";
     shortcuts = load(studio + L"keys.conf");
+    Fields scoped;
+    const auto prefix = "@" + app + "/";
+    for(const auto &[k,v] : shortcuts)
+        if(k.rfind(prefix,0)==0) scoped[k.substr(prefix.size())]=v;
+    if (!scoped.empty()) shortcuts=std::move(scoped);
     pending = shortcuts.count("pending") ? shortcuts.at("pending") : "raw";
     auto conf = load(studio + L"applications.conf");
     auto rule = conf.find("rule." + app);
     auto policy = rule != conf.end() ? rule->second : std::string{};
     const LanguageRule pref(policy, conf["remember"] != "0", conf["english"] == "1");
     native = conf["renderer"] == "native" || pref.native;
-    soundEnabled = conf["sound_enabled"] == "1";
+    auto preedit = conf.find("preedit." + app);
+    panelPreedit = (preedit == conf.end() ? conf["preedit"] : preedit->second) == "panel";
     smart = conf["smart"] != "0";
     paired = conf["paired"] != "0";
     remember = !app.empty() && pref.remember;
@@ -132,11 +138,11 @@ void Preferences::saveMode(bool chinese) {
     memory.save(path, app, !chinese, [&](const std::string &text) { return put(path, text); });
 }
 
-unsigned Preferences::voiceAction(unsigned key) const {
+unsigned Preferences::pluginAction(unsigned key) const {
     auto it = shortcuts.find(std::to_string(key));
     if (it == shortcuts.end()) return 0;
-    if (it->second == "voice") return startVoice;
-    if (it->second == "voice_toggle") return toggleVoice;
+    if (it->second.rfind("hold.",0)==0) { route=it->second+"/"+app; return startTask; }
+    if (it->second.rfind("toggle.",0)==0) { route=it->second+"/"+app; return toggleTask; }
     return 0;
 }
 
@@ -167,8 +173,8 @@ unsigned Preferences::key(WPARAM vk, const ShortcutState &state, bool chinese, u
         const auto &action = found->second;
         if (action == "switch") return toggleMode;
         if (action == "private") return togglePrivate;
-        if (!active && action == "voice") return startVoice;
-        if (!active && action == "voice_toggle") return toggleVoice;
+        if (!active && (action.rfind("hold.",0)==0 || action.rfind("press.",0)==0)) { route=action+"/"+app; return startTask; }
+        if (!active && action.rfind("toggle.",0)==0) { route=action+"/"+app; return toggleTask; }
         if (chinese && action == "punct") return INK_PUNCT;
         if (chinese) {
             if (auto code = state.action(action, vk == VK_OEM_MINUS && !mods))

@@ -22,7 +22,7 @@ fn main() {
         let mut painter = if cpu { Painter::new(true, panel.cfg.height) } else {
             match Painter::try_gpu(panel.cfg.height) { Ok(p) => p, Err(e) => { println!("{id} GPU_ERR {e}"); continue } }
         };
-        let mut dst = vec![0u8; 1152 * 384 * 4];
+        let mut dst = vec![0u8; panel.cfg.width * panel.cfg.height * 4];
         let mut script = Vec::new();
         let mut paint = Vec::new();
         let mut width = 0usize;

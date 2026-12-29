@@ -2,7 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use inkflow_desktop::collections::{PackMode, PackPreview};
 use inkflow_desktop::locale::{self, message, tr};
-use inkflow_desktop::{application_policy as rule, DEFAULT, REG, SCOPES, Store, dump, health, put, read, themes, timestamp};
+use inkflow_desktop::{application_policy as rule, split_rule, DEFAULT, REG, SCOPES, Store, dump, health, put, read, themes, timestamp};
 use rune::{
     App, AppHandle, AppSpec, Color, Cursor, Cx, El, Key, KeyEvent, ScrollSpec, TextEdit, TextStyle,
     Tx, col, el, row, text, text_input,
@@ -15,8 +15,7 @@ mod dialogs;
 mod dictionaries;
 mod icons;
 mod pages;
-mod sounds;
-mod voice;
+mod plugins;
 mod wheel;
 mod widgets;
 use icons::glyph;
@@ -24,7 +23,7 @@ use widgets::*;
 
 const NAV: [(usize, &str, &str); 8] = [
     (0, "输入习惯", "tune"),
-    (15, "语音输入", "mic"),
+    (15, "功能插件", "mic"),
     (1, "快捷键", "keyboard"),
     (11, "词库管理", "book"),
     (12, "快捷短语", "phrase"),
@@ -47,8 +46,8 @@ const PAGES: [&str; 16] = [
     "词库管理",
     "快捷短语",
     "个性化",
-    "打字音效",
-    "语音输入",
+    "",
+    "功能插件",
 ];
 const LANG: [(&str, &str); 4] = [
     ("default", "跟随全局"),
@@ -98,6 +97,7 @@ struct State {
     p: V,
     perm: V,
     programs: V,
+    plugins: V,
     has_undo: bool,
     installed: bool,
     ibus: bool,
@@ -107,9 +107,7 @@ struct State {
     load_error: Option<String>,
     notice_id: u64,
     busy: bool,
-    voice: voice::Panel,
-    player: inkflow_sound::Player,
-    volume_drag: Option<(&'static str, i64)>,
+    extensions: plugins::Panel,
     styles: Items,
     active: String,
     modes: Items,
@@ -118,6 +116,7 @@ struct State {
     query: TextEdit,
     policy: String,
     native: bool,
+    preedit: String,
     pending: V,
     health: V,
 }
@@ -131,6 +130,7 @@ impl State {
             app_parent: 0,
             p: DEFAULT.clone(),
             perm: V::Null,
+            plugins: V::Null,
             programs: V::Null,
             has_undo: false,
             installed: false,
@@ -141,9 +141,7 @@ impl State {
             load_error: None,
             notice_id: 0,
             busy: false,
-            voice: Default::default(),
-            player: Default::default(),
-            volume_drag: None,
+            extensions: Default::default(),
             styles: vec![],
             active: String::new(),
             modes: vec![],
@@ -152,6 +150,7 @@ impl State {
             query: TextEdit::default(),
             policy: "remember".into(),
             native: false,
+            preedit: "inherit".into(),
             pending: V::Null,
             health: V::Null,
         };
@@ -172,6 +171,7 @@ impl State {
             && Store::supported(self.db.ibus(), "settings", "renderer"))?;
         self.p = snapshot.preferences;
         self.perm = snapshot.permissions;
+        self.plugins = snapshot.plugins;
         self.programs = snapshot.programs;
         self.has_undo = snapshot.has_undo;
         locale::select(self.p["settings"]["ui_language"].as_str().unwrap_or("auto"));
@@ -219,7 +219,7 @@ impl State {
         }
     }
     fn close(&mut self) {
-        self.voice.end_recording_key();
+        self.extensions.clear();
         self.dialog = None;
         self.menu = None;
         self.note.clear();
@@ -227,8 +227,7 @@ impl State {
     }
     fn page(&mut self, i: usize) {
         self.close();
-        self.volume_drag = None;
-        self.voice.clear();
+        self.extensions.clear();
         if i == 6 {
             self.app_parent = self.page;
         }
@@ -265,7 +264,7 @@ impl State {
     }
     fn patch(&mut self, v: V) -> bool {
         if self.page == 15 {
-            self.voice.clear();
+            self.extensions.clear();
         }
         match self.db.change(v, false, false, None) {
             Ok(_) => {
@@ -323,6 +322,12 @@ impl State {
             "switch" | "pending" => self.key(&menu.key, &value),
             "english" => self.set("english", json!(value == "en")),
             "style" => self.activate(value),
+            name if name.starts_with("option.") => {
+                let Some((id,key))=name[7..].split_once('.') else {return};
+                let number=self.plugins["items"].as_array().into_iter().flatten().any(|p|p["id"]==id&&p["options"][key]["type"]=="integer");
+                let v=if number {json!(value.parse::<i64>().unwrap_or_default())}else{json!(value)};
+                self.plugin_update(json!({"id":id,"options":{(key):v}}));
+            }
             "personal-rime" => {
                 let revision = self.programs["revision"].as_str().unwrap_or_default().to_owned();
                 self.job(
@@ -332,14 +337,15 @@ impl State {
             }
             "new-rule" => self.policy = value,
             "new-native" => self.native = value == "native",
-            k if k.starts_with("rule:") || k.starts_with("panel:") => {
+            "new-preedit" => self.preedit = value,
+            k if k.starts_with("rule:") || k.starts_with("panel:") || k.starts_with("preedit:") => {
                 let (mode, name) = k.split_once(':').unwrap();
                 let old = self.p["applications"][name].as_str().unwrap_or("default");
-                let (lang, native) = split_rule(old);
-                let v = if mode == "rule" {
-                    rule(&value, native)
-                } else {
-                    rule(lang, value == "native")
+                let (lang, native, preedit) = split_rule(old);
+                let v = match mode {
+                    "rule" => rule(&value, native, preedit),
+                    "panel" => rule(lang, value == "native", preedit),
+                    _ => rule(lang, native, &value),
                 };
                 self.patch(json!({"applications":{(name):v}}));
             }
@@ -353,9 +359,6 @@ impl State {
             }
         }
     }
-}
-fn split_rule(rule: &str) -> (&str, bool) {
-    (inkflow_desktop::language_policy(rule), rule.ends_with("native"))
 }
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     #[cfg(windows)]
@@ -424,7 +427,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 name,
                 path,
                 i,
-                matches!((s.page, i), (7, 0) | (3 | 14, 13))
+                matches!((s.page, i), (7, 0) | (3, 13))
                     || s.page == i
                     || (s.page == 6 && i == s.app_parent),
             )
@@ -440,12 +443,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     sidebar = sidebar.child(nav("帮助", "help", 9, s.page == 9).h(nav_height));
     let mut title = row().w_full().h(55.).px(40.).pt(8.).gap(9.).window_drag();
-    if [3, 6, 7, 8, 14].contains(&s.page) {
+    if [3, 6, 7, 8].contains(&s.page) {
         title = title.child(
             btn("‹", |s, _| {
                 s.page(match s.page {
                     6 => s.app_parent,
-                    3 | 14 => 13,
+                    3 => 13,
                     8 => 9,
                     _ => 0,
                 })
@@ -459,7 +462,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
             .color(c(0xf4f4f2))
             .grow(1.),
     );
-    if matches!(s.page, 0 | 1 | 3 | 14 | 15) {
+    if matches!(s.page, 0 | 1 | 3) {
         title = title.child(
             row()
                 .key("reset")
@@ -561,11 +564,10 @@ pub fn run() -> Result<()> {
     let spec = AppSpec {
         min_size: Some((810., 570.)),
         on_key: Some(dialogs::on_key),
-        poll: Some(wheel::poll),
         ..AppSpec::new("InkFlow", (940., 630.), State::new, view)
     };
     let app = App::new(spec)
-        .on_key_capture(voice::capture_key)
+        .on_key_capture(plugins::capture_key)
         .color_scheme(rune::ColorScheme::Dark);
     #[cfg(not(windows))]
     let app = app

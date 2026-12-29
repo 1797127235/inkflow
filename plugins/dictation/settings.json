@@ -1,0 +1,10 @@
+{
+  "backend": "local",
+  "service": "asr",
+  "format": "wav",
+  "sampleRate": 16000,
+  "model": {
+    "encoder": "encoder.int8.onnx", "decoder": "decoder.onnx",
+    "joiner": "joiner.int8.onnx", "tokens": "tokens.txt", "vocab": "bpe.vocab"
+  }
+}

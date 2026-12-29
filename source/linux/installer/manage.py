@@ -432,8 +432,9 @@ def main():
             atomic(base / "active", "nocturne")
             shutil.copy2(root / "README.md", base / "README.md")
             (base / "scripts").mkdir()
+            (base / "inkflow").symlink_to("lib/inkflow-cli")
             shutil.copy2(root / "scripts/manage.py", base / "scripts/manage.py")
-            for name in ("start.sh", "theme.sh", "uninstall.sh", "mcp.sh"):
+            for name in ("start.sh", "uninstall.sh", "mcp.sh"):
                 shutil.copy2(root / "scripts" / name, base / "scripts" / name)
                 shutil.copy2(root / name, base / name)
             (base / "source").mkdir()

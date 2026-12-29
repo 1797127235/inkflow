@@ -44,7 +44,7 @@ class Shortcuts : public Keymap<Chord> {
         Chord chord{ibus_keyval_to_lower(sym), mods};
         for (const auto &[name, binding] : keys)
             if (binding == chord)
-                return name;
+                return resolve(name);
         return {};
     }
 };

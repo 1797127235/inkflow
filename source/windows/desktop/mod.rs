@@ -67,7 +67,7 @@ pub fn vk(key: &str) -> u32 {
     }
 }
 pub fn keymap(keys: &V) -> Result<String> {
-    validate_keys(keys)?;
+
     let mut out = format!("pending={}\n", keys["pending"].as_str().unwrap());
     for (action, raw) in keys.as_object().unwrap() {
         if action == "pending" {

@@ -11,14 +11,14 @@ class NativePanel {
     ~NativePanel() { hide(); }
     void hide();
     void show(HWND owner, RECT anchor, const Frame &page);
+    void showReading(HWND owner, RECT anchor, const Frame &page);
     void showText(HWND owner, RECT anchor, std::wstring text);
 };
 
 class Panel {
   public:
-    // Candidate indices occupy 0..8. The last two targets belong to the host.
-    static constexpr unsigned Previous = PANEL_MAX_CANDIDATES, Next = Previous + 1;
-    using Pick = std::function<void(uint64_t, unsigned)>;
+    static constexpr unsigned Previous = PANEL_REGION + 1, Next = Previous + 1;
+    using Pick = std::function<void(uint64_t, unsigned, std::string)>;
     ~Panel() { hide(); }
     void hide();
     void commit();
@@ -27,7 +27,7 @@ class Panel {
 
   private:
     struct Band { unsigned left, top, right, bottom, index; };
-    NativePanel fallback;
+    NativePanel fallback, reading;
     RenderPipe renderer;
     HWND window{}, owner{};
     HMODULE module{};
@@ -51,6 +51,7 @@ class Panel {
     bool draw();
     int hit(POINT p) const;
     void tick();
+    void pointer(unsigned kind, POINT pt, float dx=0, float dy=0);
     void basic();
     static LRESULT CALLBACK events(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
 };

@@ -2,6 +2,11 @@
 use anyhow::{Context, Result, ensure};
 use inkflow_schema::{parse, schemes, write_variants};
 
+#[allow(dead_code)]
+mod actions {
+    include!("../bindings/generated/actions.rs");
+}
+
 fn main() -> Result<()> {
     for path in std::env::args_os().skip(1) {
         let path = std::path::PathBuf::from(path);
@@ -26,6 +31,13 @@ fn main() -> Result<()> {
             .context("随包计算器识别规则缺少固定前缀")?;
         let prefix = serde_json::json!(prefix);
         doc["calculator"]["prefix"] = prefix;
+        // Host hotkeys point at schema data. A personal schema may replace or remove any entry.
+        doc["inkflow"]["tools"] = serde_json::json!({
+            (actions::UNICODE.to_string()):{"component":"lua_translator@*unicode","path":"recognizer/patterns/unicode","extract":"initial"},
+            (actions::EXPRESSION.to_string()):{"component":"lua_translator@*calc_translator","path":"calculator/prefix"},
+            (actions::DATE.to_string()):{"component":"lua_translator@*date_translator","path":"date_translator/date"},
+            (actions::CHAIZI.to_string()):{"component":"table_translator@radical_lookup","path":"radical_lookup/prefix"}
+        });
         write_variants(path.parent().unwrap(), &doc)?;
     }
     Ok(())

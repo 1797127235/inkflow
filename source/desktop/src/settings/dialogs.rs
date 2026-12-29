@@ -59,10 +59,6 @@ pub(super) fn chord(ev: &KeyEvent) -> Option<String> {
 }
 pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if s.load_error.is_some() { return false; }
-    if s.voice.testing() && ev.key == Key::Escape {
-        s.voice.clear();
-        return true;
-    }
     if s.busy {
         return true;
     }
@@ -96,7 +92,7 @@ pub(super) fn on_key(s: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 impl State {
     pub(super) fn record(&mut self, k: &str, _: &mut Tx) {
-        self.voice.clear();
+        self.extensions.clear();
         self.pending = self.p["shortcuts"][k].clone();
         self.dialog = Some(Record(k.into()));
     }
@@ -181,11 +177,6 @@ impl State {
                 patch
             }
             1 => json!({"shortcuts":DEFAULT["shortcuts"]}),
-            14 => json!({"settings":inkflow_desktop::sound_defaults()}),
-            15 => json!({"settings":inkflow_desktop::voice_defaults(),"shortcuts":{
-                "voice": DEFAULT["shortcuts"]["voice"],
-                "voice_toggle": DEFAULT["shortcuts"]["voice_toggle"]
-            }}),
             3 => {
                 let mut patch = json!({"settings":{"count":DEFAULT["settings"]["count"]}});
                 if Store::supported(self.ibus, "settings", "renderer") {
@@ -242,7 +233,7 @@ impl State {
                 let app = self.a.text.trim().to_ascii_lowercase();
                 ensure!(inkflow_desktop::valid_app(&app), "请输入有效的应用标识");
                 ensure!(self.p["applications"].get(&app).is_none(), "应用已在列表中");
-                if self.patch(json!({"applications":{(app):rule(&self.policy,self.native)}})) {
+                if self.patch(json!({"applications":{(app):rule(&self.policy,self.native,&self.preedit)}})) {
                     self.close();
                 }
             }
@@ -430,8 +421,6 @@ impl State {
                     0 => "恢复输入习惯和切换键？",
                     1 => "恢复所有快捷键？",
                     3 => "恢复候选样式和渲染方式？",
-                    14 => "关闭打字音效，恢复默认音效包和各项音量？",
-                    15 => "恢复语音输入设置和两个语音快捷键？",
                     _ => "恢复输入、学习选项和所有快捷键？",
                 },
                 "恢复默认",
@@ -467,6 +456,11 @@ impl State {
                         compact("候选窗", dropdown("new-native",
                             if self.native { "native" } else { "auto" }, pairs(&PANEL)))
                     } else { el() });
+                #[cfg(windows)]
+                {
+                    content = content.child(compact("预编辑位置",
+                        dropdown("new-preedit", &self.preedit, pairs(&pages::PREEDIT))));
+                }
                 ("添加应用", "添加")
             }
             ClearModes => ("清除应用语言记忆？", "清除"),

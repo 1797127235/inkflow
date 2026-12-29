@@ -1,9 +1,11 @@
 {
-  "api": 2,
+  "api":4,"entry":"index.tsx",
   "name": "终端",
   "height": 46,
   "fontSize": 17,
   "weight": 500,
+  "layout": "row",
+  "longLead": true,
   "maxChars": 12,
   "center": false,
   "fps": 0,

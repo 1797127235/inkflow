@@ -20,13 +20,6 @@ pub enum Event {
     EnterCommit,
 }
 
-pub const EVENTS: [(Event, &str, &str); 5] = [
-    (Event::Typing, "sound_typing", "sound_typing_volume"),
-    (Event::Delete, "sound_delete", "sound_delete_volume"),
-    (Event::Select, "sound_select", "sound_select_volume"),
-    (Event::Commit, "sound_commit", "sound_commit_volume"),
-    (Event::Chinese, "sound_switch", "sound_switch_volume"),
-];
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Pack {
     #[default]
@@ -37,14 +30,6 @@ enum Pack {
     Typewriter,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Config {
-    enabled: bool,
-    pack: Pack,
-    master: u8,
-    enabled_events: [bool; 5],
-    levels: [u8; 5],
-}
 const RECORDINGS: [(&str, &str, Pack); 5] = [
     ("paw", "轻雨 · Rainy 75", Pack::Rainy75),
     ("wood", "静电容 · HHKB", Pack::Hhkb),
@@ -52,60 +37,6 @@ const RECORDINGS: [(&str, &str, Pack); 5] = [
     ("laptop", "薄键 · MacBook", Pack::Laptop),
     ("typewriter", "打字机", Pack::Typewriter),
 ];
-pub fn recordings() -> impl Iterator<Item = (&'static str, &'static str)> {
-    RECORDINGS.iter().map(|&(id, name, _)| (id, name))
-}
-
-impl Config {
-    // Both input.conf and the settings preview use the same published values.
-    pub fn set(&mut self, field: &str, value: &str) -> bool {
-        let toggle = |slot: &mut bool| {
-            *slot = match value {
-                "1" => true,
-                "0" => false,
-                _ => return false,
-            };
-            true
-        };
-        let volume = |slot: &mut u8| {
-            let Ok(level) = value.parse::<u8>() else { return false; };
-            if level > 100 || level.to_string() != value { return false; }
-            *slot = level;
-            true
-        };
-        match field {
-            "sound_enabled" => toggle(&mut self.enabled),
-            "sound_pack" => {
-                let Some(&(_, _, pack)) = RECORDINGS.iter().find(|(id, _, _)| *id == value)
-                    else { return false; };
-                self.pack = pack;
-                true
-            }
-            "sound_volume" => volume(&mut self.master),
-            _ => {
-                for (i, (_, flag, level)) in EVENTS.iter().enumerate() {
-                    if field == *flag { return toggle(&mut self.enabled_events[i]); }
-                    if field == *level { return volume(&mut self.levels[i]); }
-                }
-                false
-            }
-        }
-    }
-    fn cue(&self, event: Event, preview: bool) -> Option<Cue> {
-        let i = match event {
-            Event::English => Event::Chinese,
-            Event::Enter => Event::Typing,
-            Event::EnterCommit => Event::Commit,
-            other => other,
-        } as usize;
-        let gain = f32::from(self.master) * f32::from(self.levels[i]) / 10000.;
-        (gain > 0. && (preview || (self.enabled && self.enabled_events[i]))).then_some(Cue {
-            event,
-            pack: self.pack,
-            gain,
-        })
-    }
-}
 #[derive(Clone, Copy)]
 struct Cue {
     event: Event,
@@ -127,13 +58,21 @@ pub struct Player {
     last_select: Option<Instant>,
 }
 impl Player {
-    pub fn play(&mut self, config: Config, event: Event, preview: bool) {
-        let Some(cue) = config.cue(event, preview) else {
+    pub fn sample(&mut self, id: &str, event: Event, volume: u8) {
+        let Some(&(_, _, pack)) = RECORDINGS.iter().find(|(key, _, _)| *key == id) else {
             return;
+        };
+        if volume == 0 || volume > 100 {
+            return;
+        }
+        let cue = Cue {
+            pack,
+            event,
+            gain: f32::from(volume) / 100.,
         };
         // Coalesce only fast wheel navigation. Distinct keystrokes, including
         // repeated letters and backspaces, each get their own attack.
-        if event == Event::Select && !preview {
+        if event == Event::Select {
             let now = Instant::now();
             if self
                 .last_select

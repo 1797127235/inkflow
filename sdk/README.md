@@ -1,145 +1,254 @@
-# InkFlow UI SDK · 主题协议 API 2
+# InkFlow Rune 项目 · API 4
 
-一个主题由可编辑的 TSX 入口、manifest.json、可选的本地 TypeScript 模块和 PNG 贴图组成。每次刷新都在单独的渲染进程中创建新的 PsychoScript 实例，由 Rune 完成实际布局、绘制和文字测量。应用只加载选定的本地主题。这个 SDK 是为输入法打包的一部分 Rune API，未覆盖整个框架。
+界面是 Rune 应用。PsychoScript 执行 JS、JSX、TS 或 TSX 模块，Rune 负责布局、文字、动画、事件、窗口和渲染。可直接使用 `@rune/ui` 和 `@inkflow`，也可按需导入随包的绘图助手。关闭 MCP 后已发布项目继续工作。
 
-## 日常横排
-
-可选字段 `maxTextWidth` 限制文字宽度，取值为 80～1152 逻辑像素，默认 1152。日常主题通常设为 170。宿主先应用 `maxChars`，再按实际字体测量，超出宽度时用二分查找确定保留的前缀并加省略号。编号和内边距另计。省略只影响显示，上屏仍提交完整文字。
-
-设置 `"longLead": true` 可将**当前页第一项**的字符上限放宽到至少 28，文字宽度上限放宽到至少 360 逻辑像素。整行仍受 1152 像素限制。`false` 保留原上限。自定义主题建议显式配置此项。
-
-拼音预编辑由输入法和应用处理，主题只需绘制候选条。当前默认主题的入口是 [nocturne/index.tsx](../themes/nocturne/index.tsx)。
-
-可导入的 [六套横排示例](../docs/GUIDE.md#切换主题) 使用同一套宽度计算逻辑。以 [水墨](../docs/themes/sumi.json) 为例，先按 `s.items` 的实测宽度安排文字和间距，剩余空间足够时才在右侧画山景。图案使用画布，文字与点击区域由 `tile` 生成。六套的 `fps` 均为 0，流光用分层色带模拟高光。
+先读 `config_describe.runtime`。Fcitx5 配合 GNOME 扩展、Windows TSF 配合 InkFlow 渲染器支持候选窗。IBus 使用系统候选窗。独立工具窗口由单独的 Rune 进程运行，启动方式见下文。
 
 ## 第一个主题
 
-在「个性化 → 视觉主题 → 自定义主题 → 管理 → 导入主题」选择含 `manifest` 对象和 `tsx` 字符串的 JSON。通过隔离校验后应用为副本。渲染方式选择「自动」「Rune 静态」或「Rune 动画」。
-
-通过 MCP 开发时，调用 `theme_sdk` 获取 SDK 与示例，调用 `theme_read` 获取当前主题。保留所需的 modules 和 assets，编辑 manifest 和 TSX。先传 `validate_only: true` 调用 `theme_apply`，再提交相同内容并去掉该选项。用 `theme_list` 与 `theme_select` 切换，或用 `undo_last` 回到之前的主题。
-
-自动模式下，`fps` 大于 0 时使用 Rune GPU。静态主题默认用 Rune CPU，依赖 GPU 特效的主题可在 manifest.json 中设置 `"requiresGpu": true`。手动模式优先。
-
-使用外部编辑器时，先安装同版本输入法。在解压后的安装包目录运行以下命令。
-
-```bash
-bash theme.sh new my-theme
-bash theme.sh my-theme
-```
-
-编辑 **安装目录** 下的 themes/my-theme/index.tsx。默认路径为 ~/.local/share/inkflow/themes/my-theme/index.tsx。将 `#1D6254` 改为 `#A03468`，再把 `Math.ceil(c.width)+30` 改成 `Math.ceil(c.width)+48`。保存后无需重编译。可以在另一个编辑器里改好文件，用定时保存或自动化脚本观察组词期间的热更新。切换到另一个应用时，输入法会按正常焦点规则收起候选窗。
-
-```bash
-bash theme.sh list
-bash theme.sh check my-theme
-bash theme.sh minimal
-```
-
-`new` 从已安装的 minimal 复制入口和清单。新目录名可使用 1 至 48 个英文字母、数字、短横线和下划线，请避开命令名 list、new 和 check。自建主题可以用命令选择。不能直接编辑解压目录并期待已安装的实例跟着刷新。
-
-## 清单与入口
+`themes/<id>/manifest.json` 必须提供 api、name 和 entry。入口文件名由作者指定。候选窗默认视口为 1152 × 64，字号 18，字重 500，左侧跟随插入点。
 
 ```json
-{"api":2,"name":"我的主题","height":60,"fontSize":18,"weight":500,"maxChars":8,"center":false,"fps":0}
+{"api":4,"name":"墨绿列表","entry":"list.tsx","width":440,"height":236,"fontSize":17,"weight":500,"maxChars":30,"fps":0}
 ```
 
-- `api` 必须为 2。高度 32 至 384，字号 12 至 27，字重 300 至 800，可见标签 2 至 12 个 Unicode 标量。超长标签省略显示，输入引擎提交完整原词。
-- 可选 `fontFamily` 指定系统已安装的字体名称，最多 160 字节，如 Noto Serif CJK SC。Rune 会在字体缺失时尝试备用字体。可选 `tracking` 取 -1 至 4。
-- `center` 决定窗口左边或水平中心跟随插入点。宽度由每次渲染的 imeFrame 声明，最大 1152 逻辑像素。窗口接近边缘时会横移或翻到光标上方。
-- `fps` 为 0 至 24 的整数。0 只在输入或主题变化时绘制。正值为有候选时的目标刷新率，实际帧率受图形负载影响。动画时建议只变装饰，保持命中区域稳定。
-- 入口文件必须叫 index.tsx。同目录允许导入独立的 .ts 和 .tsx 源文件，含入口共最多 24 个，每个 64 KiB，合计 192 KiB。文件名主干与主题目录同一命名规则。清单最大 4 KiB。SDK 是宿主预置模块，修改 SDK 实现本身需要重建渲染器。
-
-下面是一个使用上述清单、可直接替换入口的最小示例。
+将下面的代码保存到 `list.tsx`。示例使用可选的 theme 函数，把候选、注释和方案动作放在同一列表里。
 
 ```tsx
-import {theme, tile, rounded} from "../../sdk/sdk"
+import {theme,ime} from "../../sdk/sdk"
+
 export default theme(s => {
-  let x = 5
-  const tiles = s.items.map(c => {
-    const left = x, w = Math.ceil(c.width) + 28
-    x += w + 5
-    return tile(c, left, 6, w, 46, rounded(w,46,14),
-      c.selected ? "#6938AF" : "#253146", "#FFFFFF", "#DDD2FA")
-  })
-  return <box w={x} h={s.height}>
-    <imeFrame frameWidth={x}/>
-    {tiles}
+  const w = Math.min(440, s.maxWidth)
+  return <box w={w} h={s.height}>
+    <imeFrame frameWidth={w}/>
+    <imeRegion w={w} h={s.height}>
+      <col key="results" w={w} h={s.height} pad={6} gap={3} radius={12}
+           fill="#172432" scrollY clip>
+        {s.items.map(c =>
+          <col key={c.id} px={12} py={6} radius={8}
+               fill={c.selected ? "#255E6A" : "#172432"} hover="#286971"
+               pressScale={0.98} onPress={() => ime.select(c)}>
+            <text size={17} color="#FFFFFF" wrap>{c.text}</text>
+            {c.comment && <text size={13} color="#9DDFD6">{c.comment}</text>}
+          </col>
+        )}
+        {s.actions.map(a =>
+          <box key={a.id} pad={6} onPress={() => ime.dispatch(a.id)}>
+            <text color="#A5D3FF">{a.label}</text>
+          </box>
+        )}
+      </col>
+    </imeRegion>
   </box>
 })
 ```
 
-## 透明 PNG 和帧动画
+## 发布与管理
 
-[鲸鱼娘](../themes/whale/index.tsx) 用 20 张贴图表现跟打、快速连打、发呆、托腮打盹、选词思考和上屏比心。所有姿势都使用 64 × 64 的绘制区域，左上角为 `(width - 74, 0)`，与宿主的上屏动画对齐。贴图跟随 JSX 的绘制顺序，不产生候选点击区域。
+用 `project_sdk({"kind":"ui"})` 获取接口、限制和完整的 `native_example`。用 `project_read({"kind":"ui","id":"minimal"})` 取得已有项目。传入历史 `version` 可读快照，更新时仍需当前 `revision`。
 
-跟打动画用 `s.seconds` 和拼音长度变化估算节奏，不保存拼音正文。连打至少 4 次、平滑后的间隔不超过 125 毫秒时，鲸鱼娘会手忙脚乱。间隔回升到 165 毫秒以上或单次间隔超过 220 毫秒时恢复普通跟打。退格不加速，选词和翻页切换到思考动作，普通重绘不重置停顿计时。
+`project_apply` 的 `ui` 包含 `manifest`、`files` 和可选的 `assets`。files 是源码文件名到完整文本的映射，必须包含 entry。创建副本时省略 `ui.theme_id` 和 `ui.revision`，顶层设置 `activate: true` 可以同时切换候选窗。更新个人项目时传入这两个字段，保留当前选择。单独预览可用 `ui.validate_only: true`。联合发布可再传入顶层 `rime`、方案目录 `revision` 和 `shortcuts`。详见 [Rime SDK](../source/rime/SDK.md)。
 
-这组贴图以 Dejavu Moe 的 [DeepSeek 鲸鱼娘表情包](https://github.com/DejavuMoe/deepseek_wale_girl) 为原型重新生成。原作来源、改编说明和 MIT 许可见[清单](../themes/whale/manifest.json)。
+## 原生 JavaScript 与独立窗口
 
-把静态 PNG 放入主题目录下的 `assets/`，在 `manifest.json` 声明文件名，如 `"assets":["idle.png","blink.png"]`。从 `../../sdk/sdk` 导入 `sticker` 或 `animation`，在 `<box>` 内按需要选择一种写法。
+[原生示例](native.json) 可作为 `ui` 整体发布。入口为 `main.js`。下面是最小候选窗。可直接使用 Rune 的模块和组件。候选窗必须导出 render，按钮和候选点击可按需添加。
 
-```tsx
-{sticker("idle.png", width-82, 3, 80, 60)}
-{animation(s.seconds, ["idle.png","idle.png","idle.png","blink.png"], 4, width-82, 3, 80, 60)}
+```js
+const ui = require("@rune/ui")
+const {frame} = require("@inkflow")
+let line = ""
+frame.Connect(s => { line = s.items.map(c => c.text).join("  ") })
+module.exports = { render() { return ui.text(line, {size:18}) } }
 ```
 
-- `sticker(name,x,y,w,h,opacity=1)` 按逻辑像素指定左上角和绘制尺寸，透明度取 0 至 1。图像会缩放到给定尺寸，请保持原图宽高比。
-- `animation(seconds,frames,fps,x,y,w,h,loop=true)` 按时间选帧。重复文件名可延长停留时间，末尾传 `false` 可停在最后一帧。建议清单的刷新率与帧序列的播放速率一致，最高 24 帧/秒。清单 `fps:0` 不连续刷新，Linux 强制静态模式显示首帧。
-- 每个主题最多 32 张静态 PNG，文件合计上限 512 KiB，单张不超过 1024 × 1024，合计不超过 2,097,152 像素。每帧最多绘制 16 个贴图。使用分开的 PNG 帧，不支持 APNG。主题加载时解码，逐帧复用。
-- 只填文件名，主干限 1 至 48 个英文字母、数字、下划线或短横线，后缀为小写 `.png`。避开 Windows 保留设备名，不允许仅大小写不同的重名、子目录或符号链接。
-- 设置中心导出的 JSON 和 MCP 的 `theme_read`、`theme_apply` 使用顶层 `assets` 对象，键为清单中的文件名，值为 PNG 字节的标准 Base64 字符串，无数据 URI 前缀。普通主题可省略此字段。JSON 文件导入上限为 2,000,000 字节。
+在 manifest 中声明 windows，每项包含 `surface`、`width`、`height` 和可选的 `title`。第一项为主窗，其他项登记为共享状态的附窗。每个 surface 对应入口导出的同名函数，名称唯一，保留 main。运行 `project_launch({"id":"作品 ID"})`，或在本地使用 `inkflow-panel --app ID`，Windows 程序名为 `InkFlow-Panel.exe`。返回 PID 只说明进程已启动。独立进程使用启动时全局方案的服务，和候选窗各自持有脚本状态。
 
-### 按输入状态切换表情
+| @inkflow 接口 | 使用时机 |
+| --- | --- |
+| `frame.Connect(fn)` | 候选窗每次绘制前，含合成预览 |
+| `input.Connect(fn)` | 实际输入页变化时接收快照。根据 sequence、raw 或业务条件去重 |
+| `close.Connect(fn)` | 候选窗清空时释放脚本状态 |
+| `key.Connect(fn)` | 独立窗口接收自身的 Rune 按键事件，包含 window、key、shift、ctrl、alt、logo |
+| `window(surface, action, ...args)` | 操作同一 Rune 项目已声明的主窗或附窗，参数见下文和 [类型声明](types.d.ts) |
+| `windowEvent.Connect(fn)` | 窗口焦点或可见性改变时收到 `{window,type:"focus"或"visibility",value:boolean}` |
+| `call(id, body)` | 以 Promise 调用方案声明的服务或 PsychoScript 脚本 |
 
-动画主题读取 `s.activity`。新一轮组词和拼音变更触发 `"typing"`，保持 650 毫秒。拼音不变时，切换高亮、翻页或改变候选数触发 `"selecting"`，保持 820 毫秒。期间再次操作会重新计时，普通重绘不会续期，超时回到 `"idle"`。用 `s.seconds` 连续播放，避免连打时反复停在第一帧。
+
+### 原生窗口配置
+
+独立 UI 项目使用 `ui.manifest.windows`，功能插件使用 `views.window.manifest.windows`。两者都用 [NativeWindow](types.d.ts) 声明。下例是一块可拖动的悬浮工具面板。
+
+```json
+{
+  "surface":"tools","title":"工具","width":300,"height":160,
+  "transparent":true,"borderless":true,"resizable":false,
+  "alwaysOnTop":true,"openInactive":true,"noActivate":true,
+  "position":[80,100],"inputRegions":[[12,12,276,136]]
+}
+```
+
+```tsx
+import {window} from "@inkflow"
+export default {
+  render: () => <box/>,
+  tools: () => <box w={300} h={160} center>
+    <col w={276} h={136} fill="#18493F" radius={16}>
+      <imeWindowRegion mode="drag" w={276} h={60} center>
+        <text color="#FFFFFF">拖动工具面板</text>
+      </imeWindowRegion>
+      <box w={276} h={60} center onPress={()=>window("tools","center")}>
+        <text color="#FFFFFF">居中</text>
+      </box>
+    </col>
+  </box>
+}
+```
+
+| 字段 | 行为 |
+| --- | --- |
+| `transparent`、`borderless`、`opacity` | 透明合成、无系统装饰、0～1 的不透明度。透明窗口需要让根元素留出未填充的区域。Linux 上不透明度应用于 Rune 内容层 |
+| `position`、`centered` | 二选一。前者为桌面逻辑坐标 [x,y]，允许负数。后者在窗口所在屏幕居中 |
+| `minSize`、`maxSize`、`aspectRatio`、`resizable`、`resizeAnchor` | 尺寸约束和宽高比都用 [宽,高]。最小值 [0,0] 可解除 Rune 默认下限。锚点由支持该能力的后端应用 |
+| `physicalSize` | [宽,高] 物理像素，覆盖初始逻辑尺寸 |
+| `visible`、`keepRunning` | 默认显示。需要隐藏后重新打开的附窗可用 `visible:false,keepRunning:true` 并由主窗调用 open。关闭没有保留的窗会销毁实例 |
+| `clickThrough`、`inputRegions` | 整窗穿透会禁用本窗指针交互。Wayland 可改为指定表面局部逻辑矩形 [x,y,宽,高] 的数组，仅矩形内接收指针。空数组全穿透。两者不能同时启用。不会按透明像素自动生成轮廓 |
+| `openInactive`、`noActivate` | 前者请求打开时不激活。后者还会禁止脚本 focus，并在 Windows 使用 WS_EX_NOACTIVATE。Wayland 的桌面焦点策略仍然有效 |
+| `alwaysOnTop`、`skipTaskbar` | 请求置顶或从窗口列表隐藏，桌面有最终决定权 |
+| `toolWindow`、`undecoratedShadow` | Windows 工具窗口和无边框阴影 |
+| `colorScheme`、`backdrop` | system、light、dark。背景材质支持 none、Windows 的 mica、micaAlt、acrylic，以及有相应协议的 Wayland 合成器上的 blur |
+
+### 脚本控制
+
+用 surface 名调用 `window`。窗口必须属于本项目。在窗口创建后的事件中使用原生操作，预览和候选面板没有这些句柄。后端无法提供的状态允许为空。
+
+- `window("tools","state")` 读取就绪、焦点、大小、位置、比例等。`displays` 返回 Rune 可枚举的显示器及物理像素范围。
+- `open/show/hide/close/focus/center` 不带参数。设置标题用 `title` 加字符串。设置透明度用 `opacity` 加数值。
+- `window("tools","position",80,100)` 移动，`resize` 或 `resizeInstant` 加宽、高。`sizeLimits` 接受最小宽高和可选最大宽高，`aspectRatio` 接受宽高，省略参数清除约束。可用 `resizeAnchor`、`colorScheme`、`backdrop` 设置枚举值。
+- `minimized/maximized/fullscreen/transparent/borderless/resizable/alwaysOnTop/clickThrough` 接受布尔值。`inputRegions` 接受矩形数组，传 null 恢复整窗接收。运行时改区域会解除整窗穿透，改整窗穿透也会清掉旧区域。
+- 优先用 `imeWindowRegion` 声明原生拖动区。mode 支持 drag、titlebar、threshold、client 和八个缩放方向 n、s、e、w、nw、ne、sw、se。也可在有效按下事件内调用 `drag` 或 `dragResize` 加方向。Wayland 需要当前按下事件的序列号。不要用定时器模拟拖动。
+- GNOME Wayland 的位置、居中、置顶和窗口列表请求交给第 7 版 GNOME 扩展。异步结果通过 `window("tools","state").desktop` 读取。未发请求时为 null，随后为 pending、applied、constrained 或 unavailable。返回的是最近请求的桌面反馈，不会跟踪用户之后的移动。其他 Wayland 桌面没有这个 GNOME 接口。原生拖动和输入区域无需 GNOME 扩展。
+
+本地编辑时保存源码即可触发正在使用的候选窗热更新。通过 project_launch 单独启动的 UI 作品在重新启动后读取新版本。功能插件的 views.window 可独立热更新，使用 @inkflow 的 message.Connect 接收快照，post 发送字符串给所属插件。脚本更新保留业务任务，原生窗口规格、图像或着色器变化时重建窗口。详见[插件 SDK](../plugins/README.md)。内置示例见[素笺](../themes/minimal/index.tsx)。
+
+## 视图、布局和交互
+
+- 入口 `theme((frame, ui) => ...)` 的第二个回调参数提供 Rune 的视图环境。直接使用 `row`、`col`、`box`、`spacer`、`text`、`rich`、`virtualList` 和 `@rune/ui`。属性和事件类型见 [types.d.ts](types.d.ts)。需要保留滚动位置和动画状态的控件使用稳定的 key。
+- 在可交互的区域外包一层 `<imeRegion w={...} h={...}>`。它为平台标记鼠标区域，区内各个子控件的事件由 Rune 分发。支持 `onPress`、`onHover`、`onDrag`、`onMiddlePress`、`onScroll`，区域还提供 `onSecondary`。滚动容器使用 `scrollX` 或 `scrollY`。区域外可以透明穿透。系统按键仍由输入法和 Rime 接收。
+- 默认使用清单宽高。可放一个 `<imeFrame frameWidth={w} frameHeight={h}/>` 裁出左上角的实际显示范围，不能超出清单视口。高度可省略。候选允许隐藏、重复展示、分组、只显示高亮项或替换为其他视图。不要依赖可见顺序提交候选。
+- `surface(name)` 切换到同一脚本的另一个 Rune 视图。默认视图名为 `render`。名称用英文字母、数字、下划线，最多 128 字节。窗口关闭后回到默认视图。
+
+```tsx
+import {theme, surface, ime} from "../../sdk/sdk"
+export default theme(s =>
+  <imeRegion w={s.maxWidth} h={s.height} fill="#17342E" onPress={()=>surface("detail")}>
+    <text color="#FFFFFF">{s.preedit}</text>
+  </imeRegion>, {
+  detail: s => <imeRegion w={s.maxWidth} h={s.height} fill="#17342E" onSecondary={()=>surface("render")}>
+    <col>
+      <text color="#FFFFFF" onPress={()=>surface("render")}>返回</text>
+      {s.items.filter(c=>c.selected).map(c=>
+        <text key={c.id} color="#FFFFFF" onPress={()=>ime.select(c)}>{c.text}</text>)}
+    </col>
+  </imeRegion>
+})
+```
+
+## 数据与操作
+
+在[录音插件](../plugins/README.md)视图中，`task` 为 true，`items` 为空，`level` 是 0 至 100 的录音电平。`preedit` 提供预览文字，`status` 提供编辑提示。录音视图的服务来自所属插件。
+
+`Frame` 的完整字段见 [sdk.tsx](sdk.tsx)。`raw` 是当前编码，`preedit` 是预编辑文本，`caret`、`rawCaret` 和 `selection` 使用 UTF-8 字节偏移。`commitPreview` 可能为空。`status` 和 `pending` 表示方案状态与服务进度。`page` 从 1 开始，结合 `hasPrev` 和 `hasNext` 绘制翻页按钮。`activity`、`seconds`、`platform` 可用于调整交互。
+
+`selectKeys` 和候选的 `selectLabel` 来自 Rime，未定义时为空。`expanded` 是用户切换的展开状态。`items` 包含候选原文 `text`、按清单省略显示的 `label`、注释 `comment`、来源 `source`、高亮状态 `selected` 和测量结果。`ordinal` 从 1 开始，`id` 只对当前页有效。`actions` 是方案发布的具名动作，含 `id`、`label`、`key` 和测量值。前八项可对应 F1 至 F8，其他项的快捷键为空。主题可自行提供任意数量的交互控件。
+
+从 `../../sdk/sdk` 导入可选的 `ime`、`services`。每次实际指针事件最多发出一个编辑命令。服务调用独立于编辑命令，可由输入变化、回调或窗口事件触发。预览没有服务连接。异步结果需要上屏时，由当前候选窗的用户点击提交，或通过 Lua 让结果进入 Rime 菜单。
+
+| 操作 | 用途 |
+| --- | --- |
+| `ime.select(c)` | 选中当前候选，保留引擎的选词行为 |
+| `ime.commit(text)` | 直接提交非空文本并结束组合 |
+| `ime.page("next")`、`ime.page("prev")` | 请求翻页 |
+| `ime.cancel()` | 取消组合 |
+| `ime.dispatch(name, body)` | 交给当前方案 `inkflow.on_action`，正文可省略 |
+| `services.call(id, body)` | 返回 Promise，调用当前方案的服务或 PsychoScript 脚本 |
+
+服务 ID 使用小写字母、数字和下划线，最长 48 字节。请求正文最多 8000 字节，输入命令总长最多 8192 字节。多个 Promise 可以同时等待，结果最多 56000 字节。换页或清空时丢弃未完成的候选窗请求，脚本也应检查结果对应的输入。服务的声明、调度和取消见 [Rime SDK](../source/rime/SDK.md)。
+
+```tsx
+import {theme, ime, services} from "../../sdk/sdk"
+let value = "", query = ""
+export default theme(s => {
+  const result = query === s.raw ? value : ""
+  return <imeRegion w={s.maxWidth} h={s.height} fill="#16343A">
+    <col pad={10} gap={8}>
+      <box onPress={async () => {
+        query = s.raw
+        value = ""
+        try { value = await services.call("lookup", query) }
+        catch { value = "" }
+      }}><text color="#FFFFFF">{s.pending ? "查询中" : "查询"}</text></box>
+      {result && <box onPress={()=>ime.commit(result)}><text color="#ACF5D8">{result}</text></box>}
+    </col>
+  </imeRegion>
+})
+```
+
+仅作展示时可用 input.Connect 自动请求。需要影响组词时，使用方案的 `inkflow.request` 与 `inkflow.watch`，让 Rime 决定请求和选词时机。不要在渲染函数中发请求。
+
+## 绘图和动画
+
+使用 `art`、`draw`、`path` 或 `imePathText` 绘制自定义图形，接口见 [绘图绑定](../source/bindings/generated/API.md)。`chip` 适合用同一条路径绘制异形标签并定义鼠标区域，`pager(s,width)` 是可选的翻页按钮。插画主题使用 `collection` 为超过九项的页面提供横向滚动列表。自定义主题直接使用 `theme`。
+
+将静态 PNG 放入 `assets/`，在清单中列出文件名，如 `"assets":["idle.png","blink.png"]`。用 `sticker(name,x,y,w,h,opacity)` 放置图片，或用 `animation(s.seconds,names,fps,x,y,w,h,loop)` 切换帧。MCP 的 `ui.assets` 用文件名映射到标准 Base64，无数据 URI 前缀。源码模块放在入口同一目录，用相对路径导入。
 
 在清单中可选填 `"commitFrames":["heart-0.png","heart-1.png"]`。每张图也要在 `assets` 声明，固定为 64 × 64 像素，最多 8 张，计入原贴图限额。整段上屏后系统立即移除候选和点击区域，在原面板右上角向左留 10 像素，逐张显示 65 毫秒。仅使用已缓存的图像，不向脚本传递上屏文本。需要已显示的 Rune 候选页、至少 74 × 64 的面板及足够的帧缓冲空间。取消、失焦和新输入会收起动画。Linux 强制静态模式不播放，升级后请重新登录以加载新版 GNOME 扩展。
 
-## 接口
+## 自定义 GPU 着色器
 
-| 名称 | 作用 |
+候选窗和独立窗口都能用 `imeShader` 给一个组件及其子树添加 Rune 的 WGSL 片元着色器。用 [微光示例](shader.json) 作为 `project_apply` 的 `ui` 参数即可发布。示例把动效放在背景层，文字和选词按钮保持清晰。
+
+1. 调用 `project_sdk(kind="ui")`。返回的 `shader_example` 是完整项目，`shader_prelude` 是当前 Rune 自动注入的 WGSL 声明和函数。不要把它再复制进着色器。
+2. 在 `ui.files` 中同时提交脚本和纯文本 `.wgsl` 文件。文件都放在项目根目录。清单的 `entry` 指向脚本。修改已有作品时用 `project_read` 读取完整源码和版本，保留其余文件和资源。
+3. 在 JSX 或 TSX 中写 `<imeShader shader="glow.wgsl" clock uniforms={[0.16]} w={240} h={56} fill="#102B35"/>`。JS 或 TS 可调用 `ui.imeShader({shader:"glow.wgsl", clock:true, uniforms:[0.16], w:240, h:56}, [child])`，其中 `ui` 来自 `@rune/ui`。候选窗的指针区域仍由 `imeRegion` 或候选标签定义。
+
+下面的片元函数给已有内容添加随时间移动的青色光带。
+
+```wgsl
+@fragment
+fn fs_main(p: RuneShaderIn) -> @location(0) vec4<f32> {
+    let base = rune_sample_srgb(p.uv);
+    let phase = p.uv.x * 6.28 + p.uv.y * 1.4 - u_rune.time * 1.7;
+    let glow = (0.5 + 0.5 * cos(phase)) * rune_param(0u);
+    let rgb = base.rgb + vec3<f32>(0.12, 0.92, 0.78) * glow;
+    return rune_from_srgb(vec4<f32>(rgb, base.a));
+}
+```
+
+| 属性 | Rune 行为 |
 | --- | --- |
-| theme(view) | 将接受 Frame 的函数包装成 PsychoScript 的 update 和 render 入口 |
-| Frame.items | 当前页的只读候选列表。实际页有 1～9 项。默认页长 5，Tab 可临时展开到 9 项 |
-| Frame.preedit / page | 未分词的当前拼音和从 1 开始的页码 |
-| Frame.height / maxWidth | 主题高度与宿主允许的最大宽度 |
-| Frame.activity | 当前状态，typing、selecting 或 idle |
-| Frame.seconds | 本主题启用后经过的秒数，供动画计算使用 |
-| Candidate.id / ordinal / selected | 页内标识、从 1 起的快捷键编号、高亮状态 |
-| Candidate.width / textWidth / height / baseline | 包含编号与间距的宽度、纯文字宽度、文字高度、首行基线 |
-| imeFrame | 每帧必须出现一次，声明最终裁剪宽度 |
-| tile / imeCandidate | 原生候选词绘制与命中区。必须为每个 id 渲染且只渲染一次 |
-| art / imeCanvas | 绘制装饰性图形。每个画布最多 128 条绘图命令、256 条路径命令和 1024 个点 |
-| path / draw | 直线、二次和三次贝塞尔、闭合多边形、描边、填充、圆角矩形等。参数见 graphics.ts |
-| rounded / arc / point | 圆角路径、弧线采样点与极坐标换算 |
-| imePathText | 沿曲线布置装饰性文字。使用 value、size、ink 与 curve 属性 |
-| @ime/metrics | measureText(text, size) 返回默认字重下的宽高。候选字体以宿主传入的测量数据为准 |
+| `shader`、`entryPoint` | 引用文件名，默认入口为 `fs_main`。同一个文件可包含多个 `@fragment` 入口 |
+| `uniforms` | 最多 64 个有限的 f32 数值。通过 `rune_param(0u)` 等按下标读取，可按当前选词和交互状态更新 |
+| `textures` | 最多 4 张已声明的 PNG。用 `["noise.png", {asset:"wave.png",fit:"fill"}]` 绑定，再用 `rune_tex0(uv)`、`rune_tex1(uv)` 采样。默认拉伸，另可用 `fit` 完整显示或 `fill` 铺满裁剪 |
+| `clock` | 默认关闭。开启后 Rune 更新 `u_rune.time` 并请求重绘，无需脚本定时器 |
+| `pending` | GPU 管线编译期间默认 `"unshaded"` 显示原始内容。`"hidden"` 暂时隐藏整个子树 |
 
-所有位置按窗口逻辑像素计算。颜色支持 #RRGGBB 和 #RRGGBBAA。tile 的参数依次为候选对象、左上角 x/y、宽高、局部轮廓、底色、字色、序号色、可选文字中心 x/y。可传多条闭合轮廓，按奇偶规则形成孔洞。画布装饰不参与点击。候选轮廓内部即使填充颜色透明，也会响应点击。每帧最多 1200 个合并后的水平命中条。候选应完全可见、避免互相遮挡。主题不能直接调用 Fcitx5 提交任意文本。
+`rune_sample(uv)` 读到预乘透明度的子树像素。直接处理 sRGB 颜色时搭配 `rune_sample_srgb` 和 `rune_from_srgb`。着色器改变像素，布局和点击区域仍由 Rune 元素决定。
 
-## 故障处理和边界
+含 WGSL 的项目在候选窗自动模式下请求 GPU。强制 CPU 时保留原始内容。发布会用 Rune 的 WGSL 编译器检查源码并报告文件和行号，具体设备上的管线由 Rune 在绘制时编译。可选的 `ui.validate_only` 返回 CPU 缩略图，`shader_effects:false` 表示图中没有 GPU 效果。实际效果请在 GPU 候选窗或独立窗口查看。
 
-Rune 通过 inotify 监听安装目录、主题目录和当前生效的主题子目录。约 50 毫秒内的文件变更会合并处理，无法订阅时约每秒检查一次。选择「系统候选」时不启动 Rune 候选进程。
+## 当前宿主预算
 
-加载新实例时，先试排五项和一项，再试排已有的当前页。[加载与回退逻辑](../source/ui/src/theme.rs) 按主题 ID 区分两种情况。
-
-- **编辑同一主题**。校验失败时继续使用当前实例，修正文件并保存后重试。运行中绘制失败时，优先尝试同一 ID 的上一版，再回退到内置素笺。重启后不保留内存中的上一版。
-- **切到另一个主题**。若新 ID 加载失败，使用内置素笺，避免继续向旧主题脚本传递输入。
-
-排查时看安装目录的 `state/ui.json`。`requested` 是请求的主题 ID，`active` 是渲染器当前使用的 ID，`error` 记录错误。
-
-| 错误码 | 应检查 |
+| 项目 | 范围 |
 | --- | --- |
-| E_COMPILE / E_RENDER / E_UPDATE | TSX 语法、导入路径、运行时异常与属性名称 |
-| E_MANIFEST_HEIGHT / E_TRACKING / E_FAMILY | 清单的尺寸与字体参数 |
-| E_FRAME / E_FRAME_WIDTH | 最终宽度声明是否存在并在限额内 |
-| E_INCOMPLETE / E_COUNT / E_REPEAT | 每项是否恰好渲染一次 |
-| E_LAYOUT / E_SHAPE / E_LABEL_BOUNDS | 布局是否越界，轮廓能否容纳文字中心与尺寸 |
+| 每页候选 | 1 至 32，IBus 最多 16 |
+| 视口 | 宽 1 至 4096，省略时为 1152。高 1 至 2160。实际可见范围还受屏幕工作区约束 |
+| 清单字体 | `fontSize` 1 至 512，`weight` 300 至 800，`maxChars` 可设为正整数，省略时按宽度测量。另可指定 `fontFamily` 和 `tracking` |
+| 定位 | `center` 选择居中或左侧跟随插入点。`layout:"row"` 对横排的标签做宽度分配 |
+| 刷新 | `fps` 0 至 240。0 不要求连续刷新，Rune 动画与脚本仍可请求重绘。GPU 特效可声明 `requiresGpu:true` |
+| 主题源码 | 清单 64 KiB。JS、JSX、TS、TSX 和 WGSL 的文件名与源码合计 2 MiB，不设文件数量和单文件配额。导入包最多 16 MiB |
+| 图片 | 不设张数，PNG 文件合计 8 MiB，单边最多 4096 像素，解码合计 16777216 像素 |
+| 窗口命中 | 平台最多接收 1200 条区域。普通列表用一个 `imeRegion` 包住，内部由 Rune 命中 |
 
-宿主在主题画布外提供翻页按钮，并处理候选词上的滚轮事件和方向键跨页。主题只需绘制当前页，沿用原有的候选编号和命中区域，无需给按钮留白。
+## 外部程序画面
 
-推荐用 `s.items.map` 动态排布，为长词保留宽度。`bash theme.sh check my-theme` 对 1～9 项逐项切换高亮，核对命中带中心与 Rune 几何结果。可在编辑器中输入 `shuru` 后按 Tab，检查末项是否可见、可选，长词是否溢出。
-
-开发环境有 TypeScript 时，可在包含 sdk 和 themes 的目录运行 `tsc -p sdk/tsconfig.json` 检查类型。PsychoScript 的支持范围仍需运行时验证。
-
-主题能够读取正在输入的拼音。当前宿主保留候选词的显示与提交，限制脚本单次运行时间（35 毫秒）和可达堆内存（24 MiB）。通过设置或 MCP 导入时，校验进程使用 bubblewrap 隔离和资源限制。正式运行时仍使用现有的 PsychoScript 宿主，不能视为完整的系统沙箱。只使用可信主题。候选窗脚本没有模型接口。
+功能插件的 Rune 视图可通过 `<imeSurface worker="processor" output="main" w={240} h={160}/>` 连接所属会话。项目通过原生任务启动程序，节点只负责显示和 Rune 布局，不执行程序。参见[通道、同步和支持范围](../plugins/README.md#外部画面)。

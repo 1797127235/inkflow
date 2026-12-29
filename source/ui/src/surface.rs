@@ -1,4 +1,4 @@
-use crate::join::{Panel, W};
+use crate::join::Panel;
 use rune::{
     gpu,
     render::{Gpu, OFFSCREEN_FORMAT, Offscreen, Renderer},
@@ -9,14 +9,14 @@ use rune_staging::Readback;
 // the CPU, rounded up to a reusable size, and copy directly into the slot.
 pub struct Surface {
     target: Offscreen,
-    banks: [Option<Readback>; 3],
+    bank: Option<(usize, Readback)>,
 }
 impl Surface {
-    pub fn new(gpu: &Gpu, height: usize) -> Self {
+    pub fn new(gpu: &Gpu, width: usize, height: usize) -> Self {
         let texture = gpu.device.create_texture(&gpu::TextureDescriptor {
             label: Some("candidate viewport"),
             size: gpu::Extent3d {
-                width: W as u32,
+                width: width as u32,
                 height: height as u32,
                 depth_or_array_layers: 1,
             },
@@ -29,7 +29,7 @@ impl Surface {
         });
         Self {
             target: Offscreen::from_texture(texture),
-            banks: Default::default(),
+            bank: None,
         }
     }
     pub fn draw(
@@ -40,17 +40,20 @@ impl Surface {
         width: usize,
         dst: &mut [u8],
     ) {
-        const BAND: usize = W / 3;
-        let index = (width - 1) / BAND;
-        let bank = self.banks[index].get_or_insert_with(|| {
-            Readback::new(
-                &gpu.device,
-                "candidate pixels",
-                ((index + 1) * BAND) as u32,
-                self.target.height,
-                4,
-            )
-        });
+        let band = width.next_multiple_of(64).min(self.target.width as usize);
+        if self.bank.as_ref().is_none_or(|(w, _)| *w < band) {
+            self.bank = Some((
+                band,
+                Readback::new(
+                    &gpu.device,
+                    "candidate pixels",
+                    band as u32,
+                    self.target.height,
+                    4,
+                ),
+            ));
+        }
+        let bank = &self.bank.as_ref().unwrap().1;
         panel.draw_band(gpu, renderer, &self.target, bank);
         let buffer = bank.buffer();
         buffer.slice(..).map_async(gpu::MapMode::Read, |_| {});
@@ -84,13 +87,13 @@ impl Painter {
         }
         let gpu = Gpu::headless();
         let renderer = Renderer::new(&gpu.device, OFFSCREEN_FORMAT);
-        let surface = Surface::new(&gpu, height);
+        let surface = Surface::new(&gpu, 1, height);
         Self::Animated(Box::new((gpu, renderer, surface)))
     }
     pub fn try_gpu(height: usize) -> Result<Self, String> {
         let gpu = Gpu::try_new(Gpu::instance(), None)?;
         let renderer = Renderer::try_new(&gpu.device, OFFSCREEN_FORMAT)?;
-        let surface = Surface::new(&gpu, height);
+        let surface = Surface::new(&gpu, 1, height);
         Ok(Self::Animated(Box::new((gpu, renderer, surface))))
     }
     // Discard transient pixels without tearing down the renderer, font
@@ -101,7 +104,7 @@ impl Painter {
                 painter.forget();
                 *canvas = Vec::new();
             }
-            Self::Animated(target) => target.2.banks = Default::default(),
+            Self::Animated(target) => target.2.bank = Default::default(),
         }
     }
     pub fn reset(&mut self) {
@@ -114,7 +117,7 @@ impl Painter {
         let height = panel.cfg.height;
         match self {
             Self::Static(painter, canvas) => {
-                canvas.resize(W * height * 4, 0);
+                canvas.resize(panel.cfg.width * height * 4, 0);
                 if let Err(reason) = panel.draw_static(painter, canvas) {
                     if std::env::var_os("INKFLOW_PRIVATE_TEST").is_some() {
                         eprintln!("InkFlow CPU paint: {reason:?}");
@@ -124,7 +127,7 @@ impl Painter {
                 }
                 for (out, row) in dst
                     .chunks_exact_mut(width * 4)
-                    .zip(canvas.chunks_exact(W * 4))
+                    .zip(canvas.chunks_exact(panel.cfg.width * 4))
                 {
                     for (a, b) in out.chunks_exact_mut(4).zip(row.chunks_exact(4)) {
                         a.copy_from_slice(&[b[2], b[1], b[0], b[3]]);
@@ -133,8 +136,10 @@ impl Painter {
             }
             Self::Animated(target) => {
                 let (gpu, renderer, surface) = target.as_mut();
-                if surface.target.height as usize != height {
-                    *surface = Surface::new(gpu, height)
+                if surface.target.height as usize != height
+                    || surface.target.width as usize != panel.cfg.width
+                {
+                    *surface = Surface::new(gpu, panel.cfg.width, height)
                 }
                 surface.draw(gpu, renderer, panel, width, dst);
             }

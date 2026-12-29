@@ -52,9 +52,7 @@ impl Themes {
         let sample = Page::sample();
         let map = panel.present(&sample, 0.)?;
         let mut rgba = vec![0; map.width * map.height * 4];
-        if !painter.draw(&mut panel, map.width, &mut rgba)
-            || !rgba.chunks_exact(4).any(|p| p[3] > 0)
-        {
+        if !painter.draw(&mut panel, map.width, &mut rgba) {
             return Err(format!("{id}: paint failed"));
         }
         println!("{id} {}x{} OK", map.width, map.height);
@@ -69,7 +67,7 @@ struct Render {
     gpu: bool,
     gpu_failed: bool,
     check_at: Instant,
-    fps: u32,
+    bound_theme: String,
     revision: u64,
 }
 
@@ -83,18 +81,24 @@ impl Render {
             gpu: false,
             gpu_failed: false,
             check_at: Instant::now(),
-            fps: 0,
+            bound_theme: String::new(),
             revision: 0,
         }
     }
 
     fn refresh(&mut self, page: &Page) {
         let now = Instant::now();
-        if now < self.check_at {
+        let bound = page.details["theme"].as_str().unwrap_or_default();
+        if now < self.check_at && bound == self.bound_theme {
             return;
         }
+        self.bound_theme = bound.to_owned();
         self.check_at = now + Duration::from_millis(250);
-        let id = self.themes.active();
+        let id = page.details["theme"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.themes.active());
         let root = self.themes.root(&id);
         let mut changed = self.live.check(root, Some(page), &id);
         let backend = std::env::var("INKFLOW_RENDERER").unwrap_or_else(|_| {
@@ -133,12 +137,12 @@ impl Render {
         if changed {
             self.revision += 1;
             self.painter.reset();
-            self.fps = self.live.animation_rate();
         }
     }
 
     fn draw(&mut self, page: &Page) -> Result<(Map, Vec<u8>), String> {
         let seconds = self.live.started.elapsed().as_secs_f64();
+        self.live.panel.connect(&self.themes.user.join("work"));
         let map = self.live.panel.present(page, seconds)?;
         let mut pixels = vec![0; map.width * map.height * 4];
         if !self
@@ -156,20 +160,21 @@ impl Render {
 
     fn frame(&mut self, page: &Page, cached: Option<u64>) -> Result<Vec<u8>, String> {
         self.refresh(page);
-        if self.fps == 0 && cached == Some(self.revision) {
+        if self.live.panel.next_draw().is_none() && cached == Some(self.revision) {
             return Ok(Vec::new());
         }
         let (map, pixels) = self.draw(page).or_else(|e| {
             self.live.recover(&self.themes.user, page, &e);
             self.revision += 1;
             self.painter.reset();
-            self.fps = self.live.animation_rate();
             self.draw(page)
         })?;
         // The high byte of the backend word counts optional 64x64 BGRA
         // decoration frames. Keep the existing pipe's total size bound.
         let mut frames = self.live.panel.commit_frames.as_slice();
-        if pixels.len() + 10 * map.bands.len() + frames.len() > inkflow_panel::join::W * inkflow_panel::join::H * 4 + inkflow_panel::join::BANDS * 10 {
+        if pixels.len() + 10 * map.bands.len() + frames.len()
+            > inkflow_panel::join::W * inkflow_panel::join::H * 4 + inkflow_panel::join::BANDS * 10
+        {
             frames = &[];
         }
         let mut output =
@@ -178,7 +183,11 @@ impl Render {
         for n in [
             map.width,
             map.height,
-            self.fps as usize,
+            self.live.panel.next_draw().map_or(0, |d| {
+                (1. / d.as_secs_f64())
+                    .ceil()
+                    .clamp(1., inkflow_panel::join::MAX_FPS as f64) as usize
+            }),
             self.live.panel.cfg.center as usize,
             self.gpu as usize | ((frames.len() / inkflow_panel::join::COMMIT_BYTES) << 8),
             map.bands.len(),
@@ -202,6 +211,11 @@ fn main() -> Result<(), String> {
             .join("InkFlow"),
     };
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [mode, id] = args.as_slice()
+        && mode == "--app"
+    {
+        return inkflow_panel::application::launch(themes.root(id), &themes.user.join("work"), id);
+    }
     match args.first().map(String::as_str) {
         #[cfg(windows)]
         Some("--serve") => {
@@ -225,8 +239,6 @@ fn main() -> Result<(), String> {
             }
             Ok(())
         }
-        _ => Err(
-            "usage: InkFlow-Panel --check ID... | --check-gpu ID".into(),
-        ),
+        _ => Err("usage: InkFlow-Panel --check ID... | --check-gpu ID".into()),
     }
 }

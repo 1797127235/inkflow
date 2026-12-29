@@ -288,12 +288,12 @@
   },
   "limits": {
     "coord": 4096,
-    "font_max": 128,
-    "operations": 128,
-    "points": 1024,
+    "font_max": 512,
+    "operations": 2048,
+    "points": 32768,
     "stroke": 64,
-    "text_bytes": 1024,
-    "verbs": 256
+    "text_bytes": 8192,
+    "verbs": 8192
   },
   "nodes": {
     "imeCanvas": {

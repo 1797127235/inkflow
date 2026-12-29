@@ -38,7 +38,7 @@
 #include "applications.h"
 #include "../../bindings/generated/panel.h"
 #include "health.h"
-#include "../../voice/client.h"
+#include "../../plugins/client.h"
 #include <fcitx/surroundingtext.h>
 #include <fcitx-utils/utf8.h>
 #include <fcitx/action.h>
@@ -70,7 +70,8 @@ struct State final : InputContextProperty, DirectInput {
     uint64_t token = 0;
     uint32_t view = 0, offset = 0, selected = 0, count = 5, caret = 0, focusEnd = 0;
     bool hasNext = false;
-    string raw, shown, pendingClosers;
+    string raw, shown, pendingClosers, panelData, schemeStatus;
+    uint32_t buttons = 0;
     struct Recall {
         string keys, word;
         unsigned end = 0;
@@ -80,7 +81,7 @@ struct State final : InputContextProperty, DirectInput {
     Rect preeditOrigin;
     double originScale = 0;
     bool originRelative = false;
-    std::vector<string> rows;
+    std::vector<string> rows, notes;
     uint32_t tool = 0;
     unsigned paging() const {
         if (rows.empty())
@@ -125,8 +126,14 @@ struct State final : InputContextProperty, DirectInput {
         hasNext = frame.has_next;
         selected = frame.selected;
         rows.clear();
-        for (uint32_t i = 0; i < frame.count; ++i)
+        notes.clear();
+        panelData = frame.panel;
+        buttons = frame.button_count;
+        schemeStatus = frame.status;
+        for (uint32_t i = 0; i < frame.count; ++i) {
             rows.emplace_back(frame.words[i]);
+            notes.emplace_back(frame.annotations[i]);
+        }
     }
     void clear() {
         tap = FcitxKey_None;
@@ -134,8 +141,12 @@ struct State final : InputContextProperty, DirectInput {
         recall = {};
         pathInput = tilde = numeric = url = history = false;
         ink_clear(core);
-        tool = 0;
+        tool = buttons = 0;
+        schemeStatus.clear();
         rows.clear();
+        notes.clear();
+        actions.fill(0);
+        panelData.clear();
         raw.clear();
         shown.clear();
         pendingClosers.clear();
@@ -205,11 +216,11 @@ bool saveModes(const string &text) {
 class Engine final : public InputMethodEngineV3 {
     Instance *inst;
     Shortcuts shortcuts;
-    Dictation voice;
-    std::optional<unsigned> voiceCursor;
-    unsigned voiceKey = 0;
-    VoiceGesture gesture;
-    std::unique_ptr<EventSourceTime> speech, holdTimer;
+    EditTask pluginTask;
+    std::optional<unsigned> taskCursor;
+    unsigned taskKey = 0;
+    ActionGesture gesture;
+    std::unique_ptr<EventSourceTime> speech, holdTimer, serviceTimer;
     string base = basePath();
     Applications applications{base};
     const char *tr(const char *cn, const char *tw, const char *en) const {
@@ -517,7 +528,7 @@ class Engine final : public InputMethodEngineV3 {
         io = inst->eventLoop().addIOEvent(
             socket.fd(), IOEventFlags{IOEventFlag::In, IOEventFlag::Hup, IOEventFlag::Err},
             [this](EventSourceIO *, int fd, IOEventFlags) {
-                char data[32768];
+                char data[65536];
                 ssize_t n = recv(fd, data, sizeof data, MSG_DONTWAIT);
                 if (n <= 0) {
                     if (n < 0 && (errno == EINTR || errno == EAGAIN))
@@ -617,21 +628,13 @@ class Engine final : public InputMethodEngineV3 {
         queued = 0;
         if (!deadline->isEnabled())
             arm(deadline.get(), 220000);
-        if (s->raw.size() > 2000 || s->raw.find_first_of("\t\r\n") != string::npos) {
+        string cmd = "P\t" + std::to_string(rendering) + "\t" + std::to_string(rendering % PANEL_SLOTS) +
+                     "\t" + std::to_string(s->selected) + "\t" +
+                     std::to_string(s->rows.empty() ? 1 : s->offset / s->count + 1) + "\t" + s->panelData;
+        if (cmd.size() > 65536) {
             rendering = 0;
             fallback(false);
             return;
-        }
-        string cmd = "P\t" + std::to_string(rendering) + "\t" + std::to_string(rendering % PANEL_SLOTS) +
-                     "\t" + std::to_string(s->selected) + "\t" +
-                     std::to_string(s->offset / s->count + 1) + "\t" + s->raw;
-        for (const auto &w : s->rows) {
-            if (w.find_first_of("\t\r\n") != string::npos || w.size() > 2000) {
-                rendering = 0;
-                fallback(false);
-                return;
-            }
-            cmd += "\t" + w;
         }
         if (!writeWorker(cmd)) {
             rendering = 0;
@@ -674,10 +677,26 @@ class Engine final : public InputMethodEngineV3 {
             }
             return;
         }
-        if (type == 'K') {
-            uint32_t i;
-            if ((in >> i) && valid(ic) && seq == current && state(ic)->custom)
-                choose(ic, seq, i);
+        if (type == 'U') {
+            if (!valid(ic) || !seq || current != seq || !state(ic)->custom ||
+                state(ic)->view != seq || in.get() != ' ') return;
+            const auto start = in.tellg();
+            if (start < 0 || size_t(start) >= data.size()) return;
+            const string command = data.substr(size_t(start));
+            if (command.size() > PANEL_COMMAND_BYTES) return;
+            if (pluginTask.active()) {
+                if (command == "cancel:") cancel(ic);
+                else if (command == "dispatch:confirm\n") pluginTask.edit(EditTask::Accept);
+                return;
+            }
+            if (command.starts_with("select:")) {
+                uint32_t row;
+                std::istringstream rowInput(command.substr(7));
+                if ((rowInput >> row) && rowInput.eof() && row < state(ic)->rows.size())
+                    choose(ic, seq, row);
+            } else if (!state(ic)->recall.selecting) {
+                dispatch(ic, INK_UI, false, 0, command);
+            }
             return;
         }
         if (recovering || rendering != seq)
@@ -748,18 +767,32 @@ class Engine final : public InputMethodEngineV3 {
             fallback();
         }
     }
-    void abortVoice() {
-        voiceCursor.reset();
+    void abortTask() {
+        taskCursor.reset();
         gesture.reset();
         holdTimer->setEnabled(false);
-        if (voice.active()) {
+        if (pluginTask.active()) {
             speech->setEnabled(false);
-            voice.cancel();
+            pluginTask.cancel();
         }
     }
-    void voicePreview(InputContext *ic, const string &value) {
+    void taskPreview(InputContext *ic, const string &value) {
         auto &panel = ic->inputPanel();
         panel.reset();
+        auto *s = state(ic);
+        if (pluginTask.custom() && canDraw(ic)) {
+            if (++counter == 0) ++counter;
+            s->view = counter;
+            s->custom = true;
+            s->offset = s->selected = 0;
+            s->panelData = "[" + pluginTask.details() + ",[],[]]";
+            panel.setCustomInputPanelCallback([this](InputContext *target) { request(target); });
+            request(ic);
+        } else if (s->custom) {
+            hide();
+            s->custom = false;
+        }
+        if (!s->custom && !pluginTask.instruction().empty()) panel.setAuxUp(Text(pluginTask.instruction()));
         Text t;
         t.append(value, TextFormatFlags{TextFormatFlag::Underline, TextFormatFlag::DontCommit});
         t.setCursor(value.size());
@@ -783,57 +816,58 @@ class Engine final : public InputMethodEngineV3 {
         cursor = near.cursor();
         return true;
     }
-    bool canDictate(InputContext *ic) {
+    void deliver(InputContext *ic, const string &text) {
+        ic->commitString(text);
+        if (!privateMode) ink_committed(runtime.get(), utf8::length(text));
+    }
+    bool canStartTask(InputContext *ic) {
         auto *s = state(ic);
         std::optional<unsigned> cursor;
         return !privateMode && s->raw.empty() && !s->recall.selecting &&
                s->pendingClosers.empty() && checkCursor(ic, cursor);
     }
-    void startVoice(InputContext *ic, unsigned trigger, bool toggle, bool modifier = false) {
+    void startTask(InputContext *ic, unsigned trigger, bool toggle, bool modifier = false) {
         auto ref = ic->watch();
         cancel(ic);
-        if (!ref.get() || !valid(ic) || !checkCursor(ic, voiceCursor)) return;
-        if (!modifier) voiceKey = trigger;
+        if (!ref.get() || !valid(ic) || !checkCursor(ic, taskCursor)) return;
+        if (!modifier) taskKey = trigger;
         else if (!toggle) gesture.arm(trigger, false);
-        if (!voice.start(base + "/lib/voice/inkflow-voice", trigger, toggle)) {
+        if (!pluginTask.start(base + "/lib/inkflow-plugins", trigger, toggle, shortcuts.route)) {
             inst->showCustomInputMethodInformation(ic,
-                tr("无法启动语音输入", "無法啟動語音輸入", "Cannot start dictation"));
+                tr("无法启动插件", "無法啟動外掛", "Cannot start plugin"));
             return;
         }
         arm(speech.get(), 20000);
-        voicePreview(ic, tr("正在打开麦克风…", "正在開啟麥克風…", "Opening microphone…"));
     }
-    void pollVoice() {
-        if (!voice.active()) return;
+    void pollTask() {
+        if (!pluginTask.active()) return;
         auto *ic = active.get();
-        if (!valid(ic) || privateMode || !checkCursor(ic, voiceCursor)) {
-            abortVoice();
+        if (!valid(ic) || privateMode || !checkCursor(ic, taskCursor)) {
+            abortTask();
             if (ic) cancel(ic);
             return;
         }
         string text;
-        auto event = voice.poll(text);
-        if (event == Dictation::Commit || event == Dictation::Failed) {
+        auto event = pluginTask.poll(text);
+        if (event == EditTask::Commit || event == EditTask::Failed) {
             auto ref = ic->watch();
-            auto cursor = voiceCursor;
+            auto cursor = taskCursor;
             cancel(ic);
             if (!ref.get() || !valid(ic) || privateMode || !checkCursor(ic, cursor)) return;
-            if (event == Dictation::Failed || !utf8::validate(text))
+            if (event == EditTask::Failed || !utf8::validate(text))
                 inst->showCustomInputMethodInformation(ic,
-                    tr("语音输入不可用，请检查麦克风和模型", "語音輸入不可用，請檢查麥克風和模型",
-                       "Dictation unavailable. Check microphone and model."));
+                    tr("插件任务失败", "外掛任務失敗",
+                       "Plugin task failed."));
             else if (!text.empty())
-                ic->commitString(text);
+                deliver(ic,text);
             return;
         }
         arm(speech.get(), 20000);
-        if (event == Dictation::Preview && utf8::validate(text) && !text.empty())
-            voicePreview(ic, text);
-        else if (event == Dictation::Ready)
-            voicePreview(ic, tr("正在听写…", "正在聽寫…", "Listening…"));
+        if (event == EditTask::Preview && utf8::validate(text))
+            taskPreview(ic, text);
     }
     void cancel(InputContext *ic) {
-        if (active.get() == ic) abortVoice();
+        if (active.get() == ic) abortTask();
         if (active.get() == ic)
             hide();
         auto *s = state(ic);
@@ -882,6 +916,7 @@ class Engine final : public InputMethodEngineV3 {
             if (timedView)
                 ++health.skipped;
             const bool draw = canDraw(ic);
+            if (!draw && !s->schemeStatus.empty()) p.setAuxUp(Text(s->schemeStatus));
             timedView = keyTime && draw ? s->view : 0;
             frameTime = keyTime;
             auto list = std::make_unique<PageList>(s->paging(), [this, v = s->view](unsigned key) {
@@ -894,7 +929,7 @@ class Engine final : public InputMethodEngineV3 {
                                    Key(FcitxKey_7), Key(FcitxKey_8), Key(FcitxKey_9)});
             list->setPageSize(s->count);
             for (uint32_t i = 0; i < s->rows.size(); ++i) {
-                list->append<Entry>(s->rows[i], [this, v = s->view, i](InputContext *target) {
+                list->append<Entry>(s->rows[i] + (s->notes[i].empty() ? "" : "  " + s->notes[i]), [this, v = s->view, i](InputContext *target) {
                     choose(target, v, i);
                 });
             }
@@ -934,11 +969,12 @@ class Engine final : public InputMethodEngineV3 {
             return;
         // A widget can reuse one IC for a URL box and a normal text area.
         // Never let pending text, a suggestion or the previous caret cross it.
-        bool shown = gesture.pending() || voice.active() ||
+        bool shown = gesture.pending() || pluginTask.active() ||
                      !s->raw.empty() || !s->pendingClosers.empty();
         s->choice = std::move(c);
         if (s->core)
             ink_focus(s->core, s->choice.app.data(), s->choice.app.size());
+        shortcuts.app = s->choice.app;
         s->english = s->choice.english;
         if (shown)
             cancel(ic);
@@ -1033,7 +1069,7 @@ class Engine final : public InputMethodEngineV3 {
                 return false;
             s->pendingClosers.erase(0, close.size());
             auto ref = ic->watch();
-            ic->commitString(close);
+            deliver(ic,close);
             if (ref.get() && valid(ic))
                 publish(ic);
             return true;
@@ -1051,13 +1087,17 @@ class Engine final : public InputMethodEngineV3 {
         ic->forwardKey(Key(FcitxKey_Right));
         return true;
     }
-    bool dispatch(InputContext *ic, uint32_t key, bool shift = false, uint32_t row = 0) {
-        auto *s = state(ic);
+    InkSession *sessionFor(State *s) {
         if (!s->core) {
-            s->core = ink_session_new(runtime.get());
-            ink_focus(s->core, s->choice.app.data(), s->choice.app.size());
+            s->core = ink_session_new(runtime.get(), PANEL_MAX_CANDIDATES);
+            if (s->core) ink_focus(s->core, s->choice.app.data(), s->choice.app.size());
+            shortcuts.app = s->choice.app;
         }
-        if (!s->core)
+        return s->core;
+    }
+    bool dispatch(InputContext *ic, uint32_t key, bool shift = false, uint32_t row = 0, const string &command = {}) {
+        auto *s = state(ic);
+        if (!sessionFor(s))
             return false;
         if (s->recall.selecting)
             applications.reload();
@@ -1073,8 +1113,13 @@ class Engine final : public InputMethodEngineV3 {
         }
         InkFrame frame{};
         const auto begin = now(CLOCK_MONOTONIC);
-        int rc = ink_live_key(s->core, key, shift, s->token, row, &frame);
-        health.keys.add(now(CLOCK_MONOTONIC) - begin);
+        int rc = key == INK_UI
+            ? ink_ui_command(s->core, s->token, reinterpret_cast<const uint8_t *>(command.data()), command.size(), &frame)
+            : ink_live_key(s->core, key, shift, s->token, row, &frame);
+        if (key != INK_POLL) health.keys.add(now(CLOCK_MONOTONIC) - begin);
+        if (!rc && frame.pending) arm(serviceTimer.get(), 40000);
+        else serviceTimer->setEnabled(false);
+        if (!rc && key == INK_POLL && !frame.handled) return true;
         if (rc && rc != 5)
             ++health.errors;
         if (rc == 5) {
@@ -1105,7 +1150,7 @@ class Engine final : public InputMethodEngineV3 {
             if (commit != original && ref.get() && valid(ic)) {
                 ic->deleteSurroundingText(-count, count);
                 if (ref.get() && valid(ic))
-                    ic->commitString(commit);
+                    deliver(ic,commit);
             }
             if (ref.get() && valid(ic) && !state(ic)->view)
                 publish(ic);
@@ -1131,15 +1176,16 @@ class Engine final : public InputMethodEngineV3 {
             const string close = *frame.closing && pairField(ic, s)
                                     ? frame.closing : "";
             if (close.empty())
-                ic->commitString(commit);
+                deliver(ic,commit);
             else {
                 ink_pair_closed(s->core, key);
                 if (ic->capabilityFlags().test(CapabilityFlag::CommitStringWithCursor)) {
                     ic->commitStringWithCursor(commit + close, utf8::length(commit));
+                    if (!privateMode) ink_committed(runtime.get(), utf8::length(commit+close));
                 } else {
                     if (s->pendingClosers.size() < 48)
                         s->pendingClosers.insert(0, close);
-                    ic->commitString(commit);
+                    deliver(ic,commit);
                 }
             }
         }
@@ -1228,9 +1274,9 @@ class Engine final : public InputMethodEngineV3 {
         const bool composing = !s->raw.empty();
         const auto op =
             s->url && key.isSimple() ? string{} : shortcuts.lookup(key, inst->globalConfig());
-        if ((op == "voice" || op == "voice_toggle") && canDictate(ic)) {
+        if ((op == "press" || op == "hold" || op == "toggle") && canStartTask(ic)) {
             if (!raw.states().test(KeyState::Repeat))
-                startVoice(ic, raw.code() ? raw.code() : k, op == "voice_toggle");
+                startTask(ic, raw.code() ? raw.code() : k, op == "toggle");
             return true;
         }
         if (s->recall.selecting) {
@@ -1338,6 +1384,8 @@ class Engine final : public InputMethodEngineV3 {
         }
         if (!bound)
             bind();
+        if (composing && !shift && k >= FcitxKey_F1 && k < FcitxKey_F1 + s->buttons)
+            return dispatch(ic, INK_F1 + uint32_t(k - FcitxKey_F1));
         // Fcitx handles keypad digits with NumLock as well as the number row.
         uint32_t code = key.isDigit() ? '0' + key.digit() : Key::keySymToUnicode(k);
         switch (k) {
@@ -1406,14 +1454,19 @@ class Engine final : public InputMethodEngineV3 {
             t->setEnabled(false);
             return t;
         };
-        speech = timer([this] { pollVoice(); });
+        speech = timer([this] { pollTask(); });
+        serviceTimer = timer([this] {
+            auto *ic = active.get();
+            if (valid(ic) && !state(ic)->raw.empty() && !state(ic)->recall.selecting)
+                dispatch(ic, INK_POLL);
+        });
         holdTimer = timer([this] {
             auto *ic = active.get();
             auto holdKey = static_cast<KeySym>(gesture.hold());
-            if (!gesture.hold() || !valid(ic) || !canDictate(ic)) return;
+            if (!gesture.hold() || !valid(ic) || !canStartTask(ic)) return;
             shortcuts.reload(base);
-            if (shortcuts.lookup(Key(holdKey), inst->globalConfig()) == "voice")
-                startVoice(ic, holdKey, false, true);
+            if (shortcuts.lookup(Key(holdKey), inst->globalConfig()) == "hold")
+                startTask(ic, holdKey, false, true);
         });
         deadline = timer([this] {
             if (rendering)
@@ -1493,15 +1546,15 @@ class Engine final : public InputMethodEngineV3 {
             }
             if (m.interface() != iface || shell.empty() || m.sender() != shell)
                 return false;
-            if (m.member() == "Pick" && m.signature() == "uddu") {
-                uint32_t id, row;
-                double x, y;
-                m >> id >> x >> y >> row;
-                if (id == current && id && valid(active.get()) && state(active.get())->view == id &&
-                    row < PANEL_MAX_CANDIDATES && x >= 0 && x < int(PANEL_W) && y >= 0 && y < int(PANEL_H)) {
-                    logTest("pointer request");
-                    writeWorker("C\t" + std::to_string(id) + "\t" + std::to_string(x) + "\t" +
-                                std::to_string(y) + "\t" + std::to_string(row));
+            if (m.member() == "Pointer" && m.signature() == "uudddd") {
+                uint32_t id, kind;
+                double x,y,dx,dy;
+                m >> id >> kind >> x >> y >> dx >> dy;
+                if (id && id == current && valid(active.get()) && state(active.get())->view == id &&
+                    state(active.get())->custom && kind <= 9) {
+                    writeWorker("E\t" + std::to_string(id) + "\t" + std::to_string(kind) + "\t" +
+                        std::to_string(x) + "\t" + std::to_string(y) + "\t" +
+                        std::to_string(dx) + "\t" + std::to_string(dy));
                 }
             } else if (m.member() == "Turn" && m.signature() == "uu") {
                 uint32_t id, direction;
@@ -1556,7 +1609,7 @@ class Engine final : public InputMethodEngineV3 {
                         return;
                     if (type == EventType::InputContextFocusOut ||
                         type == EventType::InputContextDestroyed) {
-                        abortVoice();
+                        abortTask();
                         if (type == EventType::InputContextFocusOut) {
                             state(ic)->clear();
                             state(ic)->retireLater(inst);
@@ -1567,7 +1620,7 @@ class Engine final : public InputMethodEngineV3 {
                         return;
                     }
                     if (type == EventType::InputContextSurroundingTextUpdated) {
-                        if (voice.active() && !checkCursor(ic, voiceCursor)) {
+                        if (pluginTask.active() && !checkCursor(ic, taskCursor)) {
                             cancel(ic);
                             return;
                         }
@@ -1659,8 +1712,8 @@ class Engine final : public InputMethodEngineV3 {
     }
     void activate(const InputMethodEntry &, InputContextEvent &e) override {
         auto *ic = e.inputContext();
-        abortVoice();
-        voiceKey = 0;
+        abortTask();
+        taskKey = 0;
         if (active.get() != ic)
             hide();
         active = ic->watch();
@@ -1692,8 +1745,8 @@ class Engine final : public InputMethodEngineV3 {
         // Some frontends deliver the first key before the old context's
         // focus-out. Switch to the focused IC without transferring preedit.
         if (active.get() != ic && ic->hasFocus() && inst->inputMethod(ic) == "inkflow") {
-            abortVoice();
-            voiceKey = 0;
+            abortTask();
+            taskKey = 0;
             if (auto *old = active.get()) {
                 hide();
                 state(old)->clear();
@@ -1709,22 +1762,22 @@ class Engine final : public InputMethodEngineV3 {
         auto *s = state(ic);
         auto key = e.key();
         const auto edge = gesture.event(key.sym(), e.isRelease());
-        if (edge == VoiceGesture::Repeat) return;
-        if (edge == VoiceGesture::Toggle) {
+        if (edge == ActionGesture::Repeat) return;
+        if (edge == ActionGesture::Toggle) {
             shortcuts.reload(base);
-            if (canDictate(ic) && shortcuts.lookup(Key(key.sym()), inst->globalConfig()) == "voice_toggle") {
-                if (voice.toggled()) voice.finish();
-                else if (!voice.active()) startVoice(ic, key.sym(), true, true);
+            if (canStartTask(ic) && shortcuts.lookup(Key(key.sym()), inst->globalConfig()) == "toggle") {
+                if (pluginTask.toggled() && pluginTask.matchesRoute(shortcuts.route)) pluginTask.finish();
+                else if (!pluginTask.active()) startTask(ic, key.sym(), true, true);
             }
             return;
         }
-        if (edge == VoiceGesture::Release || edge == VoiceGesture::CancelHold) {
+        if (edge == ActionGesture::Release || edge == ActionGesture::CancelHold) {
             holdTimer->setEnabled(false);
-            if (edge == VoiceGesture::Release) {
-                voice.release();
+            if (edge == ActionGesture::Release) {
+                pluginTask.release();
                 return;
             }
-            if (voice.active()) {
+            if (pluginTask.active()) {
                 auto ref = ic->watch();
                 cancel(ic);
                 if (key.sym() == FcitxKey_Escape) {
@@ -1735,19 +1788,24 @@ class Engine final : public InputMethodEngineV3 {
             }
         }
         // Do not reopen the microphone on autorepeat after cancellation.
-        if (voiceKey && voiceKey == (e.rawKey().code() ? e.rawKey().code() : key.sym())) {
+        if (taskKey && taskKey == (e.rawKey().code() ? e.rawKey().code() : key.sym())) {
             if (e.isRelease()) {
-                voiceKey = 0;
-                voice.release();
+                taskKey = 0;
+                pluginTask.release();
             }
             e.filterAndAccept();
             return;
         }
-        if (voice.active()) {
+        if (pluginTask.active()) {
             if (!e.isRelease() && !key.isModifier()) {
-                if (voice.toggled() && shortcuts.lookup(key, inst->globalConfig()) == "voice_toggle") {
-                    voiceKey = e.rawKey().code() ? e.rawKey().code() : key.sym();
-                    voice.finish();
+                if (pluginTask.reviewing() && pluginTask.reviewKey(key.sym(), sessionFor(s), !s->english)) {
+                    e.filterAndAccept();
+                    return;
+                }
+                if (pluginTask.toggled() && shortcuts.lookup(key, inst->globalConfig()) == "toggle" &&
+                    pluginTask.matchesRoute(shortcuts.route)) {
+                    taskKey = e.rawKey().code() ? e.rawKey().code() : key.sym();
+                    pluginTask.finish();
                     e.filterAndAccept();
                     return;
                 }
@@ -1779,10 +1837,10 @@ class Engine final : public InputMethodEngineV3 {
         if (key.isModifier()) {
             const auto op = shortcuts.lookup(key, inst->globalConfig());
             if (e.rawKey().states().test(KeyState::Repeat)) return;
-            if (op == "voice" && !voice.active() && canDictate(ic)) {
+            if (op == "hold" && !pluginTask.active() && canStartTask(ic)) {
                 gesture.arm(key.sym(), false);
-                arm(holdTimer.get(), VoiceGesture::holdMs * 1000);
-            } else if (op == "voice_toggle" && canDictate(ic)) {
+                arm(holdTimer.get(), ActionGesture::holdMs * 1000);
+            } else if (op == "toggle" && canStartTask(ic)) {
                 gesture.arm(key.sym(), true);
             } else if (op == "switch") {
                 s->tap = key.sym();

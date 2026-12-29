@@ -1,19 +1,21 @@
 // Generated from bindings/spec/protocol.json.
-pub const MAGIC: &[u8; 4] = b"IF07";
-pub const CONTEXT: &[u8; 4] = b"IFC7";
-pub const MAX_BYTES: usize = 32768;
+pub const MAGIC: &[u8; 4] = b"IF09";
+pub const CONTEXT: &[u8; 4] = b"IFC9";
+pub const MAX_BYTES: usize = 131072;
 pub const REQUEST: usize = 21;
-pub const PIPE_VERSION: &str = "v7";
-pub const PANEL_VERSION: &str = "Panel-v4";
+pub const PIPE_VERSION: &str = "v9";
+pub const PANEL_VERSION: &str = "Panel-v6";
 pub const MODE_ZH: u32 = 65536;
 pub const MODE_EN: u32 = 65537;
 pub const TEXT_PRESS: u32 = 65538;
 pub const DELETE_PRESS: u32 = 65539;
 pub const ENTER_PRESS: u32 = 65540;
+pub const COMMITTED: u32 = 65541;
 pub const HANDLED: u16 = 1;
 pub const TRAILING: u16 = 2;
 pub const HAS_NEXT: u16 = 4;
 pub const TOOL: u16 = 8;
 pub const URL: u16 = 16;
 pub const CALCULATOR: u16 = 32;
-pub const ACTION_SHIFT: u16 = 6;
+pub const PENDING: u16 = 64;
+pub const ACTION_SHIFT: u16 = 7;

@@ -1,7 +1,7 @@
 mod studio;
 use inkflow_panel::{surface, theme};
 mod watch;
-use inkflow_panel::join::{Activity, COMMIT_BYTES, MAX_CANDIDATES, Map, Page, SLOT, SLOTS};
+use inkflow_panel::join::{Activity, COMMIT_BYTES, Page, SLOT, SLOTS};
 use std::{
     fs::File,
     io::ErrorKind,
@@ -15,6 +15,15 @@ fn main() {
     let exe = std::env::current_exe().unwrap();
     let root = exe.parent().unwrap().parent().unwrap();
     let args: Vec<_> = std::env::args().collect();
+    if let [_, mode, id] = args.as_slice()
+        && mode == "--app"
+    {
+        if let Err(reason) = inkflow_panel::application::launch(root, root, id) {
+            eprintln!("{reason}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("--studio") {
         studio::run();
         return;
@@ -58,7 +67,8 @@ fn main() {
     let auto = staged || mode == "--auto";
     let cpu = matches!(mode, "--static" | "--auto" | "--prepare-cpu");
     let mut live = Live::new(cpu, staged);
-    let mut watch = watch::Watch::new(root);
+    let mut watch = watch::Watch::new(root, None);
+    let mut bound_theme = String::new();
     if !live.check(root, None, &watch.id) && staged {
         // A failed hot edit cannot replace the working renderer.
         return;
@@ -84,16 +94,18 @@ fn main() {
         let _ = sock.send(b"PREFER gpu");
     }
     let mut activity = Activity::default();
-    let mut last: Option<(Page, Map)> = None;
-    let mut packet = [0u8; 16384];
+    let mut last: Option<Page> = None;
+    let mut packet = [0u8; 65536];
 
     let mut tick = Instant::now();
     let mut anim_waiting = false;
     loop {
         let now = Instant::now();
         if watch.due.is_some_and(|deadline| now >= deadline) {
-            watch = watch::Watch::new(root);
-            if live.check(root, last.as_ref().map(|x| &x.0), &watch.id) {
+            let bound = (!bound_theme.is_empty()).then_some(bound_theme.as_str());
+            watch = watch::Watch::new(root, bound);
+            let id = bound.unwrap_or(&watch.id);
+            if live.check(root, last.as_ref(), id) {
                 painter.reset();
                 activity = Activity::default();
                 if auto {
@@ -111,11 +123,11 @@ fn main() {
                 }
             }
         }
-        let fps = live.panel.cfg.fps;
+        let schedule = live.panel.next_draw();
         let mut due = watch.due;
-        if fps > 0
+        if schedule.is_some()
             && !anim_waiting
-            && let Some((page, _)) = &last
+            && let Some(page) = &last
         {
             if now >= tick {
                 if sock.send(format!("T {}", page.seq).as_bytes()).is_err() {
@@ -170,33 +182,73 @@ fn main() {
             break;
         }
         let seq: u32 = v[1].parse().unwrap();
-        if v[0] == "C" {
-            if let Some((page, map)) = &last
-                && page.seq == seq
-                && let (Ok(x), Ok(y)) = (v[2].parse(), v[3].parse())
-                && let Some(i) = map.selected(x, y)
-                && v.get(4).and_then(|n| n.parse::<usize>().ok()) == Some(i)
-            {
-                let _ = sock.send(format!("K {seq} {i}").as_bytes());
+        if v[0] == "E" {
+            if last.as_ref().is_some_and(|p| p.seq == seq) && v.len() == 7 {
+                let (Ok(kind), Ok(x), Ok(y), Ok(dx), Ok(dy)) = (
+                    v[2].parse(),
+                    v[3].parse(),
+                    v[4].parse(),
+                    v[5].parse(),
+                    v[6].parse(),
+                ) else {
+                    continue;
+                };
+                if let Some(command) = live.panel.pointer(kind, x, y, dx, dy) {
+                    let _ = sock.send(format!("U {seq} {command}").as_bytes());
+                } else if !anim_waiting {
+                    let _ = sock.send(format!("T {seq}").as_bytes());
+                    anim_waiting = true;
+                }
             }
             continue;
         }
-        if v[0] != "P" || v.len() < 7 || v.len() > 6 + MAX_CANDIDATES {
+        if v[0] != "P" || v.len() != 6 {
             break;
         }
         let n: usize = v[2].parse().unwrap();
         if n >= SLOTS {
             break;
         }
+        let Ok((details, words, annotations)) =
+            serde_json::from_str::<(serde_json::Value, Vec<String>, Vec<String>)>(v[5])
+        else {
+            break;
+        };
+        let Some(raw) = details["raw"].as_str().map(str::to_owned) else {
+            break;
+        };
+        if words.len() != annotations.len() {
+            break;
+        }
         let mut page = Page {
             activity: "idle",
             seq,
-            raw: v[5].into(),
+            raw,
+            details,
+            annotations,
             selected: v[3].parse().unwrap(),
             page: v[4].parse().unwrap(),
-            words: v[6..].iter().map(|s| s.to_string()).collect(),
+            words,
         };
         let now = Instant::now();
+        let bound = page.details["theme"].as_str().filter(|s| !s.is_empty());
+        if bound.unwrap_or_default() != bound_theme {
+            bound_theme = bound.unwrap_or_default().into();
+            watch = watch::Watch::new(root, bound);
+        }
+        let id = bound.unwrap_or(&watch.id);
+        if live.requested != id && live.check(root, Some(&page), id) {
+            if auto && live.prefers_gpu() != want_gpu {
+                want_gpu = live.prefers_gpu();
+                let _ = sock.send(if want_gpu {
+                    b"PREFER gpu"
+                } else {
+                    b"PREFER cpu"
+                });
+            }
+            painter.reset();
+            activity = Activity::default();
+        }
         let seconds = if cpu {
             0.
         } else {
@@ -205,6 +257,10 @@ fn main() {
         if !cpu {
             page.activity = activity.observe(&page, seconds);
         }
+        if last.as_ref().is_some_and(|old| old.seq != seq) {
+            live.panel.pointer(7, 0., 0., 0., 0.);
+        }
+        live.panel.connect(root);
         let ret = live.panel.present(&page, seconds).or_else(|e| {
             painter.reset();
             live.recover(root, &page, &e);
@@ -236,9 +292,9 @@ fn main() {
             pool[tail + 4..tail + 4 + frames.len()].copy_from_slice(frames);
             body["finish"] = serde_json::json!([live.generation, frames.len() / COMMIT_BYTES]);
         }
-        last = Some((page, map));
+        last = Some(page);
         anim_waiting = false;
-        tick = now + Duration::from_millis(1000 / u64::from(live.panel.cfg.fps.max(1)));
+        tick = now + live.panel.next_draw().unwrap_or(Duration::ZERO);
         if sock
             .send(format!("R {seq} {n} {width} {body}").as_bytes())
             .is_err()

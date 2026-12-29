@@ -1,5 +1,5 @@
 {
-  "api": 2, "name": "雨霁青瓷", "height": 148, "fontSize": 18, "weight": 600,
+  "api":4,"entry":"index.tsx", "name": "雨霁青瓷", "height": 148, "fontSize": 18, "weight": 600,
   "fontFamily": "Noto Serif CJK SC", "maxChars": 6, "center": false, "fps": 15,
   "studioAccent": "#16564F"
 }

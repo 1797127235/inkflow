@@ -20,6 +20,11 @@ use inkflow_schema::schemes;
 pub mod lexicon;
 pub mod locale;
 mod programs;
+mod plugins;
+mod packages;
+pub mod operations;
+
+use inkflow_plugins::project as plugin_source;
 mod publication;
 use publication::Publication;
 mod scopes;
@@ -30,7 +35,7 @@ mod windows;
 
 const PROFILE_FORMAT: &str = "inkflow-settings-9";
 pub const IDENT: &str = concat!("InkFlow ", env!("CARGO_PKG_VERSION_MAJOR"), ".", env!("CARGO_PKG_VERSION_MINOR"));
-pub const POLICIES: [&str; 8] = [
+const BASE_POLICIES: [&str; 8] = [
     "default",
     "zh",
     "en",
@@ -40,19 +45,38 @@ pub const POLICIES: [&str; 8] = [
     "en-native",
     "remember-native",
 ];
-pub fn language_policy(rule: &str) -> &str {
+static POLICIES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    let mut rules = Vec::new();
+    for base in BASE_POLICIES {
+        rules.push(base.to_owned());
+        if let Some(modes) = REG["settings"]["preedit"]["enum"].as_array() {
+            for mode in modes {
+                rules.push(format!("{base}:{}", mode.as_str().unwrap()));
+            }
+        }
+    }
+    rules
+});
+fn valid_policy(value: &str) -> bool {
+    POLICIES.iter().any(|p| p == value)
+}
+pub fn split_rule(value: &str) -> (&str, bool, &str) {
+    let (rule, preedit) = value.split_once(':').unwrap_or((value, "inherit"));
+    (language_policy(rule), rule.ends_with("native"), preedit)
+}
+fn language_policy(rule: &str) -> &str {
     if rule == "native" { "default" } else { rule.strip_suffix("-native").unwrap_or(rule) }
 }
 
-pub fn application_policy(language: &str, native: bool) -> String {
-    if !native { language.into() }
-    else if language == "default" { "native".into() }
-    else { format!("{language}-native") }
+pub fn application_policy(language: &str, native: bool, preedit: &str) -> String {
+    let base = if !native { language.to_owned() }
+        else if language == "default" { "native".into() }
+        else { format!("{language}-native") };
+    if preedit == "inherit" { base } else { format!("{base}:{preedit}") }
 }
 
-pub const SCOPES: [&str; 9] = [
+pub const SCOPES: [&str; 8] = [
     "themes",
-    "rime_programs",
     "settings",
     "shortcuts",
     "applications",
@@ -71,13 +95,9 @@ pub const GROUPS: [&str; 6] = [
 ];
 pub static REG: LazyLock<V> = LazyLock::new(|| {
     let mut reg: V = serde_json::from_str(include_str!("registry.json")).unwrap();
+    #[cfg(not(windows))]
+    reg["settings"].as_object_mut().unwrap().remove("preedit");
     reg["settings"]["count"]["maximum"] = json!(themes::panel::MAX_CANDIDATES);
-    let sounds = &mut reg["settings"]["sound_pack"];
-    sounds["enum"] = inkflow_sound::recordings().map(|(id, _)| json!(id)).collect();
-    sounds["default"] = sounds["enum"][0].clone();
-    for (id, label) in inkflow_sound::recordings() {
-        sounds["labels"][id] = json!(label);
-    }
     let spec = &mut reg["settings"]["scheme"];
     spec["default"] = schemes::SCHEMES[0]["id"].clone();
     spec["enum"] = schemes::SCHEMES.iter().map(|s| s["id"].clone()).collect();
@@ -141,30 +161,6 @@ fn encode(v: &V) -> String {
         _ => v.to_string(),
     }
 }
-pub fn voice_defaults() -> V {
-    defaults_with_prefix("voice_")
-}
-pub fn sound_defaults() -> V {
-    defaults_with_prefix("sound_")
-}
-fn defaults_with_prefix(prefix: &str) -> V {
-    DEFAULT["settings"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .filter(|(k, _)| k.starts_with(prefix))
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect()
-}
-pub fn sound_config(settings: &V) -> inkflow_sound::Config {
-    let mut config = inkflow_sound::Config::default();
-    for (name, value) in settings.as_object().unwrap() {
-        if name.starts_with("sound_") {
-            config.set(name, &encode(value));
-        }
-    }
-    config
-}
 fn valid(name: &str, value: &V) -> bool {
     preferences::valid(&REG["settings"][name], name, value)
 }
@@ -178,7 +174,7 @@ fn wire(values: &V) -> V {
         .collect()
 }
 fn decode(raw: &V) -> Result<V> {
-    preferences::decode(&REG["settings"], raw, "").context("settings.json 配置项或类型无效")
+    preferences::decode(&REG["settings"], raw, "").context("preferences.json 配置项或类型无效")
 }
 
 #[cfg(not(windows))]
@@ -192,12 +188,15 @@ fn key_shape(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_+,".contains(&c))
 }
 pub fn validate_keys(keys: &V) -> Result<()> {
-    let mut seen = std::collections::HashMap::new();
     ensure!(
         keys.as_object().map(|m| m.len()) == DEFAULT["shortcuts"].as_object().map(|m| m.len()),
         "快捷键不完整"
     );
-    for action in DEFAULT["shortcuts"].as_object().unwrap().keys() {
+    validate_bindings(keys)
+}
+fn validate_bindings(keys:&V)->Result<()>{
+    let mut seen = std::collections::HashMap::new();
+    for action in keys.as_object().context("缺少快捷键")?.keys() {
         let value = keys[action].as_str().context("快捷键不完整")?;
         ensure!(key_shape(value), "快捷键格式错误");
         if action == "pending" {
@@ -242,7 +241,7 @@ pub fn validate_keys(keys: &V) -> Result<()> {
             {
                 let allowed = match action.as_str() {
                     "switch" => matches!(key, "Shift_L" | "Shift_R" | "Control_L" | "Control_R"),
-                    "voice" | "voice_toggle" => matches!(
+                    route if route.starts_with("hold.") || route.starts_with("toggle.") => matches!(
                         key,
                         "Control_L" | "Control_R" | "Alt_L" | "Alt_R" | "Shift_L" | "Shift_R"
                     ),
@@ -269,6 +268,7 @@ pub fn validate_keys(keys: &V) -> Result<()> {
                 );
             }
             if let Some(other) = seen.insert(chord.to_ascii_lowercase(), action) {
+                if action.contains('.')||other.contains('.') {bail!("binding_conflict {action} / {other} ({chord})");}
                 bail!(locale::message(
                     "「{}」和「{}」不能同时使用 {}",
                     &[
@@ -287,6 +287,7 @@ pub struct SettingsSnapshot {
     pub preferences: V,
     pub permissions: V,
     pub programs: V,
+    pub plugins: V,
     pub has_undo: bool,
     pub theme: Option<(String, Vec<(String, String)>)>,
 }
@@ -361,7 +362,7 @@ impl Store {
         let p = self.permissions()?;
         ensure!(
             self.installed() && p["enabled"] == true,
-            "请在「AI 连接」中开启 MCP 服务"
+            "请在「AI 连接」中开启 AI 管理（MCP 和 CLI）"
         );
         ensure!(
             scope == "enabled" || (SCOPES.contains(&scope) && p[scope] == true),
@@ -376,11 +377,11 @@ impl Store {
     }
     pub fn prefs(&self) -> Result<V> {
         let mut p = DEFAULT.clone();
-        p["settings"] = decode(&self.read_saved("settings.json")?)?;
-        let saved = self.read_saved("keymap.json")?;
+        p["settings"] = decode(&self.read_saved("preferences.json")?)?;
+        let saved = self.read_saved("bindings.json")?;
         if let Some(map) = saved.as_object() {
             ensure!(map.iter().all(|(k, v)| p["shortcuts"].get(k).is_some()
-                && v.as_str().is_some_and(key_shape)), "keymap.json 格式无效");
+                && v.as_str().is_some_and(key_shape)), "bindings.json 格式无效");
         }
         let keys = p["shortcuts"].as_object_mut().unwrap();
         let mut used = std::collections::HashSet::new();
@@ -407,7 +408,7 @@ impl Store {
         let rules = self.read_saved("applications.json")?;
         if let Some(map) = rules.as_object() {
             ensure!(map.iter().all(|(k,v)| valid_app(k)
-                && v.as_str().is_some_and(|v| POLICIES.contains(&v))), "applications.json 格式无效");
+                && v.as_str().is_some_and(valid_policy)), "applications.json 格式无效");
             p["applications"] = rules;
         }
         self.collections(&mut p)?;
@@ -429,6 +430,47 @@ impl Store {
         let capabilities = Self::capabilities(&book);
         let mut out = json!({});
         if !export {
+            if perm["settings"] == true {
+                out["plugin"] = self.plugins()?;
+            }
+            out["runtime"] = json!({
+                "platform":std::env::consts::OS,"version":env!("CARGO_PKG_VERSION"),
+                "frontend":if cfg!(windows) {"tsf"} else if ibus {"ibus"} else {"fcitx5"},
+                "rune_supported":!ibus,"theme_api":themes::panel::THEME_API,
+                "page_limit":if ibus {themes::panel::IBUS_PAGE_LIMIT} else {themes::panel::MAX_CANDIDATES},
+                "rune":{"native_views":!ibus,"pointer":!ibus,"scheme_actions":!ibus,
+                    "service_promises":!ibus,"text_commit":!ibus,"sdk":"project_sdk","kind":"ui",
+                    "entry_extensions":["js","jsx","ts","tsx"],"native_windows":true,
+                    "element_shader":{"language":"WGSL","node":"imeShader","requires_gpu":true,
+                        "candidate_panel":!ibus,"native_windows":true},
+                    "shared_windows":true,"window_keys":true,"launch":"project_launch"},
+                "rime":{"personal_schemes":true,"lua":true,"sdk":"project_sdk","kind":"rime"},
+                "renderer_report":if perm["diagnostics"]==true {health::summary().ok()} else {None},
+                "key_ownership":{"scheme":"editing, printable keys, selection, highlighting, paging and declared F1-F8 actions",
+                    "host":"configured shortcuts, focus, input context, final text insertion and language switching"}
+            });
+            #[cfg(windows)]
+            {
+                out["runtime"]["tsf"] = json!({
+                    "candidate_ui":"ITfCandidateListUIElement",
+                    "scope":"current_rime_page",
+                    "owner":"Application chooses via BeginUIElement. If it draws, InkFlow hides its panel and uses inline preedit."
+                });
+            }
+            if perm["themes"] == true {
+                let key = self.current()?;
+                out["runtime"]["theme"] = self
+                    .files(&key)
+                    .map(|files| themes::revision(&key, &files))
+                    .unwrap_or_else(|_| json!({"id":key,"available":false}));
+            }
+            let id = book["active"].as_str().unwrap();
+            out["runtime"]["scheme"] = if id.is_empty() {
+                json!({"id":data["settings"]["scheme"],"builtin":true})
+            } else {
+                json!({"id":id,"engine_revision":book["items"][id]["version"],"builtin":false})
+            };
+            out["runtime"]["services"] = json!({"http":true,"streaming":true,"psychoscript":true,"max_pending_per_rime_session":1,"concurrent_ui_calls":true});
             out["scopes"] = json!(
                 SCOPES
                     .into_iter()
@@ -463,7 +505,7 @@ impl Store {
         }
         if perm["shortcuts"] == true {
             for (k, v) in data["shortcuts"].as_object().unwrap() {
-                if !Self::supported(ibus, "shortcuts", k) || matches!(k.as_str(), "voice" | "voice_toggle") {
+                if !Self::supported(ibus, "shortcuts", k) {
                     continue;
                 }
                 out["shortcuts"][k] = if export {
@@ -483,6 +525,16 @@ impl Store {
                 }
             }
             if !export {
+                #[cfg(windows)]
+                {
+                    out["application_preedit"] = json!({
+                        "syntax":"<language-and-renderer>[:inline|:panel]",
+                        "example":{"editor":"remember:panel"},
+                        "inherit":"Omit the suffix to use settings.preedit. Preserve the language and renderer prefix when editing a rule.",
+                        "inline":"Show composition in the document.",
+                        "panel":"Show composition beside InkFlow candidates. When the application takes over the candidate UI, composition is inline."
+                    });
+                }
                 out["policies"] = POLICIES.iter()
                     .filter(|p| !ibus || !p.ends_with("native")).map(|p| json!(p)).collect();
             }
@@ -502,6 +554,7 @@ impl Store {
         let _guard = self.lock()?;
         let preferences = self.prefs()?;
         Ok(SettingsSnapshot {
+            plugins: self.plugins()?,
             programs: self.program_summary(&preferences["settings"])?,
             permissions: self.permissions()?,
             has_undo: !self.history()?.is_empty(),
@@ -525,7 +578,7 @@ impl Store {
         collections::validate(p)?;
         for (group, file) in [
             ("pack_scopes", "pack-scopes.json"), ("packs", "packs.json"),
-            ("shortcuts", "keymap.json"), ("applications", "applications.json"),
+            ("shortcuts", "bindings.json"), ("applications", "applications.json"),
         ] {
             if fields.get(group).is_some() {
                 tx.json(file, &p[group]);
@@ -535,23 +588,24 @@ impl Store {
             tx.text("vocabulary.txt", lexicon::words(&p["phrases"]));
         }
         if fields.get("settings").is_some() {
-            tx.json("settings.json", &wire(&p["settings"]));
+            tx.json("preferences.json", &wire(&p["settings"]));
         }
         self.publish_runtime(tx, p, fields)
+    }
+    fn publish_keys(&self, tx: &mut Publication, p: &V, catalog: &V) -> Result<()> {
+        let mut keys = p["shortcuts"].clone();
+        let ibus = self.ibus();
+        keys.as_object_mut().unwrap().retain(|k, _| Self::supported(ibus, "shortcuts", k));
+        tx.text("keys", plugins::bindings(&keys, catalog)?);
+        Ok(())
     }
     fn publish_runtime(&self, tx: &mut Publication, p: &V, fields: &V) -> Result<()> {
         let installed = self.installed();
         let s = &p["settings"];
         let extended = collections::GROUPS.iter().any(|g| fields.get(*g).is_some());
-        if installed && (fields.get("shortcuts").is_some()
-            || fields["settings"].get("voice_enabled").is_some())
+        if installed && fields.get("shortcuts").is_some()
         {
-            let keys = runtime_keys(p, self.ibus());
-            #[cfg(windows)]
-            let contents = windows::keymap(&keys)?;
-            #[cfg(not(windows))]
-            let contents = lines(&keys);
-            tx.text("keys", contents);
+            self.publish_keys(tx, p, &self.plugin_book()?)?;
         }
         if fields.get("applications").is_some() || fields.get("settings").is_some() {
             let ibus = self.ibus();
@@ -564,6 +618,11 @@ impl Store {
             }
             for (app, rule) in p["applications"].as_object().unwrap() {
                 let value = rule.as_str().context("应用规则无效")?;
+                #[cfg(windows)]
+                let value = if let Some((base, mode)) = value.split_once(':') {
+                    conf += &format!("preedit.{app}={mode}\n");
+                    base
+                } else { value };
                 let value = if ibus { language_policy(value) } else { value };
                 conf += &format!("rule.{app}={value}\n");
             }
@@ -581,7 +640,9 @@ impl Store {
         let mut lines = input_settings(&p["settings"]);
         lines += &format!("vocabulary={}\n", p["phrases"]);
         lines += &format!("pack_scopes={}\npacks={}\n", p["pack_scopes"], p["packs"]);
-        lines += &Self::program_lines(book);
+        if book.get("items").is_some() {
+            lines += &Self::program_lines(book);
+        }
         lines
     }
     pub fn history(&self) -> Result<Vec<V>> {
@@ -634,7 +695,7 @@ impl Store {
                 if let Some(lang) = value.as_str() {
                     ensure!(language_policy(lang) == lang, "当前输入框架不支持此项");
                     let native = current["applications"][app.as_str()].as_str().is_some_and(|p| p.ends_with("native"));
-                    *value = json!(application_policy(lang, native));
+                    *value = json!(application_policy(lang, native, "inherit"));
                 }
             }
         }
@@ -681,10 +742,6 @@ impl Store {
                 self.require("applications")?;
             } else {
                 self.require(group)?;
-                if group == "shortcuts"
-                    && (row.get("voice").is_some() || row.get("voice_toggle").is_some()) {
-                    self.require("local")?;
-                }
             }
         }
         Ok(())
@@ -736,7 +793,7 @@ impl Store {
                             new[group].as_object_mut().unwrap().remove(k);
                             continue;
                         }
-                        ensure!(v.as_str().is_some_and(|s| POLICIES.contains(&s)), "应用规则无效");
+                        ensure!(v.as_str().is_some_and(valid_policy), "应用规则无效");
                     }
                 }
                 new[group][k] = v.clone();
@@ -798,10 +855,16 @@ impl Store {
         let mut history = self.history()?;
         let action = history.pop().context("没有可撤销的 AI 修改")?;
         let (before, after) = (&action["before"], &action["after"]);
+        if action["plugin"] == true { return self.undo_plugin(before, after, &action["linked"], remote); }
         if action["program"] == true {
-            return self.undo_program(before, after, remote);
+            return self.undo_program(before, after, remote, &action["linked"]);
         }
-        let result = if action["theme"] == true {
+        let result = if action["theme_edit"] == true {
+            if remote {
+                self.require("themes")?;
+            }
+            self.commit(true, |tx| self.restore_theme(tx, before, after))?
+        } else if action["theme"] == true {
             if remote {
                 self.require("themes")?;
             }
@@ -889,7 +952,7 @@ fn empty(v: &V) -> bool {
 }
 fn input_settings(settings: &V) -> String {
     settings.as_object().unwrap().iter()
-        .filter(|(k, _)| k.starts_with("sound_") || matches!(
+        .filter(|(k, _)| matches!(
             k.as_str(),
             "count" | "scheme" | "chinese" | "mixed" | "output_script" | "split" | "learning" | "inline"
         ))
@@ -897,16 +960,6 @@ fn input_settings(settings: &V) -> String {
         .collect()
 }
 
-// Disabling dictation frees both shortcuts without erasing the user's choices.
-fn runtime_keys(p: &V, ibus: bool) -> V {
-    let mut keys = p["shortcuts"].clone();
-    keys.as_object_mut().unwrap().retain(|k, _| Store::supported(ibus, "shortcuts", k));
-    if p["settings"]["voice_enabled"] == false {
-        keys["voice"] = json!("");
-        keys["voice_toggle"] = json!("");
-    }
-    keys
-}
 fn lines(v: &V) -> String {
     v.as_object()
         .unwrap()

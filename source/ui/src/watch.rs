@@ -19,7 +19,7 @@ fn active(root: &Path) -> String {
         .to_owned()
 }
 
-fn subscribe(root: &Path) -> Option<(File, String)> {
+fn subscribe(root: &Path, bound: Option<&str>) -> Option<(File, String)> {
     let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
     if fd < 0 {
         return None;
@@ -43,8 +43,9 @@ fn subscribe(root: &Path) -> Option<(File, String)> {
     add(&themes)?;
     // Watch the parent before reading the selection so a concurrent switch is visible.
     let id = active(root);
-    if crate::theme::safe_name(&id) {
-        let theme = themes.join(&id);
+    let selected = bound.unwrap_or(&id);
+    if crate::theme::safe_name(selected) {
+        let theme = themes.join(selected);
         add(&theme)?;
         let assets = theme.join("assets");
         if assets.is_dir() {
@@ -60,8 +61,8 @@ pub struct Watch {
     pub due: Option<Instant>,
 }
 impl Watch {
-    pub fn new(root: &Path) -> Self {
-        let (events, id) = match subscribe(root) {
+    pub fn new(root: &Path, bound: Option<&str>) -> Self {
+        let (events, id) = match subscribe(root, bound) {
             Some((file, id)) => (Some(file), id),
             None => (None, active(root)),
         };

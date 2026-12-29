@@ -1,9 +1,11 @@
 {
-  "api": 2,
+  "api":4,"entry":"index.tsx",
   "name": "潮汐",
   "height": 54,
   "fontSize": 18,
   "weight": 550,
+  "layout": "row",
+  "longLead": true,
   "maxChars": 12,
   "center": false,
   "fps": 0,

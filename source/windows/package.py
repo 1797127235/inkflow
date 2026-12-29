@@ -87,7 +87,7 @@ def main():
         stage.mkdir()
         for filename in sorted(BINARIES):
             shutil.copyfile(args.binaries / filename, stage / filename)
-        for filename in (*ZIP_ONLY, "Start.ps1", "Theme.ps1", "Settings.ps1"):
+        for filename in (*ZIP_ONLY, "Start.ps1", "Settings.ps1"):
             shutil.copyfile(HERE / "installer" / filename, stage / filename)
         shutil.copyfile(HERE / "README.md", stage / "README.md")
         data = stage / "resources"
@@ -95,14 +95,15 @@ def main():
         shutil.copytree(ROOT / "resources/rime", data / "rime")
         shutil.copytree(ROOT / "resources/licenses/voice", data / "licenses/voice")
         shutil.copytree(ROOT / "resources/voice", data / "voice")
-        voice = stage / "voice"
+        voice = stage / "workers"
         voice.mkdir()
+        shutil.copyfile(args.binaries / "InkFlow-Worker-asr.exe", voice / "InkFlow-Worker-asr.exe")
         shutil.copyfile(args.binaries / "InkFlow-Voice.exe", voice / "InkFlow-Voice.exe")
         for name in ("sherpa-onnx-c-api.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll"):
             shutil.copyfile(ROOT / "source/build/voice/windows" / name, voice / name)
         (stage / "examples").mkdir()
         shutil.copyfile(ROOT / "docs/moonrise.json", stage / "examples/moonrise.json")
-        for rel in ("README.md", "example.tsx.txt", "graphics.ts", "sdk.tsx", "types.d.ts",
+        for rel in ("README.md", "native.json", "shader.json", "example.tsx.txt", "graphics.ts", "sdk.tsx", "types.d.ts",
                     "tsconfig.json", "celadon/index.tsx", "celadon/manifest.json"):
             dst = stage / "sdk" / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -115,7 +116,8 @@ def main():
         sample = themes / "moonrise"
         sample.mkdir()
         (sample / "manifest.json").write_text(json.dumps(moon["manifest"], ensure_ascii=False), encoding="utf-8")
-        (sample / "index.tsx").write_text(moon["tsx"], encoding="utf-8")
+        for name, text in moon["files"].items():
+            (sample / name).write_text(text, encoding="utf-8")
         shutil.copytree(ROOT / "licenses/renderer", stage / "licenses/renderer")
         notices(stage / "licenses/rust", target=args.target, windows=True)
         shutil.copy(ROOT / "source/sound/samples/KEYBOARDS.md", stage / "licenses")

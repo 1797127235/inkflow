@@ -1,7 +1,7 @@
-import {theme,tile,art,draw,rounded,path} from "../../sdk/sdk"
+import {collection,pager,chip,art,draw,rounded,path} from "../../sdk/sdk"
 import type {DrawOp} from "../../sdk/sdk"
 import {crystal,text} from "./palette"
-export default theme(s=>{
+export default collection(s=>{
   let x=15
   const rims:DrawOp[]=[]
   const tiles=s.items.map((c,i)=>{
@@ -13,7 +13,7 @@ export default theme(s=>{
     rims.push(draw.roundedRect([left,y,w,47],24,c.selected?crystal:"#BDDCFF98"))
     rims.push(draw.roundedRect([left+4,y+2,w-8,21],12,c.selected?"#A5D9FF42":"#FFFFFF8C"))
     rims.push(draw.line([left+19,y+3],[left+w-19,y+3],1,"round","#FFFFFFA0"))
-    return tile(c,left,y,w,47,rounded(w,47,23),"#FFFFFF00",c.selected?"#FFFFFF":text,
+    return chip(c,left,y,w,47,rounded(w,47,23),"#FFFFFF00",c.selected?"#FFFFFF":text,
       c.selected?"#B0F7FF":"#46629C")
   })
   const w=x+8
@@ -27,5 +27,5 @@ export default theme(s=>{
     draw.fillPath([path.moveTo([w*.13,65]),path.cubicTo([w*.4,62],[w*.46,5],[w-34,6]),
       path.quadTo([w-1,11],[w-9,40]),path.quadTo([w-12,69],[w-43,69]),path.close()],"#C1FFF9A5"),
     draw.line([34,5],[w-35,5],1.5,"round","#FFFFFFFF"),...rims]
-  return <box w={w} h={s.height}><imeFrame frameWidth={w}/>{art(w,s.height,ops)}{tiles}</box>
+  return <box w={w} h={s.height}>{pager(s,w)}{art(w,s.height,ops)}{tiles}</box>
 })

@@ -1,0 +1,5 @@
+{
+  "id":"pet","name":"打字猫","entry":"main.ts","events":["input.committed"],
+  "views":{"window":{"manifest":{"api":4,"name":"打字猫","entry":"cat.tsx","width":240,"height":144,"fontSize":16,
+    "windows":[{"surface":"cat","title":"打字猫","width":240,"height":144}]}}}
+}

@@ -1,5 +1,8 @@
 use super::*;
 use rune::{Curve, Easing};
+pub(super) const PREEDIT: [(&str, &str); 3] = [
+    ("inherit", "跟随全局"), ("inline", "输入框内"), ("panel", "候选窗内"),
+];
 pub(super) const PANEL: [(&str, &str); 2] = [("auto", "跟随全局"), ("native", "系统候选")];
 pub(super) fn key_name(raw: &str) -> String {
     tr(match raw {
@@ -106,9 +109,6 @@ fn personalization_entry(page: usize, icon: &'static str) -> El {
 }
 impl State {
     pub(super) fn hot(&self, k: &'static str) -> El {
-        if matches!(k, "voice" | "voice_toggle") {
-            return self.voice_shortcut(k);
-        }
         btn(
             &key_name(self.p["shortcuts"][k].as_str().unwrap()),
             move |s, tx| s.record(k, tx),
@@ -217,7 +217,7 @@ impl State {
                 for (title, entries) in [
                     ("输入模式", "switch punct width private"),
                     ("候选与翻页", "prev next second third first last remove"),
-                    ("日常工具", "voice voice_toggle calc date unicode chaizi"),
+                    ("日常工具", "calc date unicode chaizi"),
                     (
                         "输入编辑",
                         "expand syllable_left syllable_right erase_syllable reselect",
@@ -257,10 +257,8 @@ impl State {
             }
             13 => body
                 .gap(12.)
-                .child(personalization_entry(3, "landscape"))
-                .child(personalization_entry(14, "waveform")),
-            14 => self.sounds(body),
-            15 => self.voice_page(body),
+                .child(personalization_entry(3, "landscape")),
+            15 => self.plugin_page(body),
             3 => {
                 let custom = Store::supported(self.ibus, "settings", "renderer");
                 body = body.child(if custom {
@@ -268,6 +266,11 @@ impl State {
                 } else {
                     hint(tr("IBus 使用系统候选窗，仅支持键盘选词。")).wrap()
                 });
+                #[cfg(windows)]
+                {
+                    body = body.child(line("预编辑位置",
+                        dropdown("preedit", a["preedit"].as_str().unwrap(), pairs(&PREEDIT[1..]))));
+                }
                 let count = &REG["settings"]["count"];
                 body = body.child(line("每页候选数", step(
                     a["count"].as_i64().unwrap(),
@@ -341,7 +344,8 @@ impl State {
                     )
                 };
                 body = body
-                    .child(compact("MCP 服务", grant("enabled")))
+                    .child(compact("AI 管理（MCP 和 CLI）", grant("enabled")))
+                    .child(hint(tr("开启后，AI 可直接编写和部署 Rime 方案、Lua 脚本及异步服务。")).wrap())
                     .child(compact(
                         "连接配置",
                         btn("复制配置", |s, tx| {
@@ -353,9 +357,6 @@ impl State {
                     ))
                     .child(el().h(16.));
                 for k in SCOPES {
-                    if k == "rime_programs" {
-                        body = body.child(hint(tr("个人方案可运行 Lua 并读取输入内容。只授权可信客户端。")).wrap());
-                    }
                     body = body.child(compact(REG["permissions"][k].as_str().unwrap(), grant(k)));
                 }
                 if self.has_undo {
@@ -386,11 +387,12 @@ impl State {
                             s.a = TextEdit::default();
                             s.policy = "remember".into();
                             s.native = false;
+                            s.preedit = "inherit".into();
                             s.dialog = Some(Dialog::Rule);
                         }),
                     ));
                 for (name, v) in self.p["applications"].as_object().unwrap() {
-                    let (lang, native) = split_rule(v.as_str().unwrap());
+                    let (lang, native, preedit) = split_rule(v.as_str().unwrap());
                     let id = name.clone();
                     body = body.child(compact(
                         name,
@@ -404,6 +406,10 @@ impl State {
                                 s.patch(json!({"applications":{(&id):null}}));
                             })),
                     ));
+                    if cfg!(windows) {
+                        body = body.child(compact("预编辑位置",
+                            dropdown(&format!("preedit:{name}"), preedit, pairs(&PREEDIT))));
+                    }
                 }
                 if !self.modes.is_empty() {
                     body = body.child(line(

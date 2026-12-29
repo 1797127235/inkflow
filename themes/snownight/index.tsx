@@ -1,4 +1,4 @@
-import {theme,tile,art,draw,rounded,arc} from "../../sdk/sdk"
+import {collection,pager,chip,art,draw,rounded,arc} from "../../sdk/sdk"
 import type {DrawOp} from "../../sdk/sdk"
 
 // 雪夜：深蓝夜空、飘雪、积雪的松树与小雪人。
@@ -10,14 +10,14 @@ const pine="#1E3A34", trunk="#3A2E28"
 
 const rnd=(i:number,k:number)=>{const v=Math.sin(i*127.1+k*311.7)*43758.5453;return v-Math.floor(v)}
 
-export default theme(s=>{
+export default collection(s=>{
   const t=s.seconds, h=s.height
   let x=7, selLeft=-1, selW=0
   const tiles=s.items.map(c=>{
     const w=Math.ceil(c.width)+22, left=x
     x+=w+1
     if(c.selected){selLeft=left;selW=w}
-    return tile(c,left,7,w,h-14,rounded(w,h-14,7),
+    return chip(c,left,7,w,h-14,rounded(w,h-14,7),
       c.selected?"#3D6EA8":"#00000000",
       c.selected?"#FFFFFF":fg,
       c.selected?selNum:num,w/2)
@@ -72,7 +72,7 @@ export default theme(s=>{
   }
   const capW=Math.max(8,selW-8)
   return <box w={width} h={h}>
-    <imeFrame frameWidth={width}/>
+    {pager(s,width)}
     {art(width,h,ops)}
     {selLeft>=0&&<imeCanvas key="snowcap" pin={{left:selLeft+4,top:5}} w={capW} h={7}
       ops={[draw.roundedRect([0,3,capW,4],2,snow),

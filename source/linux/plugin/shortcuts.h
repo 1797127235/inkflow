@@ -36,7 +36,7 @@ class Shortcuts : public Keymap<fcitx::Key> {
             return {};
         for (const auto &[action, binding] : keys)
             if (key.check(binding))
-                return action;
+                return resolve(action);
         return {};
     }
 };

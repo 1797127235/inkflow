@@ -18,7 +18,7 @@ fn page(data: &[u8]) -> Option<Page> {
     let selected = usize::from(units.next()?);
     let count = usize::from(units.next()?);
     let number = usize::from(units.next()?) | (usize::from(units.next()?) << 16);
-    if count > MAX_CANDIDATES || selected >= count || number == 0 || data.len() % 2 != 0 {
+    if count > MAX_CANDIDATES || selected >= count.max(1) || number == 0 || data.len() % 2 != 0 {
         return None;
     }
     let mut text = || {
@@ -28,9 +28,18 @@ fn page(data: &[u8]) -> Option<Page> {
         }
         String::from_utf16(&units.by_ref().take(n).collect::<Vec<_>>()).ok()
     };
-    let raw = text()?;
-    let words = (0..count).map(|_| text()).collect::<Option<Vec<_>>>()?;
+    let details = Page::parse_details(&text()?)?;
+    if count == 0 && details["task"] != true {return None;}
+    let raw = details["raw"].as_str()?.to_owned();
+    let mut words = Vec::with_capacity(count);
+    let mut annotations = Vec::with_capacity(count);
+    for _ in 0..count {
+        words.push(text()?);
+        annotations.push(text()?);
+    }
     (units.len() == 0).then_some(Page {
+        details,
+        annotations,
         raw,
         words,
         selected,
@@ -41,11 +50,22 @@ fn page(data: &[u8]) -> Option<Page> {
 }
 
 type Frame = Option<(u64, Vec<u8>)>;
-type Job = (Page, Option<u64>, SyncSender<Frame>);
+struct Job {
+    page: Page,
+    owner: u64,
+    token: u64,
+    kind: u32,
+    point: [f32; 4],
+    cached: Option<u64>,
+    reply: SyncSender<Frame>,
+}
 
 fn serve(mut pipe: File, jobs: SyncSender<Job>) -> io::Result<()> {
     let (tx, rx) = sync_channel(1);
-    let mut data = vec![0; 32768];
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let owner = NEXT.fetch_add(1, Ordering::Relaxed);
+    let mut data = vec![0; pipe::MAX_BYTES + 28];
     let mut len = [0u8; 4];
     let mut last = Vec::new();
     let mut revision = None;
@@ -54,17 +74,36 @@ fn serve(mut pipe: File, jobs: SyncSender<Job>) -> io::Result<()> {
     loop {
         pipe.read_exact(&mut len)?;
         let n = u32::from_le_bytes(len) as usize;
-        if n > data.len() {
+        if n < 28 || n > data.len() {
             break;
         }
         pipe.read_exact(&mut data[..n])?;
-        let Some(mut input) = page(&data[..n]) else {
+        let token = u64::from_le_bytes(data[..8].try_into().unwrap());
+        let kind = u32::from_le_bytes(data[8..12].try_into().unwrap());
+        if kind > 10 {
+            break;
+        }
+        let point = std::array::from_fn(|i| {
+            f32::from_le_bytes(data[12 + i * 4..16 + i * 4].try_into().unwrap())
+        });
+        let Some(mut input) = page(&data[28..n]) else {
             break;
         };
         input.activity = activity.observe(&input, start.elapsed().as_secs_f64());
         // A zero-length reply reuses the last full image on this pipe only.
-        let cached = revision.filter(|_| last == data[..n]);
-        if jobs.send((input, cached, tx.clone())).is_err() {
+        let cached = revision.filter(|_| kind == 10 && last == data[..n]);
+        if jobs
+            .send(Job {
+                page: input,
+                owner,
+                token,
+                kind,
+                point,
+                cached,
+                reply: tx.clone(),
+            })
+            .is_err()
+        {
             break;
         }
         let Ok(Some((version, output))) = rx.recv() else {
@@ -88,13 +127,55 @@ pub(super) fn run(mut renderer: Render) -> io::Result<()> {
             let _ = serve(file, tx.clone());
         })
     });
+    let mut active = None;
     loop {
         match rx.recv_timeout(Duration::from_secs(5)) {
-            Ok((input, cached, reply)) => {
-                let frame = renderer.frame(&input, cached).ok();
-                let _ = reply.send(frame.map(|pixels| (renderer.revision, pixels)));
+            Ok(Job {
+                mut page,
+                owner,
+                token,
+                kind,
+                point: [x, y, dx, dy],
+                cached,
+                reply,
+            }) => {
+                page.seq = token as u32;
+                let current = Some((owner, token));
+                let same = active == current;
+                if !same {
+                    if active.is_some_and(|(id, _)| id != owner) {
+                        renderer = Render::new(super::Themes {
+                            stock: renderer.themes.stock.clone(),
+                            user: renderer.themes.user.clone(),
+                        });
+                    }
+                    renderer.live.panel.pointer(7, 0., 0., 0., 0.);
+                    active = current;
+                }
+                let command = if same && kind != 10 {
+                    renderer.live.panel.pointer(kind, x, y, dx, dy)
+                } else {
+                    None
+                }
+                .unwrap_or_default();
+                let frame = renderer
+                    .frame(&page, if same && kind == 10 { cached } else { None })
+                    .ok();
+                let _ = reply.send(frame.map(|mut pixels| {
+                    if !pixels.is_empty() {
+                        pixels.splice(
+                            ..0,
+                            (command.len() as u16)
+                                .to_le_bytes()
+                                .into_iter()
+                                .chain(command.bytes()),
+                        );
+                    }
+                    (renderer.revision, pixels)
+                }));
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                active = None;
                 renderer.live.panel.clear();
                 renderer.painter.trim();
             }

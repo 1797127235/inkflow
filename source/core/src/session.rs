@@ -1,8 +1,8 @@
-//! Rime owns composition and learning. InkFlow owns the visible page and its click tokens.
+//! Rime owns composition and learning. InkFlow publishes the engine page with a focus-bound token.
 use crate::config::{Options, Runtime};
 use crate::rime::{Action, Context, Frame};
-pub use inkflow_sound::Event as SoundEvent;
-use std::{borrow::Cow, collections::HashSet, rc::Rc};
+pub use crate::events::Event;
+use std::rc::Rc;
 
 #[derive(Default)]
 pub struct KeyResult {
@@ -16,14 +16,8 @@ include!("../../bindings/generated/actions.rs");
 #[allow(dead_code)]
 #[path = "../../bindings/generated/panel.rs"]
 mod panel;
-pub use panel::MAX_CANDIDATES;
+pub use panel::{COMMAND_BYTES, MAX_CANDIDATES, MAX_SHORTCUTS};
 
-fn byte_at(text: &str, index: usize) -> usize {
-    text.char_indices()
-        .nth(index)
-        .map(|(i, _)| i)
-        .unwrap_or(text.len())
-}
 #[derive(Default)]
 pub struct Page {
     pub raw: String,
@@ -32,9 +26,12 @@ pub struct Page {
     pub focus_end: usize,
     pub offset: u32,
     pub has_next: bool,
+    pub pending: bool,
     pub selected: u32,
     pub size: u32,
     pub words: Vec<String>,
+    pub annotations: Vec<String>,
+    pub details: serde_json::Value,
     pub actions: [u32; MAX_CANDIDATES],
     pub chinese: bool,
     pub url: bool,
@@ -42,57 +39,15 @@ pub struct Page {
     pub token: u64,
 }
 impl Page {
-    // Literal tools must preserve a requested code point, URL or exact symbol.
-    fn converts_script(&self) -> bool {
-        !self.url && !matches!(self.tool, UNICODE | EXPRESSION)
+    pub fn status(&self) -> &str {
+        self.details["status"].as_str().unwrap_or_default()
     }
-
-    fn render_traditional(&mut self) {
-        for word in &mut self.words {
-            crate::script::convert(word);
-        }
-        if self.display.is_ascii() {
-            return;
-        }
-        // Byte widths can change even when the number of characters stays the same.
-        let caret = self.display[..self.caret].chars().count();
-        let end = self.display[..self.focus_end].chars().count();
-        crate::script::convert(&mut self.display);
-        self.caret = byte_at(&self.display, caret);
-        self.focus_end = byte_at(&self.display, end);
+    pub fn button_count(&self) -> usize {
+        self.details["buttons"]
+            .as_array()
+            .map_or(0, Vec::len)
+            .min(MAX_SHORTCUTS)
     }
-}
-fn expand(text: &str) -> String {
-    if !text.contains("{{") {
-        return text.to_owned();
-    }
-    let Ok(t) = time::OffsetDateTime::now_local() else {
-        return text.to_owned();
-    };
-    let day = [
-        "星期日",
-        "星期一",
-        "星期二",
-        "星期三",
-        "星期四",
-        "星期五",
-        "星期六",
-    ][t.weekday().number_days_from_sunday() as usize % 7];
-    text.replace(
-        "{{date}}",
-        &format!("{:04}-{:02}-{:02}", t.year(), t.month() as u8, t.day()),
-    )
-    .replace("{{time}}", &format!("{:02}:{:02}", t.hour(), t.minute()))
-    .replace("{{weekday}}", day)
-    .replace("{{year}}", &t.year().to_string())
-    .replace("{{month}}", &format!("{:02}", t.month() as u8))
-    .replace("{{day}}", &format!("{:02}", t.day()))
-    .replace("{{nl}}", "\n")
-}
-
-enum Target {
-    Rime(u32),
-    Literal(String),
 }
 
 struct Active {
@@ -102,19 +57,14 @@ struct Active {
     chinese: bool,
     expanded: bool,
     tool: u32,
-    targets: Vec<Target>,
+    pending: Option<inkflow_services::Pending>,
 }
 impl Active {
-    fn run(&mut self, action: Action, limit: u32) -> Result<KeyResult> {
-        let mut frame = self.engine.run(action, limit).map_err(|_| 2)?;
-        let mut commit = frame.commit.take();
-        if self.opt.host_traditional()
-            && !matches!(self.tool, UNICODE | EXPRESSION)
-            && let Some(s) = &mut commit
-        {
-            crate::script::convert(s);
-        }
+    fn run(&mut self, action: Action) -> Result<KeyResult> {
+        let mut frame = self.engine.run(action).map_err(|_| 2)?;
+        let commit = frame.commit.take();
         if frame.raw.is_empty() {
+            self.pending = None;
             self.tool = 0;
             self.expanded = false;
         }
@@ -124,58 +74,17 @@ impl Active {
             commit,
         })
     }
-    // Only explicit direct-output entries belong here. Keep the engine's
-    // reading for double pinyin, but never look up a partial composition.
-    fn direct_entries<'a>(opt: &'a Options, f: &Frame, tool: u32, app: &str) -> Vec<Cow<'a, str>> {
-        let mut entries = Vec::new();
-        if !opt.host_entries || tool != 0 || f.raw.is_empty()
-            || f.caret != f.raw.len() || !f.display.is_ascii()
-        {
-            return entries;
-        }
-        let mask = opt.packs.mask(app);
-        if mask == 0 && (!opt.inline || opt.vocabulary.is_empty()) {
-            return entries;
-        }
-        let raw = f.raw.to_ascii_lowercase();
-        let reading = f.display.replace([' ', '\''], "");
-        for code in [raw.as_str(), reading.as_str()] {
-            if opt.inline && let Some(text) = opt.vocabulary.get(code) {
-                entries.push(Cow::Owned(expand(text)));
-            }
-            if let Some(words) = opt.packs.words.get(code) {
-                for (source, word) in words {
-                    if source & mask != 0 {
-                        entries.push(Cow::Borrowed(word.as_str()));
-                    }
-                }
-            }
-            if raw == reading {
-                break;
-            }
-        }
-        entries
+    fn schedule(&mut self, work: &std::path::Path) {
+        self.pending = (!self.frame.raw.is_empty() && !self.frame.request.is_empty()).then(|| {
+            inkflow_services::Pending::start(
+                self.opt.jobs.clone(),
+                work.to_owned(),
+                std::mem::take(&mut self.frame.request),
+            )
+        });
     }
-
-    fn render(&mut self, page: &mut Page, app: &str, offset: u32, selected: u32) {
+    fn render(&self, page: &mut Page) {
         let f = &self.frame;
-        let size = if self.expanded { MAX_CANDIDATES as u32 } else { self.opt.count };
-        let direct = Self::direct_entries(&self.opt, f, self.tool, app);
-        let mut literals = HashSet::<&str>::new();
-        let mut rows: Vec<(&str, Option<u32>)> = Vec::with_capacity(direct.len() + f.words.len());
-        for word in &direct {
-            if !word.is_empty() && literals.insert(word.as_ref()) {
-                rows.push((word.as_ref(), None));
-            }
-        }
-        // Keep Rime's order and original selection IDs, including identical
-        // labels with different segmentation. Only hide a direct-output match.
-        rows.extend(f.words.iter()
-            .filter(|(_, word)| !literals.contains(word.as_str()))
-            .map(|(id, word)| (word.as_str(), Some(*id))));
-        let start = offset.min(rows.len().saturating_sub(1) as u32) / size * size;
-        let end = rows.len().min((start + size) as usize);
-        let visible = &rows[start as usize..end];
         let (display, caret) = if self.opt.split || !f.display.is_ascii() {
             (f.display.clone(), f.cursor)
         } else {
@@ -183,88 +92,82 @@ impl Active {
         };
         *page = Page {
             token: page.token.wrapping_add(1),
-            size,
-            offset: start,
-            has_next: end < rows.len(),
+            size: f.size.max(1),
+            offset: f.offset,
+            has_next: f.has_next,
+            pending: self.pending.is_some(),
             raw: f.raw.clone(),
             url: f.raw.contains("://") || f.raw.contains('@') || f.raw.starts_with("www."),
             display,
             caret,
             focus_end: caret,
-            selected: selected.min(visible.len().saturating_sub(1) as u32),
-            words: visible.iter().map(|(word, _)| (*word).to_owned()).collect(),
+            selected: f.highlighted,
+            words: f.words.iter().map(|(w, _, _)| w.clone()).collect(),
+            annotations: f.words.iter().map(|(_, note, _)| note.clone()).collect(),
+            details: serde_json::json!({
+                "theme":self.opt.theme,"hasNext":f.has_next,"expanded":self.expanded,
+                "selectKeys":f.select_keys, "selectLabels":f.select_labels,
+                "raw": f.raw, "preedit": f.display, "caret": f.cursor, "rawCaret": f.caret,
+                "selection": f.selection, "commitPreview": f.preview, "status": f.status,
+                "buttons": f.buttons,"pending":self.pending.is_some(),
+                "sources":f.words.iter().map(|w|w.2).collect::<Vec<_>>(), "program":self.opt.program, "project":self.opt.project
+            }),
             chinese: self.chinese,
             tool: self.tool,
             ..Default::default()
         };
-        if self.opt.host_traditional() && page.converts_script() {
-            page.render_traditional();
-        }
-        self.targets.clear();
-        for (slot, (_, index)) in visible.iter().enumerate() {
-            let label = &mut page.words[slot];
-            if label.chars().count() > 1 {
-                page.actions[slot] |= CAN_EDGE;
+        for (i, (word, _, source)) in f.words.iter().enumerate() {
+            if word.chars().nth(1).is_some() {
+                page.actions[i] |= CAN_EDGE;
             }
-            if let Some(id) = index {
-                if self.opt.learning {
-                    page.actions[slot] |= CAN_REMOVE;
-                }
-                self.targets.push(Target::Rime(*id));
-            } else {
-                // A template can contain a real newline or a literal ↵. Never
-                // reconstruct the commit by parsing its single-line label.
-                self.targets.push(Target::Literal(label.clone()));
-                if label.contains('\n') {
-                    *label = label.replace('\n', " ↵ ");
-                }
+            if self.opt.learning && *source == "rime" {
+                page.actions[i] |= CAN_REMOVE;
+            }
+            if word.contains('\n') {
+                page.details["original"][i.to_string()] = word.clone().into();
+                page.words[i] = word.replace('\n', " ↵ ");
             }
         }
     }
-
-    fn pick(&mut self, page: &Page, slot: usize, key: u32) -> Result<KeyResult> {
-        let (index, word) = match &self.targets[slot] {
-            Target::Rime(id) => (Some(*id), &page.words[slot]),
-            Target::Literal(text) => (None, text),
-        };
-        let limit = self.opt.count + 1;
+    fn pick(&mut self, slot: u32, key: u32) -> Result<KeyResult> {
+        let index = self.frame.offset + slot;
         if key == REMOVE {
-            return self.run(Action::Delete(index.ok_or(STALE)?), limit);
+            return self.run(Action::Delete(index));
         }
-        if let Some(id) = index
-            && !matches!(key, FIRST | LAST)
-        {
-            let mut r = self.run(Action::Select(id), limit)?;
-            if matches!(key, FINISH | REPLACE) && !self.frame.raw.is_empty() {
-                let more = self.run(Action::Commit, limit)?;
-                if let Some(text) = more.commit {
-                    r.commit.get_or_insert_default().push_str(&text);
-                }
+        if matches!(key, FIRST | LAST) {
+            let word = &self.frame.words[slot as usize].0;
+            let ch = if key == FIRST {
+                word.chars().next()
+            } else {
+                word.chars().next_back()
             }
-            return Ok(r);
+            .ok_or(STALE)?;
+            self.run(Action::Clear)?;
+            return Ok(KeyResult {
+                handled: true,
+                commit: Some(ch.to_string()),
+            });
         }
-        let text = match key {
-            FIRST => word.chars().take(1).collect(),
-            LAST => word.chars().next_back().unwrap().to_string(),
-            _ => word.clone(),
-        };
-        self.run(Action::Clear, 0)?;
-        Ok(KeyResult {
-            handled: true,
-            commit: Some(text),
-        })
+        let mut r = self.run(Action::Select(index))?;
+        if matches!(key, FINISH | REPLACE)
+            && !self.frame.raw.is_empty()
+            && let Some(text) = self.run(Action::Commit)?.commit
+        {
+            r.commit.get_or_insert_default().push_str(&text)
+        }
+        Ok(r)
     }
 }
-
 pub struct Session {
     rt: Rc<Runtime>,
     active: Option<Active>,
     private: bool,
+    pub(crate) page_limit: u32,
     application: String,
     pub page: Page,
 }
-fn press_event(key: u32, composing: bool) -> Option<inkflow_sound::Event> {
-    use inkflow_sound::Event;
+fn press_event(key: u32, composing: bool) -> Option<crate::events::Event> {
+    use crate::events::Event;
     match key {
         BACK | DELETE | ERASE_SYLLABLE => Some(Event::Delete),
         32 | 49..=57 | ENTER if composing => None,
@@ -280,6 +183,7 @@ impl Session {
             rt,
             active: None,
             private: false,
+            page_limit: MAX_CANDIDATES as u32,
             application: String::new(),
             page: Page::default(),
         }
@@ -292,6 +196,7 @@ impl Session {
         if crate::pack::valid_app(application) {
             self.application.push_str(application);
         }
+        self.rt.focus_events(&self.application);
     }
     pub fn set_private(&mut self, value: bool) {
         if value != self.private {
@@ -310,8 +215,12 @@ impl Session {
         self.active.as_ref().is_some_and(|a| a.opt.learning)
     }
     pub fn closing(&self, key: u32, result: &KeyResult) -> Option<&'static std::ffi::CStr> {
-        if self.private || !result.handled || !self.page.chinese || self.page.url
-            || !self.page.raw.is_empty() || !self.page.display.is_empty()
+        if self.private
+            || !result.handled
+            || !self.page.chinese
+            || self.page.url
+            || !self.page.raw.is_empty()
+            || !self.page.display.is_empty()
         {
             return None;
         }
@@ -320,8 +229,15 @@ impl Session {
             return None;
         }
         Some(match commit.chars().last()? {
-            '（' => c"）", '【' => c"】", '〖' => c"〗", '《' => c"》", '〈' => c"〉",
-            '“' => c"”", '‘' => c"’", '「' => c"」", '『' => c"』",
+            '（' => c"）",
+            '【' => c"】",
+            '〖' => c"〗",
+            '《' => c"》",
+            '〈' => c"〉",
+            '“' => c"”",
+            '‘' => c"’",
+            '「' => c"」",
+            '『' => c"』",
             _ => return None,
         })
     }
@@ -329,8 +245,14 @@ impl Session {
     // A platform that can place the cursor may commit both characters now.
     // Frontends using provisional preedit call paired only after accepting it.
     pub fn complete_pair(&mut self, key: u32, result: &mut KeyResult) -> bool {
-        let Some(close) = self.closing(key, result) else { return false };
-        result.commit.as_mut().unwrap().push_str(close.to_str().unwrap());
+        let Some(close) = self.closing(key, result) else {
+            return false;
+        };
+        result
+            .commit
+            .as_mut()
+            .unwrap()
+            .push_str(close.to_str().unwrap());
         self.paired(key as u8);
         true
     }
@@ -340,12 +262,12 @@ impl Session {
             && let Some(a) = &mut self.active
             && a.frame.raw.is_empty()
         {
-            let _ = a.run(Action::Key(key.into(), 0), 0);
+            let _ = a.run(Action::Key(key.into(), 0));
         }
     }
     pub fn clear(&mut self) {
         if let Some(a) = &mut self.active
-            && a.run(Action::Clear, 0).is_err()
+            && a.run(Action::Clear).is_err()
         {
             self.active = None;
         }
@@ -354,25 +276,83 @@ impl Session {
             ..Default::default()
         };
     }
-    // Only live frontends use this entry. Dictionary warmup, replay and
-    // rebuilding a composition for reselection must stay silent.
+    // The current composition owns all actions emitted by its panel.
+    pub fn ui_command(&mut self, token: u64, command: &str) -> Result<KeyResult> {
+        if token == 0
+            || token != self.page.token
+            || self.page.raw.is_empty()
+            || command.len() > panel::COMMAND_BYTES
+            || command.contains('\0')
+        {
+            return Err(STALE);
+        }
+        let (op, value) = command.split_once(':').ok_or(STALE)?;
+        let handled = KeyResult {
+            handled: true,
+            commit: None,
+        };
+        match op {
+            "select" => {
+                let index = value.parse::<usize>().map_err(|_| STALE)?;
+                if index >= self.page.words.len() {
+                    return Err(STALE);
+                }
+                self.live_key(PICK, false, token, index as u32)
+            }
+            "page" if matches!(value, "next" | "prev") => {
+                self.live_key(if value == "next" { NEXT } else { PREV }, false, token, 0)
+            }
+            "cancel" => {
+                self.clear();
+                Ok(handled)
+            }
+            "commit" if !self.private && !value.is_empty() => {
+                self.clear();
+                Ok(KeyResult {
+                    handled: true,
+                    commit: Some(value.to_owned()),
+                })
+            }
+            "dispatch" if !self.private => {
+                let active = self.active.as_mut().ok_or(STALE)?;
+                let payload = value;
+                let (name, body) = payload.split_once('\n').ok_or(STALE)?;
+                if name.is_empty()
+                    || name.len() > 48
+                    || body.len() > panel::SERVICE_BYTES
+                    || !name
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                {
+                    return Err(STALE);
+                }
+                let result = active.run(Action::Dispatch(payload.to_owned()))?;
+                active.schedule(&self.rt.work);
+                active.render(&mut self.page);
+                Ok(result)
+            }
+            _ => Err(STALE),
+        }
+    }
+
     pub fn live_key(&mut self, key: u32, shift: bool, token: u64, row: u32) -> Result<KeyResult> {
-        use inkflow_sound::Event;
+        use crate::events::Event;
         if self.private {
             return self.key(key, shift, token, row);
         }
-        // Ordinary presses should be audible before decoding, even when an edit
-        // replaces text or the engine leaves the key to the application.
-        if let Some(event) = press_event(key, !self.page.raw.is_empty()) {
-            self.rt.play(event);
-            return self.key(key, shift, token, row);
+        let pressed=press_event(key,!self.page.raw.is_empty());
+        let before=(self.page.offset,self.page.selected);
+        let token_before=self.page.token;
+        let result=self.key(key,shift,token,row)?;
+        if token_before!=self.page.token{
+            self.rt.publish(&self.application,Event::Composition(self.page.token));
+            self.rt.publish(&self.application,Event::Candidates(self.page.token,self.page.selected,self.page.words.len() as u32));
         }
-        let before = (self.page.offset, self.page.selected);
-        let result = self.key(key, shift, token, row)?;
-        let r = &result;
+        if let Some(event)=pressed{self.text_press(event);return Ok(result)}
+        let r=&result;
         match key {
             _ if r.handled && r.commit.as_ref().is_some_and(|s| !s.is_empty()) => {
-                self.rt.play(if key == ENTER {
+                self.rt.publish(&self.application,if key == ENTER {
                     Event::EnterCommit
                 } else {
                     Event::Commit
@@ -381,28 +361,45 @@ impl Session {
             UP | DOWN | PREV | NEXT
                 if r.handled && (self.page.offset, self.page.selected) != before =>
             {
-                self.rt.play(Event::Select)
+                self.rt.publish(&self.application,Event::Select)
             }
             // Numbers can select a candidate or extend a literal identifier.
-            ENTER => self.rt.play(Event::Enter),
-            32 | 49..=57 => self.rt.play(Event::Typing),
+            ENTER => self.rt.publish(&self.application,Event::Enter),
+            32 | 49..=57 => self.rt.publish(&self.application,Event::Typing),
             _ => {}
         }
         Ok(result)
     }
-    pub fn text_press(&self, event: SoundEvent) {
+    pub fn committed(&self,count:u32){
+        if count>0&&!self.private{self.rt.publish(&self.application,Event::Committed(count));}
+    }
+    pub fn text_press(&self, event: Event) {
         if !self.private {
-            self.rt.play(event);
+            self.rt.publish(&self.application,event);
         }
     }
     pub fn language_changed(&self, chinese: bool) {
         if !self.private {
-            self.rt.language_changed(chinese);
+            self.rt.publish(&self.application,if chinese{Event::Chinese}else{Event::English});
         }
     }
     pub fn key(&mut self, key: u32, shift: bool, token: u64, row: u32) -> Result<KeyResult> {
+        if key == POLL && (token != self.page.token || !self.page.pending) {
+            return Err(STALE);
+        }
         if matches!(key, PREV | NEXT) && token != 0 && token != self.page.token {
             return Err(STALE);
+        }
+        if (F1..=F8).contains(&key) {
+            let Some((name, _)) = self
+                .active
+                .as_ref()
+                .and_then(|a| a.frame.buttons.get((key - F1) as usize))
+                .filter(|_| !self.page.raw.is_empty())
+            else {
+                return Ok(KeyResult::default());
+            };
+            return self.ui_command(self.page.token, &format!("dispatch:{name}\n"));
         }
         let pointed = matches!(key, PICK | REMOVE | FIRST | LAST | REPLACE);
         if pointed && (token != self.page.token || row as usize >= self.page.words.len()) {
@@ -422,15 +419,20 @@ impl Session {
             }
         }
         if self.page.raw.is_empty() && !pointed {
-            let mut opt = self.rt.input_options(!self.private)?;
-            if self.active.as_ref().is_none_or(|a| a.opt != opt || !a.engine.is_open()) {
+            let mut opt = self.rt.input_options(!self.private, &self.application)?;
+            opt.count = opt.count.min(self.page_limit);
+            if self
+                .active
+                .as_ref()
+                .is_none_or(|a| a.opt != opt || !a.engine.is_open())
+            {
                 let engine = self.rt.open(&mut opt)?;
                 self.active = Some(Active {
                     engine,
                     chinese: opt.chinese,
                     opt,
                     frame: Frame::default(),
-                    targets: vec![],
+                    pending: None,
                     expanded: false,
                     tool: 0,
                 });
@@ -439,60 +441,80 @@ impl Session {
         let a = self.active.as_mut().ok_or(STALE)?;
         let p = &mut self.page;
         let composing = !p.raw.is_empty();
-        let limit = a.opt.count + 1;
         let len = p.words.len() as u32;
-        let mut offset = 0;
-        let mut selected = 0;
         let mut done = KeyResult {
             handled: true,
             commit: None,
         };
-        let result = match key {
-            UP | DOWN | PREV | NEXT if len > 0 => {
-                offset = p.offset;
-                selected = p.selected;
-                match key {
-                    DOWN if selected + 1 < len => selected += 1,
-                    UP if selected > 0 => selected -= 1,
-                    PREV | UP if offset > 0 => {
-                        offset -= p.size;
-                        selected = if key == UP { p.size - 1 } else { 0 };
-                    }
-                    NEXT | DOWN if p.has_next && offset + 2 * p.size < crate::rime::op::MAX_CANDIDATES => {
-                        offset += p.size;
-                        selected = 0;
-                        a.run(Action::Read, offset + p.size + 1)?;
-                    }
-                    _ => {}
-                }
-                done
+        if key == POLL {
+            if token != p.token || !composing {
+                return Err(STALE);
             }
+            let Some(job) = &a.pending else {
+                return Err(STALE);
+            };
+            if !self.rt.options().is_ok_and(|opt| {
+                Rc::ptr_eq(&opt.routes, &a.opt.routes) || opt.routes == a.opt.routes
+            }) {
+                a.pending = None;
+            } else if let Some(value) = job.take() {
+                let response = match value {
+                    Ok(text) => format!("{}\nok\n{text}", job.request),
+                    Err(reason) => format!("{}\nerror\n{reason}", job.request),
+                };
+                a.pending = None;
+                let result = a.run(Action::Result(response))?;
+                if result.commit.is_some() {
+                    self.clear();
+                    return Ok(done);
+                }
+            } else if let Ok(info) = job.progress.try_recv() {
+                p.token = p.token.wrapping_add(1);
+                p.details["status"] = info.into();
+                return Ok(done);
+            } else {
+                return Ok(KeyResult::default());
+            }
+            a.render(p);
+            return Ok(done);
+        }
+        let result = match key {
+            UP | DOWN if len > 0 => {
+                let index = p.offset + p.selected;
+                match key {
+                    UP if index > 0 => a.run(Action::Highlight(index - 1))?,
+                    DOWN if p.selected + 1 < len || p.has_next => {
+                        a.run(Action::Highlight(index + 1))?
+                    }
+                    _ => done,
+                }
+            }
+            PREV | NEXT if len > 0 => a.run(Action::Page(key == PREV))?,
             EXPAND if composing => {
                 a.expanded = !a.expanded;
-                a.run(Action::Read, MAX_CANDIDATES as u32 + 1)?
+                done
             }
-            PICK | REPLACE | REMOVE | FIRST | LAST => a.pick(p, row as usize, key)?,
-            32 | FINISH if len > 0 => a.pick(p, p.selected as usize, key)?,
-            49..=57 if key - 49 < len && a.tool == 0 => a.pick(p, (key - 49) as usize, key)?,
+            PICK | REPLACE | REMOVE | FIRST | LAST => a.pick(row, key)?,
+            FINISH if len > 0 => a.pick(p.selected, key)?,
             PUNCT => {
                 a.chinese = !a.chinese;
-                a.run(Action::AsciiPunct(!a.chinese), limit)?
+                a.run(Action::AsciiPunct(!a.chinese))?
             }
             // An explicit language switch is independent of editor/bindings.
             COMMIT_RAW if composing => {
                 done.commit = Some(p.raw.clone());
-                a.run(Action::Clear, 0)?;
+                a.run(Action::Clear)?;
                 done
             }
-            CARET => a.run(Action::Caret(row), limit)?,
+            CARET => a.run(Action::Caret(row))?,
             // Rime's navigator knows segment boundaries, including double pinyin
             // and already selected segments. Shift and Control are X11 masks.
-            SYLLABLE_LEFT if composing => a.run(Action::Key(0xff51, 1), limit)?,
-            SYLLABLE_RIGHT if composing => a.run(Action::Key(0xff53, 1), limit)?,
-            ERASE_SYLLABLE if composing => a.run(Action::Key(0xff08, 4), limit)?,
+            SYLLABLE_LEFT if composing => a.run(Action::Key(0xff51, 1))?,
+            SYLLABLE_RIGHT if composing => a.run(Action::Key(0xff53, 1))?,
+            ERASE_SYLLABLE if composing => a.run(Action::Key(0xff08, 4))?,
             UNICODE | EXPRESSION | DATE | CHAIZI if !composing => {
                 a.tool = key;
-                a.run(Action::Tool(key), limit)?
+                a.run(Action::Tool(key))?
             }
             _ => {
                 let code = match key {
@@ -514,13 +536,15 @@ impl Session {
                 if a.frame.raw.len() >= 256 && (33..=126).contains(&key) {
                     return Ok(done);
                 }
-                a.run(
-                    Action::Key(code, u32::from(shift)),
-                    if a.expanded { MAX_CANDIDATES as u32 + 1 } else { limit },
-                )?
+                a.run(Action::Key(code, u32::from(shift)))?
             }
         };
-        a.render(p, &self.application, offset, selected);
+        if self.private || matches!(key, UP | DOWN | PREV | NEXT) {
+            a.pending = None;
+        } else if key != EXPAND {
+            a.schedule(&self.rt.work);
+        }
+        a.render(p);
         Ok(result)
     }
 }

@@ -30,6 +30,10 @@ enum {
     INK_ERASE_SYLLABLE = 294,
     INK_REPLACE = 295,
     INK_COMMIT_RAW = 296,
+    INK_POLL = 297,
+    INK_F1 = 298,
+    INK_F8 = 305,
+    INK_UI = 306,
     INK_CAN_REMOVE = 2,
     INK_CAN_EDGE = 8,
 };

@@ -1,0 +1,17 @@
+[package]
+name = "inkflow-plugins"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+inkflow-services = { path = "../services" }
+inkflow-sound = { path = "../sound" }
+psychoscript = {path="../psychoscript/rust/crates/psychoscript",default-features=false,features=["compiler"]}
+psychoscript-std = {path="../psychoscript/rust/crates/psychoscript-std",default-features=false,features=["modules","compression"]}
+serde_json.workspace = true
+tempfile = "3"
+sha2="0.10"
+
+[target.'cfg(windows)'.dependencies]
+uds_windows = "1.2.1"

@@ -1,9 +1,9 @@
-//! Local package maintenance and the existing theme.sh CLI. Not exposed as MCP tools.
+//! Local installation and offline theme file maintenance. Not exposed as MCP tools.
 use anyhow::{Result, bail, ensure};
 use inkflow_desktop::{
     Store,
     locale::{select, tr},
-    read, themes,
+    themes,
 };
 use std::path::Path;
 
@@ -25,24 +25,10 @@ fn main() -> Result<()> {
         ["--restore"] => {
             store.initialize()?;
             if let Some(key) = store.selection()?.as_deref()
-                && themes::id(key) && store.files(key).is_ok()
+                && themes::id(key)
+                && store.files(key).is_ok()
             {
                 store.switch_theme(Some(key), None, false, false)?;
-            }
-        }
-        [] | ["list"] => {
-            let current = store.current()?;
-            for (k, n) in store.theme_list() {
-                let n = if themes::STOCK.contains(&k.as_str()) {
-                    tr(&n)
-                } else {
-                    &n
-                };
-                println!("{} {k} {n}", if k == current { "*" } else { " " });
-            }
-            println!("{} {}", tr("主题目录"), store.base.join("themes").display());
-            if let Ok(status) = read(&store.base.join("state/ui.json"), 16384) {
-                println!("{status}");
             }
         }
         ["new", name] => {
@@ -54,7 +40,7 @@ fn main() -> Result<()> {
                     .base
                     .join("themes")
                     .join(name)
-                    .join("index.tsx")
+                    .join("manifest.json")
                     .display()
             );
         }
@@ -70,16 +56,14 @@ fn main() -> Result<()> {
             }
         }
         ["import", key, path] => {
-            store.switch_theme(Some(key), Some(themes::read_package(Path::new(path))?), false, false)?;
+            store.switch_theme(
+                Some(key),
+                Some(themes::read_package(Path::new(path))?),
+                false,
+                false,
+            )?;
         }
-        [key] => {
-            store.switch_theme(Some(key), None, false, false)?;
-            println!("{} {key}", tr("已选择"));
-        }
-        _ => bail!(
-            "{}",
-            tr("用法  bash theme.sh [list | 主题目录名 | new 新名称 | check [主题目录名]]")
-        ),
+        _ => bail!("inkflow-config new NAME | check [NAME] | import ID PATH"),
     }
     Ok(())
 }

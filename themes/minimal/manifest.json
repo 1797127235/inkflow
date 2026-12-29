@@ -1,1 +1,1 @@
-{"api":2,"name":"素笺","height":60,"fontSize":18,"weight":500,"maxChars":8,"center":false,"fps":0}
+{"api":4,"entry":"index.tsx","name":"素笺","height":60,"fontSize":18,"weight":500,"layout": "row","maxChars":8,"center":false,"fps":0}

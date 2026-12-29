@@ -70,9 +70,15 @@ pub const STAGES: [&str; 4] = ["processors", "segmentors", "translators", "filte
 fn declared<'a>(doc: &'a V, key: &str) -> Result<std::collections::BTreeSet<&'a str>> {
     let mut values = std::collections::BTreeSet::new();
     if let Some(value) = doc["inkflow"].get(key) {
-        for item in value.as_array().with_context(|| format!("inkflow/{key} 需要列表"))? {
+        for item in value
+            .as_array()
+            .with_context(|| format!("inkflow/{key} 需要列表"))?
+        {
             let name = item.as_str().context("方案声明需要字符串")?;
-            ensure!(!name.is_empty() && values.insert(name), "方案声明为空或重复");
+            ensure!(
+                !name.is_empty() && values.insert(name),
+                "方案声明为空或重复"
+            );
         }
     }
     Ok(values)
@@ -91,37 +97,60 @@ fn read_only(doc: &mut V) -> Result<()> {
         }
     }
     for (name, section) in doc.as_object().unwrap() {
-        if ["dictionary", "user_dict", "enable_user_dict"].iter().any(|&key| section.get(key).is_some()) {
+        if ["dictionary", "user_dict", "enable_user_dict"]
+            .iter()
+            .any(|&key| section.get(key).is_some())
+        {
             sections.insert(name.clone());
         }
     }
     for name in sections {
-        ensure!(doc[&name].is_object() || doc[&name].is_null(), "译码器配置无效");
+        ensure!(
+            doc[&name].is_object() || doc[&name].is_null(),
+            "译码器配置无效"
+        );
         doc[&name]["enable_user_dict"] = json!(false);
     }
     Ok(())
 }
 
 pub fn write_variants(out: &std::path::Path, doc: &V) -> Result<V> {
-    let id = doc["schema"]["schema_id"].as_str().context("缺少 schema_id")?;
-    ensure!(!id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'), "无效的方案标识");
-    ensure!(doc["translator"].is_object() && doc["engine"]["translators"].is_array(), "方案缺少译码器");
+    let id = doc["schema"]["schema_id"]
+        .as_str()
+        .context("缺少 schema_id")?;
+    ensure!(
+        !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+        "无效的方案标识"
+    );
+    ensure!(
+        doc["translator"].is_object() && doc["engine"]["translators"].is_array(),
+        "方案缺少译码器"
+    );
     let capabilities = declared(doc, "capabilities")?;
-    ensure!(capabilities.iter().all(|&name| matches!(name, "mixed" | "learning")),
-        "inkflow/capabilities 只支持 mixed 和 learning");
+    ensure!(
+        capabilities
+            .iter()
+            .all(|&name| matches!(name, "mixed" | "learning")),
+        "inkflow/capabilities 只支持 mixed 和 learning"
+    );
     let mixed = capabilities.contains("mixed");
     let learning = capabilities.contains("learning");
     let components = declared(doc, "mixed_components")?;
     for tag in components.iter().copied() {
-        ensure!(STAGES.iter().any(|&stage| doc["engine"][stage].as_array()
-            .is_some_and(|list| list.iter().any(|entry| entry == tag))),
-            "inkflow/mixed_components 引用了未注册的组件 {tag}");
+        ensure!(
+            STAGES.iter().any(|&stage| doc["engine"][stage]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|entry| entry == tag))),
+            "inkflow/mixed_components 引用了未注册的组件 {tag}"
+        );
     }
     for mode in schemes::VARIANTS {
         let suffix = mode.suffix;
         let mut variant = doc.clone();
         variant["schema"]["schema_id"] = json!(format!("{id}{suffix}"));
-        if variant["translator"]["prism"].is_null() {
+        if variant["translator"]["dictionary"].is_string()
+            && variant["translator"]["prism"].is_null()
+        {
             variant["translator"]["prism"] = json!(id);
         }
         variant["inkflow"]["mixed"] = json!(mixed && mode.mixed);
@@ -130,9 +159,31 @@ pub fn write_variants(out: &std::path::Path, doc: &V) -> Result<V> {
             for stage in STAGES {
                 if let Some(list) = variant["engine"][stage].as_array_mut() {
                     list.retain(|v| !v.as_str().is_some_and(|tag| components.contains(tag)));
-                    ensure!(stage == "filters" || !list.is_empty(), "关闭混输后 engine/{stage} 为空");
+                    ensure!(
+                        stage == "filters" || !list.is_empty(),
+                        "关闭混输后 engine/{stage} 为空"
+                    );
                 }
             }
+        }
+        let entries = json!("lua_translator@*inkflow_entries");
+        let translators = variant["engine"]["translators"].as_array_mut().unwrap();
+        if !translators.contains(&entries) {
+            translators.insert(0, entries);
+        }
+        if doc["inkflow"]["output_script"] != "rime" {
+            let filters = variant["engine"]["filters"]
+                .as_array_mut()
+                .context("缺少 filters")?;
+            let converter = json!("simplifier@traditionalize");
+            if !filters.contains(&converter) {
+                let at = filters
+                    .iter()
+                    .position(|v| v == "uniquifier")
+                    .unwrap_or(filters.len());
+                filters.insert(at, converter);
+            }
+            variant["traditionalize"] = json!({"option_name":"traditionalization","tags":["abc","number","gregorian_to_lunar"],"opencc_config":"s2t.json","tips":"none"});
         }
         if !learning || !mode.learning {
             read_only(&mut variant)?;
